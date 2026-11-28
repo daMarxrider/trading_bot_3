@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.ui
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.unit.dp
+
+/**
+ * Line icons from the Android mockups (mockups/android/icons.js): 24x24 viewport, 1.7 stroke, round caps and joins.
+ * They are tinted by `Icon`, so the stroke colour here is only a placeholder.
+ */
+object TbIcons {
+    val Chart = icon("chart", "M3 3v18h18M7 15l4-5 3 3 5-7")
+    val Screener = icon("screener", "M3 5h18l-7 8v6l-4 2v-8z")
+    val Scanner = icon("scanner", "M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5M12 12l7-7")
+    val Pairs = icon("pairs", "M4 8h13l-3-3M20 16H7l3 3")
+    val News = icon("news", "M5 4h12v16H7a2 2 0 0 1-2-2zM17 8h3v10a2 2 0 0 1-2 2M8 8h6M8 12h6M8 16h4")
+    val Flask = icon("flask", "M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.5 15h9")
+    val Dna = icon("dna", "M8 3c0 5 8 5 8 9s-8 4-8 9M16 3c0 5-8 5-8 9s8 4 8 9M9 7h6M9 17h6")
+    val Basket = icon("basket", "M5 9h14l-1.5 10h-11zM9 9l3-5 3 5")
+    val Code = icon("code", "M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16")
+    val Bot = icon("bot", "M5 9h14v10H5zM12 5v4M12 5h.01M9 13.5h.01M15 13.5h.01M9.5 16.5h5M3 13v2M21 13v2")
+    val Wallet = icon("wallet", "M3 7a2 2 0 0 1 2-2h13v4M3 7v11a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2M16 14.5h.01")
+    val Journal = icon("journal", "M6 4h11a1 1 0 0 1 1 1v15H7a1 1 0 0 1-1-1zM6 8H4M6 12H4M6 16H4M10 8h5")
+    val Bell = icon("bell", "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4")
+    val Settings = icon(
+        "settings",
+        "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+    )
+    val Check = icon("check", "M5 12l5 5L20 7")
+}
+
+private fun icon(name: String, pathData: String): ImageVector =
+    ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = addPathNodes(pathData),
+        fill = null,
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 1.7f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ).build()
