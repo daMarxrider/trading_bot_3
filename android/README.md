@@ -20,6 +20,25 @@ cd android
 The APK lands in `androidApp/build/outputs/apk/debug/androidApp-debug.apk`. CI (`.github/workflows/android.yml`)
 runs both tasks when `android/` changes and uploads the APK as an artifact.
 
+## Indicators
+
+`composeApp/src/commonMain/.../indicators/` is a pure-Kotlin port of the desktop indicators (no UI): each has the
+desktop's id, parameters (defaults and ranges), outputs and NaN warm-up, and `Indicators.all` lists them for the
+chart. `Pairs` and `Reversion` port the pairs page: rolling / Kalman z-score, half-life, and the Feynman–Kac chance
+that the gap closes before the stop.
+
+The tests compare every indicator with values the desktop code computes. After changing an indicator on either
+side, regenerate them from the repository root with the desktop venv:
+
+```sh
+PYTHONPATH=$PWD/src .venv/bin/python android/tools/indicator_goldens.py
+```
+
+This rewrites `composeApp/src/commonTest/resources/indicators/golden.json` (deterministic: same code, same file).
+Not ported: the market-data indicators (funding, open interest, Fear & Greed, MVRV, active addresses, exchange
+netflow, news sentiment; they need a data feed the app doesn't have yet), Elliott waves, chart patterns, support /
+resistance and volume levels.
+
 ## Install
 
 With USB debugging on and the phone connected:
