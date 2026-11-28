@@ -40,7 +40,8 @@ object TbIcons {
     val Trash = icon("trash", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")
 }
 
-private fun icon(name: String, pathData: String): ImageVector =
+/** Builds a line icon from mockup path data; pages with their own icon sets (e.g. news) use it too. */
+internal fun icon(name: String, pathData: String): ImageVector =
     ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Public market data (Binance, Yahoo) is fetched on the phone itself. -->
+    <!-- Public market data (Binance, Yahoo) and news feeds (RSS/Atom) are fetched on the phone itself. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application
