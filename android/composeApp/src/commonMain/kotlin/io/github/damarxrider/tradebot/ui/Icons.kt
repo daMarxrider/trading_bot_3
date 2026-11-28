@@ -32,6 +32,12 @@ object TbIcons {
         "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
     )
     val Check = icon("check", "M5 12l5 5L20 7")
+    val ChevronDown = icon("chev", "M6 9l6 6 6-6")
+    val Search = icon("search", "M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14M16 16l5 5")
+    val Back = icon("back", "M19 12H5M11 6l-6 6 6 6")
+    val Close = icon("close", "M6 6l12 12M18 6L6 18")
+    val Plus = icon("plus", "M12 5v14M5 12h14")
+    val Trash = icon("trash", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")
 }
 
 private fun icon(name: String, pathData: String): ImageVector =

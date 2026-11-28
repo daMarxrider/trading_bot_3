@@ -40,6 +40,18 @@ class TradebotType(val sans: FontFamily, val mono: FontFamily) {
     val title = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 16.sp, lineHeight = 22.sp)
     val secondary = TextStyle(fontFamily = sans, fontSize = 13.sp, lineHeight = 18.sp)
     val figure = TextStyle(fontFamily = sans, fontSize = 13.sp, lineHeight = 18.sp, fontFeatureSettings = TABULAR)
+
+    /** Mockup `.lbl`: captions, column headers, the chart readout. */
+    val label = TextStyle(fontFamily = sans, fontSize = 12.sp, lineHeight = 16.sp, fontFeatureSettings = TABULAR)
+
+    /** Mockup `.chip`. */
+    val chip = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp)
+
+    /** Mockup `.li .e .t`: the price column of list rows. */
+    val listPrice = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 20.sp, fontFeatureSettings = TABULAR)
+
+    /** Mockup `.search`: 16 sp in the search pill. */
+    val search = TextStyle(fontFamily = sans, fontSize = 16.sp, lineHeight = 22.sp)
 }
 
 /** Graphite (dark) / Paper (light) theme with IBM Plex; [choice] defaults to following the system setting. */

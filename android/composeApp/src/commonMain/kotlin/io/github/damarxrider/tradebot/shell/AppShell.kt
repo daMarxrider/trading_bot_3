@@ -68,7 +68,11 @@ private val NavSelectionSaver = listSaver<NavSelection, Int>(
  * bar with the mode chip, alerts and settings.
  */
 @Composable
-fun AppShell(themeChoice: ThemeChoice, onThemeChoice: (ThemeChoice) -> Unit) {
+fun AppShell(
+    themeChoice: ThemeChoice,
+    onThemeChoice: (ThemeChoice) -> Unit,
+    pageContent: @Composable (page: Page, modifier: Modifier) -> Unit = { page, modifier -> PagePlaceholder(page, modifier) },
+) {
     val colors = LocalTradebotColors.current
     var selection by rememberSaveable(stateSaver = NavSelectionSaver) { mutableStateOf(NavSelection()) }
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.bg)) {
@@ -82,7 +86,7 @@ fun AppShell(themeChoice: ThemeChoice, onThemeChoice: (ThemeChoice) -> Unit) {
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                 )
                 PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
-                PagePlaceholder(selection.page, Modifier.weight(1f).fillMaxWidth())
+                pageContent(selection.page, Modifier.weight(1f).fillMaxWidth())
             }
         }
         when (navLayoutFor(maxWidth.value)) {
@@ -275,7 +279,7 @@ private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> 
 
 /** Stand-in until the page is built. */
 @Composable
-private fun PagePlaceholder(page: Page, modifier: Modifier) {
+fun PagePlaceholder(page: Page, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val note = if (page == Page.Bots) "Bots run on the desktop app only." else "This page is not built yet."

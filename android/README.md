@@ -29,6 +29,14 @@ With USB debugging on and the phone connected:
 # or: adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
+## Market data
+
+The phone fetches public market data itself, no API keys, from the same sources as the desktop app
+(`composeApp/.../data/`): crypto from Binance spot (`api.binance.com`, with Yahoo as the fallback), stocks, ETFs,
+indices and forex from Yahoo's chart and search endpoints. Answers are kept in memory for a few seconds
+(`CachedMarketData`); watchlists and the last chart symbol live in SharedPreferences. Tests use Ktor's `MockEngine`,
+so they never touch the network.
+
 ## Fonts
 
 IBM Plex Sans and Mono are bundled under `composeApp/src/commonMain/composeResources/font/`, licensed under the SIL

@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.chart
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.theme.TradebotColors
+import io.github.damarxrider.tradebot.ui.formatFixed
+import io.github.damarxrider.tradebot.ui.formatPriceCompact
+import io.github.damarxrider.tradebot.ui.niceStep
+import io.github.damarxrider.tradebot.ui.niceTicks
+import io.github.damarxrider.tradebot.ui.stepDecimals
+import kotlin.math.ceil
+import kotlin.math.max
+
+/**
+ * A line drawn over the candles: the hook for the indicator library. `values[i]` belongs to `candles[i]`; NaN leaves
+ * a gap (e.g. the first 9 bars of an SMA 10). Overlays widen the price scale like candles do and get a legend entry.
+ */
+class OverlaySeries(val name: String, val color: Color, val values: DoubleArray, val width: Dp = 1.4.dp)
+
+private val AXIS_WIDTH = 56.dp
+private val TIME_AXIS_HEIGHT = 16.dp
+private const val VOLUME_SHARE = 0.16f
+private const val PRICE_PADDING = 0.06
+
+/**
+ * Candlestick chart with volume, price axis, time labels and last-price tag (mockup "chart" A). Pinch zooms around
+ * the fingers, a drag pans, a long-press shows a crosshair and reports the candle under it through [onCrosshair]
+ * (null when released). Gestures and the viewport live in snapshot state read only while drawing, so panning
+ * redraws without recomposing. [resetKey] (symbol + timeframe) jumps back to the newest candles when it changes.
+ */
+@Composable
+fun CandleChart(
+    candles: List<Candle>,
+    timeframe: Timeframe,
+    resetKey: Any,
+    onCrosshair: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+    overlays: List<OverlaySeries> = emptyList(),
+) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val density = LocalDensity.current
+    val limits = with(density) { ChartViewport.Limits(2.dp.toPx(), 40.dp.toPx()) }
+    val startWidth = with(density) { 7.dp.toPx() }
+    val axisPx = with(density) { AXIS_WIDTH.toPx() }
+
+    var viewport by remember(resetKey) { mutableStateOf<ChartViewport?>(null) }
+    var shownCount by remember(resetKey) { mutableIntStateOf(0) }
+    var cross by remember(resetKey) { mutableStateOf<Offset?>(null) }
+    val data by rememberUpdatedState(candles)
+    val report by rememberUpdatedState(onCrosshair)
+
+    LaunchedEffect(resetKey, candles.size) {
+        viewport = viewport?.follow(shownCount, candles.size) ?: if (candles.isEmpty()) null else ChartViewport.latest(candles.size, startWidth)
+        shownCount = candles.size
+    }
+
+    val measurer = rememberTextMeasurer(cacheSize = 96)
+    val axisStyle = TextStyle(fontFamily = type.sans, fontSize = 10.sp, color = colors.muted, fontFeatureSettings = "tnum")
+    val tagStyle = axisStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = colors.bg)
+    val crossStyle = axisStyle.copy(color = colors.text)
+
+    Canvas(
+        modifier
+            .semantics { contentDescription = "Candle chart. Pinch to zoom, drag to pan, long-press for values." }
+            .pointerInput(resetKey) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    if (cross != null) return@detectTransformGestures // the crosshair owns the finger
+                    val vp = viewport ?: return@detectTransformGestures
+                    val plotW = size.width - axisPx
+                    viewport = vp.zoomBy(zoom, centroid.x, plotW, data.size, limits).panBy(pan.x, plotW, data.size, limits)
+                }
+            }
+            .pointerInput(resetKey) {
+                fun update(at: Offset) {
+                    cross = at
+                    val vp = viewport ?: return
+                    if (data.isNotEmpty()) report(vp.candleAt(at.x, size.width - axisPx, data.size))
+                }
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { update(it) },
+                    onDrag = { change, _ -> change.consume(); update(change.position) },
+                    onDragEnd = { cross = null; report(null) },
+                    onDragCancel = { cross = null; report(null) },
+                )
+            },
+    ) {
+        val vp = viewport ?: return@Canvas
+        if (candles.isEmpty()) return@Canvas
+        drawChart(candles, timeframe, vp, overlays, cross, colors, measurer, axisStyle, tagStyle, crossStyle)
+    }
+}
+
+private fun DrawScope.drawChart(
+    candles: List<Candle>,
+    timeframe: Timeframe,
+    vp: ChartViewport,
+    overlays: List<OverlaySeries>,
+    cross: Offset?,
+    colors: TradebotColors,
+    measurer: TextMeasurer,
+    axisStyle: TextStyle,
+    tagStyle: TextStyle,
+    crossStyle: TextStyle,
+) {
+    val plotW = size.width - AXIS_WIDTH.toPx()
+    val bottom = size.height - TIME_AXIS_HEIGHT.toPx()
+    val volumeH = bottom * VOLUME_SHARE
+    val top = 8.dp.toPx()
+    val priceBottom = bottom - volumeH - 4.dp.toPx()
+    if (plotW <= 0f || priceBottom <= top) return
+    val n = candles.size
+    val range = vp.visible(plotW, n)
+    val (rawLo, rawHi) = priceRange({ candles[it].low }, { candles[it].high }, range, overlays.map { it.values }) ?: return
+    val pad = (rawHi - rawLo) * PRICE_PADDING
+    val lo = rawLo - pad
+    val hi = rawHi + pad
+    fun y(v: Double): Float = (top + (hi - v) / (hi - lo) * (priceBottom - top)).toFloat()
+    val labelX = plotW + 6.dp.toPx()
+
+    // grid and price labels
+    val step = niceStep(hi - lo, 5)
+    val decimals = stepDecimals(step)
+    for (v in niceTicks(lo, hi, 5)) {
+        val gy = y(v)
+        drawLine(colors.grid, Offset(0f, gy), Offset(plotW, gy), 1f)
+        val label = measurer.measure(formatFixed(v, decimals), axisStyle)
+        drawText(label, topLeft = Offset(labelX, gy - label.size.height / 2f))
+    }
+
+    val cw = vp.candleWidth
+    val body = max(1f, cw * 0.68f)
+    clipRect(0f, 0f, plotW, size.height) {
+        // volume
+        var maxVolume = 0.0
+        for (i in range) maxVolume = maxOf(maxVolume, candles[i].volume)
+        for (i in range) {
+            val c = candles[i]
+            val x = vp.xOf(i + 0.5f, plotW)
+            val color = if (c.close >= c.open) colors.up else colors.down
+            if (maxVolume > 0) {
+                val h = (c.volume / maxVolume * volumeH).toFloat()
+                drawRect(color.copy(alpha = 0.3f), Offset(x - body / 2, bottom - h), Size(body, h))
+            }
+            drawLine(color, Offset(x, y(c.high)), Offset(x, y(c.low)), 1.dp.toPx().coerceAtMost(max(1f, cw / 3)))
+            val y1 = y(maxOf(c.open, c.close))
+            val y2 = y(minOf(c.open, c.close))
+            drawRect(color, Offset(x - body / 2, y1), Size(body, max(1f, y2 - y1)))
+        }
+        drawOverlays(overlays, vp, range, plotW, ::y)
+    }
+
+    drawTimeLabels(candles, timeframe, vp, range, plotW, bottom, measurer, axisStyle)
+
+    // last price: dashed line across the plot and a tag on the axis
+    val last = candles.last()
+    val lastColor = if (last.close >= last.open) colors.up else colors.down
+    val ly = y(last.close)
+    if (ly in top..priceBottom) {
+        drawLine(
+            lastColor.copy(alpha = 0.7f), Offset(0f, ly), Offset(plotW, ly), 1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 3.dp.toPx())),
+        )
+        drawTag(formatPriceCompact(last.close), ly, plotW, lastColor, measurer, tagStyle)
+    }
+
+    if (cross != null) drawCrosshair(candles, timeframe, vp, cross, plotW, top, priceBottom, bottom, lo, hi, decimals, colors, measurer, crossStyle)
+}
+
+private fun DrawScope.drawOverlays(
+    overlays: List<OverlaySeries>,
+    vp: ChartViewport,
+    range: IntRange,
+    plotW: Float,
+    y: (Double) -> Float,
+) {
+    for (o in overlays) {
+        val path = Path()
+        var open = false
+        for (i in range) {
+            val v = o.values.getOrNull(i)
+            if (v == null || !v.isFinite()) {
+                open = false
+                continue
+            }
+            val x = vp.xOf(i + 0.5f, plotW)
+            if (open) path.lineTo(x, y(v)) else path.moveTo(x, y(v))
+            open = true
+        }
+        drawPath(path, o.color, style = Stroke(width = o.width.toPx()))
+    }
+}
+
+/** Labels every k-th candle (k from the zoom, ≥ 88 dp apart), on indices divisible by k so they don't jitter. */
+private fun DrawScope.drawTimeLabels(
+    candles: List<Candle>,
+    timeframe: Timeframe,
+    vp: ChartViewport,
+    range: IntRange,
+    plotW: Float,
+    bottom: Float,
+    measurer: TextMeasurer,
+    style: TextStyle,
+) {
+    val every = ceil(88.dp.toPx() / vp.candleWidth).toInt().coerceAtLeast(1)
+    val labelStyle = when {
+        timeframe.intraday && every * timeframe.millis < Timeframe.D1.millis -> TimeStyle.Clock
+        timeframe.intraday -> TimeStyle.DayClock
+        every * timeframe.millis < 200 * Timeframe.D1.millis -> TimeStyle.Day
+        else -> TimeStyle.Month
+    }
+    var i = range.first - range.first % every
+    while (i <= range.last) {
+        if (i >= range.first) {
+            val x = vp.xOf(i + 0.5f, plotW)
+            val label = measurer.measure(formatTime(candles[i].time, labelStyle), style)
+            val left = x - label.size.width / 2f
+            if (left >= 0 && left + label.size.width <= plotW) drawText(label, topLeft = Offset(left, bottom + 2.dp.toPx()))
+        }
+        i += every
+    }
+}
+
+private fun DrawScope.drawTag(text: String, y: Float, plotW: Float, color: Color, measurer: TextMeasurer, style: TextStyle) {
+    val label = measurer.measure(text, style)
+    val w = maxOf(size.width - plotW - 2.dp.toPx(), label.size.width + 10.dp.toPx())
+    val h = 18.dp.toPx()
+    val left = size.width - w
+    drawRoundRect(color, Offset(left, y - h / 2), Size(w, h), CornerRadius(3.dp.toPx()))
+    drawText(label, topLeft = Offset(left + 5.dp.toPx(), y - label.size.height / 2f))
+}
+
+private fun DrawScope.drawCrosshair(
+    candles: List<Candle>,
+    timeframe: Timeframe,
+    vp: ChartViewport,
+    at: Offset,
+    plotW: Float,
+    top: Float,
+    priceBottom: Float,
+    bottom: Float,
+    lo: Double,
+    hi: Double,
+    decimals: Int,
+    colors: TradebotColors,
+    measurer: TextMeasurer,
+    style: TextStyle,
+) {
+    val i = vp.candleAt(at.x, plotW, candles.size)
+    val x = vp.xOf(i + 0.5f, plotW)
+    val cy = at.y.coerceIn(top, priceBottom)
+    val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
+    drawLine(colors.muted, Offset(x, 0f), Offset(x, bottom), 1.dp.toPx(), pathEffect = dash)
+    drawLine(colors.muted, Offset(0f, cy), Offset(plotW, cy), 1.dp.toPx(), pathEffect = dash)
+    val closeY = (top + (hi - candles[i].close) / (hi - lo) * (priceBottom - top)).toFloat()
+    drawCircle(colors.text, 3.5.dp.toPx(), Offset(x, closeY))
+
+    // price under the finger on the axis, the candle's time below the plot
+    val price = hi - (cy - top) / (priceBottom - top) * (hi - lo)
+    val priceLabel = measurer.measure(formatFixed(price, (decimals + 1).coerceAtMost(8)), style)
+    val pad = 4.dp.toPx()
+    val boxW = maxOf(size.width - plotW - 2.dp.toPx(), priceLabel.size.width + 2 * pad)
+    drawRoundRect(colors.surfaceTop, Offset(size.width - boxW, cy - priceLabel.size.height / 2f - 2), Size(boxW, priceLabel.size.height + 4f), CornerRadius(3.dp.toPx()))
+    drawText(priceLabel, topLeft = Offset(size.width - boxW + pad, cy - priceLabel.size.height / 2f))
+
+    val timeLabel = measurer.measure(formatTime(candles[i].time, if (timeframe.intraday) TimeStyle.DayClock else TimeStyle.Date), style)
+    val tw = timeLabel.size.width + 2 * pad
+    val left = (x - tw / 2).coerceIn(0f, maxOf(0f, plotW - tw))
+    drawRoundRect(colors.surfaceTop, Offset(left, bottom), Size(tw, size.height - bottom), CornerRadius(3.dp.toPx()))
+    drawText(timeLabel, topLeft = Offset(left + pad, bottom + 1.dp.toPx()))
+}

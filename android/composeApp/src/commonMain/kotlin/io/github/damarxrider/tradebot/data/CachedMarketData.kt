@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.data
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
+
+/** Milliseconds from an arbitrary start; only differences matter. */
+fun monotonicClock(): () -> Long {
+    val start = TimeSource.Monotonic.markNow()
+    return { start.elapsedNow().inWholeMilliseconds }
+}
+
+/**
+ * A small in-memory cache whose entries expire [ttlMillis] after they were stored; the oldest entries go first once
+ * there are more than [maxEntries]. Failed loads are not cached.
+ */
+class TtlCache<K, V>(private val ttlMillis: Long, private val clock: () -> Long, private val maxEntries: Int = 256) {
+    private val mutex = Mutex()
+    private val entries = LinkedHashMap<K, Pair<Long, V>>()
+
+    suspend fun get(key: K): V? = mutex.withLock {
+        val (stored, value) = entries[key] ?: return@withLock null
+        if (clock() - stored < ttlMillis) value else null.also { entries.remove(key) }
+    }
+
+    suspend fun put(key: K, value: V): Unit = mutex.withLock {
+        entries.remove(key)
+        entries[key] = clock() to value
+        while (entries.size > maxEntries) entries.remove(entries.keys.first())
+    }
+
+    /** The cached value, or [load]'s result (stored). Loads run outside the lock, so two callers may both load. */
+    suspend fun getOrLoad(key: K, load: suspend () -> V): V = get(key) ?: load().also { put(key, it) }
+}
+
+/** Keeps answers of [delegate] for a short while, so switching tabs or symbols back and forth doesn't refetch. */
+class CachedMarketData(
+    private val delegate: MarketData,
+    clock: () -> Long = monotonicClock(),
+) : MarketData {
+    private val candles = TtlCache<Pair<String, Timeframe>, List<Candle>>(CANDLES_TTL_MS, clock, maxEntries = 32)
+    private val quotes = TtlCache<String, Quote>(QUOTES_TTL_MS, clock)
+    private val books = TtlCache<String, OrderBook>(BOOK_TTL_MS, clock, maxEntries = 8)
+    private val searches = TtlCache<String, List<SymbolInfo>>(SEARCH_TTL_MS, clock, maxEntries = 64)
+
+    override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
+        candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) }
+
+    /** Only the symbols without a fresh quote go to [delegate]. */
+    override suspend fun quotes(symbols: List<String>): Map<String, Quote> {
+        val wanted = symbols.distinct()
+        val cached = wanted.mapNotNull { quotes.get(it) }.associateBy { it.symbol }
+        val missing = wanted.filter { it !in cached }
+        if (missing.isEmpty()) return cached
+        val fetched = try {
+            delegate.quotes(missing)
+        } catch (e: MarketDataException) {
+            if (cached.isEmpty()) throw e
+            emptyMap() // some quotes are still fresh; the caller sees the rest as missing
+        }
+        fetched.values.forEach { quotes.put(it.symbol, it) }
+        return cached + fetched
+    }
+
+    override suspend fun orderBook(symbol: String, levels: Int): OrderBook =
+        books.getOrLoad("$symbol@$levels") { delegate.orderBook(symbol, levels) }
+
+    override suspend fun search(query: String): List<SymbolInfo> {
+        val key = query.trim().lowercase()
+        return searches.getOrLoad(key) { delegate.search(query) }
+    }
+
+    companion object {
+        const val CANDLES_TTL_MS = 20_000L
+        const val QUOTES_TTL_MS = 8_000L
+        const val BOOK_TTL_MS = 2_000L
+        const val SEARCH_TTL_MS = 5 * 60_000L
+    }
+}

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.chart
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.MarketDataException
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.SymbolPickerSheet
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.ui.ChangeText
+import io.github.damarxrider.tradebot.ui.FilterChip
+import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.formatPriceCompact
+import kotlinx.coroutines.delay
+
+private const val CANDLE_REFRESH_MS = 20_000L
+private const val QUOTE_REFRESH_MS = 10_000L
+private val SHEET_PEEK = 80.dp
+
+/**
+ * Waits for the next frame. Frames stop while the app is in the background, so a polling loop that calls this
+ * before each fetch pauses there instead of using data in the background.
+ */
+internal suspend fun awaitForeground() {
+    withFrameNanos { }
+}
+
+/**
+ * The Chart page: mockup "chart" A (symbol and timeframe chips over a full-width chart, OHLC readout, long-press
+ * crosshair) with variant C's peeking info sheet (Watchlist / Depth / News) below it.
+ */
+@Composable
+fun ChartPage(
+    state: MarketsState,
+    modifier: Modifier = Modifier,
+    overlays: (List<Candle>) -> List<OverlaySeries> = { emptyList() },
+) {
+    val symbol = state.symbol.symbol
+    val timeframe = state.timeframe
+    var candles by remember(symbol, timeframe) { mutableStateOf<List<Candle>>(emptyList()) }
+    var error by remember(symbol, timeframe) { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    var crosshair by remember(symbol, timeframe) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(symbol, timeframe, attempt) {
+        while (true) {
+            awaitForeground()
+            try {
+                candles = state.market.candles(symbol, timeframe)
+                error = null
+            } catch (e: MarketDataException) {
+                error = e.message ?: "Couldn't load $symbol"
+            }
+            delay(CANDLE_REFRESH_MS)
+        }
+    }
+    val watched = state.watchlists.lists.getOrNull(state.currentList)?.symbols.orEmpty()
+    LaunchedEffect(watched, symbol) {
+        while (true) {
+            awaitForeground()
+            state.refreshQuotes(watched + symbol)
+            delay(QUOTE_REFRESH_MS)
+        }
+    }
+    val series = remember(candles) { overlays(candles) }
+
+    BoxWithConstraints(modifier) {
+        val sheetMax = maxHeight
+        Column(Modifier.fillMaxSize()) {
+            ChartChips(state)
+            Readout(candles, crosshair, state.quotes[symbol]?.changePercent)
+            Legend(series)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    candles.isNotEmpty() -> CandleChart(
+                        candles = candles,
+                        timeframe = timeframe,
+                        resetKey = symbol to timeframe,
+                        onCrosshair = { crosshair = it },
+                        modifier = Modifier.fillMaxSize(),
+                        overlays = series,
+                    )
+                    error != null -> Problem(error!!, onRetry = { attempt++ })
+                    else -> Problem("Loading $symbol…", onRetry = null)
+                }
+                if (candles.isNotEmpty() && error != null) {
+                    // stale data stays on screen; say so instead of failing silently
+                    Text(
+                        "Not updated: ${error!!}",
+                        Modifier.align(Alignment.TopStart).padding(horizontal = 16.dp).clip(RoundedCornerShape(6.dp))
+                            .background(LocalTradebotColors.current.surfaceTop).padding(horizontal = 8.dp, vertical = 4.dp),
+                        color = LocalTradebotColors.current.text,
+                        style = LocalTradebotType.current.label,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(SHEET_PEEK))
+        }
+        InfoSheet(state, peek = SHEET_PEEK, maxHeight = sheetMax, modifier = Modifier.align(Alignment.BottomCenter))
+    }
+    if (state.pickerOpen) SymbolPickerSheet(state)
+}
+
+/** The symbol chip (opens the picker sheet) and the timeframe chips, scrolling sideways on narrow phones. */
+@Composable
+private fun ChartChips(state: MarketsState) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            state.symbol.symbol,
+            selected = true,
+            onClick = { state.pickerOpen = true },
+            bold = true,
+            trailing = TbIcons.ChevronDown,
+        )
+        Timeframe.entries.forEach { tf ->
+            FilterChip(tf.label, selected = tf == state.timeframe, onClick = { state.chooseTimeframe(tf) })
+        }
+    }
+}
+
+/**
+ * "O · H · L · C" of the crosshair's candle (or the newest one) and its change: against the previous candle under
+ * the crosshair, else the quote's daily change, as on the watchlist.
+ */
+@Composable
+private fun Readout(candles: List<Candle>, crosshair: Int?, quoteChange: Double?) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val index = crosshair?.coerceIn(candles.indices) ?: candles.lastIndex
+    val candle = candles.getOrNull(index)
+    val previous = candles.getOrNull(index - 1)
+    val change = when {
+        candle == null -> Double.NaN
+        crosshair == null && quoteChange != null -> quoteChange
+        previous != null && previous.close > 0 -> (candle.close / previous.close - 1) * 100
+        else -> Double.NaN
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val text = candle?.let {
+            "O ${formatPriceCompact(it.open)} · H ${formatPriceCompact(it.high)} · L ${formatPriceCompact(it.low)} · C ${formatPriceCompact(it.close)}"
+        } ?: " "
+        Text(text, Modifier.weight(1f), color = colors.muted, style = type.label, maxLines = 2)
+        ChangeText(change, style = type.label)
+    }
+}
+
+/** Mockup `.legend`: a swatch per series. Volume is always drawn; indicator overlays add their own entries. */
+@Composable
+private fun Legend(series: List<OverlaySeries>) {
+    val colors = LocalTradebotColors.current
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        series.forEach { LegendItem(it.name, it.color) }
+        LegendItem("Volume", colors.up.copy(alpha = 0.4f))
+    }
+}
+
+@Composable
+private fun LegendItem(name: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(10.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(color))
+        Spacer(Modifier.width(6.dp))
+        Text(name, color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label, maxLines = 1)
+    }
+}
+
+@Composable
+private fun Problem(message: String, onRetry: (() -> Unit)?) {
+    val colors = LocalTradebotColors.current
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 320.dp).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(message, color = colors.muted, style = LocalTradebotType.current.secondary, textAlign = TextAlign.Center)
+            if (onRetry != null) TextButton(onClick = onRetry) { Text("Retry", color = colors.accent, style = LocalTradebotType.current.tab) }
+        }
+    }
+}
