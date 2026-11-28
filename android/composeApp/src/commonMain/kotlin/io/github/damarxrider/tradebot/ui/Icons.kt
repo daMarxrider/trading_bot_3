@@ -34,7 +34,8 @@ object TbIcons {
     val Check = icon("check", "M5 12l5 5L20 7")
 }
 
-private fun icon(name: String, pathData: String): ImageVector =
+/** Builds a line icon from mockup path data; pages with their own icon sets (e.g. news) use it too. */
+internal fun icon(name: String, pathData: String): ImageVector =
     ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,

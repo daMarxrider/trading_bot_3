@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.news.NewsPage
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.theme.ThemeChoice
@@ -82,7 +83,12 @@ fun AppShell(themeChoice: ThemeChoice, onThemeChoice: (ThemeChoice) -> Unit) {
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                 )
                 PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
-                PagePlaceholder(selection.page, Modifier.weight(1f).fillMaxWidth())
+                val pageModifier = Modifier.weight(1f).fillMaxWidth()
+                when (selection.page) {
+                    // Symbols open the Chart page; passing the symbol to it comes with the chart.
+                    Page.News -> NewsPage(onOpenSymbol = { selection = selection.selectPage(Page.Chart) }, modifier = pageModifier)
+                    else -> PagePlaceholder(selection.page, pageModifier)
+                }
             }
         }
         when (navLayoutFor(maxWidth.value)) {
