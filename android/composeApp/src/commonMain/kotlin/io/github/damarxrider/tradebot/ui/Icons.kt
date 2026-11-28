@@ -38,6 +38,10 @@ object TbIcons {
     val Close = icon("close", "M6 6l12 12M18 6L6 18")
     val Plus = icon("plus", "M12 5v14M5 12h14")
     val Trash = icon("trash", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")
+    val Layers = icon("layers", "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5")
+    val Eye = icon("eye", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0")
+    /** Not in the mockup set: [Eye] struck through, for a hidden study. */
+    val EyeOff = icon("eye-off", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M4 4l16 16")
 }
 
 /** Builds a line icon from mockup path data; pages with their own icon sets (e.g. news) use it too. */

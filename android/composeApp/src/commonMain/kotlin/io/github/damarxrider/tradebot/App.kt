@@ -14,11 +14,19 @@ import androidx.compose.ui.Modifier
 import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
+import io.github.damarxrider.tradebot.news.NewsPage
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
+import io.github.damarxrider.tradebot.studies.ActiveStudiesScreen
+import io.github.damarxrider.tradebot.studies.StudiesState
+import io.github.damarxrider.tradebot.studies.StudyFormScreen
+import io.github.damarxrider.tradebot.studies.StudySheet
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SymbolSearchScreen
+import io.github.damarxrider.tradebot.symbols.infoFor
+import io.github.damarxrider.tradebot.symbols.quoteLookup
+import io.github.damarxrider.tradebot.symbols.watchedSymbols
 import io.github.damarxrider.tradebot.theme.ThemeChoice
 import io.github.damarxrider.tradebot.theme.TradebotTheme
 
@@ -31,16 +39,29 @@ fun App() {
     DisposableEffect(http) { onDispose { http.close() } }
     val store = rememberKeyValueStore()
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
+    val studies = remember(store) { StudiesState(store) }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
-            AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier ->
+            AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
                 when (page) {
-                    Page.Chart -> ChartPage(markets, modifier)
+                    Page.Chart -> ChartPage(markets, studies, modifier)
+                    Page.News -> NewsPage(
+                        onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        },
+                        modifier = modifier,
+                        watchlist = markets.watchedSymbols,
+                        quotes = remember(markets) { markets.quoteLookup() },
+                    )
                     else -> PagePlaceholder(page, modifier)
                 }
             }
-            // The full search screen covers the whole shell, as in the mockup (no app bar or navigation bar).
+            // Full screens cover the whole shell, as in the mockups (no app bar or navigation bar).
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
+            if (studies.listOpen) ActiveStudiesScreen(studies)
+            studies.form?.let { StudyFormScreen(studies, it) }
+            if (studies.sheetOpen) StudySheet(studies)
         }
     }
 }

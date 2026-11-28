@@ -50,7 +50,10 @@ import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.OrderBook
 import io.github.damarxrider.tradebot.data.isCrypto
+import io.github.damarxrider.tradebot.news.NewsItem
+import io.github.damarxrider.tradebot.news.SymbolNews
 import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.priceChangeSince
 import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
@@ -85,7 +88,7 @@ internal fun settleStop(height: Float, velocity: Float, stops: List<Float>): Flo
  * read only during layout, so dragging doesn't recompose the content.
  */
 @Composable
-fun InfoSheet(state: MarketsState, peek: Dp, maxHeight: Dp, modifier: Modifier = Modifier) {
+fun InfoSheet(state: MarketsState, peek: Dp, maxHeight: Dp, onOpenNews: (NewsItem) -> Unit, modifier: Modifier = Modifier) {
     val colors = LocalTradebotColors.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -131,7 +134,11 @@ fun InfoSheet(state: MarketsState, peek: Dp, maxHeight: Dp, modifier: Modifier =
             when (InfoTab.entries[tab]) {
                 InfoTab.Watchlist -> WatchlistPanel(state)
                 InfoTab.Depth -> DepthPanel(state, active = open)
-                InfoTab.News -> Note("News for ${state.symbol.symbol} will show here once the News page is built.")
+                InfoTab.News -> SymbolNews(
+                    state.symbol.symbol,
+                    changeSince = remember(state) { state.priceChangeSince() },
+                    onOpenItem = onOpenNews,
+                )
             }
         }
     }

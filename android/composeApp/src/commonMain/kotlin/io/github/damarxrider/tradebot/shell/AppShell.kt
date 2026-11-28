@@ -71,7 +71,9 @@ private val NavSelectionSaver = listSaver<NavSelection, Int>(
 fun AppShell(
     themeChoice: ThemeChoice,
     onThemeChoice: (ThemeChoice) -> Unit,
-    pageContent: @Composable (page: Page, modifier: Modifier) -> Unit = { page, modifier -> PagePlaceholder(page, modifier) },
+    /** Draws [page]; `openPage` switches to another page (e.g. News → Chart). */
+    pageContent: @Composable (page: Page, modifier: Modifier, openPage: (Page) -> Unit) -> Unit =
+        { page, modifier, _ -> PagePlaceholder(page, modifier) },
 ) {
     val colors = LocalTradebotColors.current
     var selection by rememberSaveable(stateSaver = NavSelectionSaver) { mutableStateOf(NavSelection()) }
@@ -86,7 +88,7 @@ fun AppShell(
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                 )
                 PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
-                pageContent(selection.page, Modifier.weight(1f).fillMaxWidth())
+                pageContent(selection.page, Modifier.weight(1f).fillMaxWidth()) { selection = selection.selectPage(it) }
             }
         }
         when (navLayoutFor(maxWidth.value)) {

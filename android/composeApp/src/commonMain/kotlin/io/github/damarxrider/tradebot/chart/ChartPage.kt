@@ -18,10 +18,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +41,15 @@ import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.Candle
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.PlatformBackHandler
+import io.github.damarxrider.tradebot.news.NewsItem
+import io.github.damarxrider.tradebot.news.NewsReader
+import io.github.damarxrider.tradebot.news.rememberNow
+import io.github.damarxrider.tradebot.studies.StudiesState
+import io.github.damarxrider.tradebot.studies.renderStudies
 import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.infoFor
+import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.SymbolPickerSheet
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
@@ -67,8 +78,8 @@ internal suspend fun awaitForeground() {
 @Composable
 fun ChartPage(
     state: MarketsState,
+    studies: StudiesState,
     modifier: Modifier = Modifier,
-    overlays: (List<Candle>) -> List<OverlaySeries> = { emptyList() },
 ) {
     val symbol = state.symbol.symbol
     val timeframe = state.timeframe
@@ -97,14 +108,22 @@ fun ChartPage(
             delay(QUOTE_REFRESH_MS)
         }
     }
-    val series = remember(candles) { overlays(candles) }
+    LaunchedEffect(symbol) { studies.show(symbol) }
+    val palette = LocalTradebotColors.current.series
+    val layers = remember(candles, studies.active, palette) { renderStudies(studies.active.studies, candles, palette) }
+    SideEffect {
+        studies.candles = candles
+        studies.timeframe = timeframe
+        studies.errors = layers.errors
+    }
+    var reading by remember { mutableStateOf<NewsItem?>(null) }
 
     BoxWithConstraints(modifier) {
         val sheetMax = maxHeight
         Column(Modifier.fillMaxSize()) {
             ChartChips(state)
             Readout(candles, crosshair, state.quotes[symbol]?.changePercent)
-            Legend(series)
+            Legend(layers.overlays, onAdd = { studies.sheetOpen = true }, onLayers = { studies.listOpen = true })
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     candles.isNotEmpty() -> CandleChart(
@@ -113,7 +132,8 @@ fun ChartPage(
                         resetKey = symbol to timeframe,
                         onCrosshair = { crosshair = it },
                         modifier = Modifier.fillMaxSize(),
-                        overlays = series,
+                        overlays = layers.overlays,
+                        panes = layers.panes,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     else -> Problem("Loading $symbol…", onRetry = null)
@@ -133,7 +153,28 @@ fun ChartPage(
             }
             Spacer(Modifier.height(SHEET_PEEK))
         }
-        InfoSheet(state, peek = SHEET_PEEK, maxHeight = sheetMax, modifier = Modifier.align(Alignment.BottomCenter))
+        InfoSheet(
+            state,
+            peek = SHEET_PEEK,
+            maxHeight = sheetMax,
+            onOpenNews = { reading = it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+        reading?.let { item ->
+            val now by rememberNow()
+            PlatformBackHandler(enabled = true) { reading = null }
+            NewsReader(
+                item,
+                now,
+                onBack = { reading = null },
+                onOpenSymbol = { s ->
+                    state.chart(state.infoFor(s))
+                    reading = null
+                },
+                modifier = Modifier.fillMaxSize().background(LocalTradebotColors.current.bg),
+                quotes = remember(state) { state.quoteLookup() },
+            )
+        }
     }
     if (state.pickerOpen) SymbolPickerSheet(state)
 }
@@ -189,16 +230,23 @@ private fun Readout(candles: List<Candle>, crosshair: Int?, quoteChange: Double?
     }
 }
 
-/** Mockup `.legend`: a swatch per series. Volume is always drawn; indicator overlays add their own entries. */
+/**
+ * Mockup `.legend`: a swatch per series. Volume is always drawn; indicator overlays add their own entries (one per
+ * study: its further lines have no name). On the right, "add indicator" (sheet A) and "on this chart" (list C).
+ */
 @Composable
-private fun Legend(series: List<OverlaySeries>) {
+private fun Legend(series: List<OverlaySeries>, onAdd: () -> Unit, onLayers: () -> Unit) {
     val colors = LocalTradebotColors.current
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        series.forEach { LegendItem(it.name, it.color) }
-        LegendItem("Volume", colors.up.copy(alpha = 0.4f))
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            series.filter { it.name.isNotEmpty() }.forEach { LegendItem(it.name, it.color) }
+            LegendItem("Volume", colors.up.copy(alpha = 0.4f))
+        }
+        IconButton(onClick = onAdd) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.muted) }
+        IconButton(onClick = onLayers) { Icon(TbIcons.Layers, contentDescription = "Indicators on this chart", tint = colors.muted) }
     }
 }
 

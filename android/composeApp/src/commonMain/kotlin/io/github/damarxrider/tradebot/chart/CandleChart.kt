@@ -59,6 +59,7 @@ private val AXIS_WIDTH = 56.dp
 private val TIME_AXIS_HEIGHT = 16.dp
 private const val VOLUME_SHARE = 0.16f
 private const val PRICE_PADDING = 0.06
+private val PANE_GAP = 6.dp
 
 /**
  * Candlestick chart with volume, price axis, time labels and last-price tag (mockup "chart" A). Pinch zooms around
@@ -74,6 +75,8 @@ fun CandleChart(
     onCrosshair: (Int?) -> Unit,
     modifier: Modifier = Modifier,
     overlays: List<OverlaySeries> = emptyList(),
+    panes: List<ChartPane> = emptyList(),
+    paneShare: Float = 0.22f,
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -125,7 +128,7 @@ fun CandleChart(
     ) {
         val vp = viewport ?: return@Canvas
         if (candles.isEmpty()) return@Canvas
-        drawChart(candles, timeframe, vp, overlays, cross, colors, measurer, axisStyle, tagStyle, crossStyle)
+        drawChart(candles, timeframe, vp, overlays, panes, paneShare, cross, colors, measurer, axisStyle, tagStyle, crossStyle)
     }
 }
 
@@ -134,6 +137,8 @@ private fun DrawScope.drawChart(
     timeframe: Timeframe,
     vp: ChartViewport,
     overlays: List<OverlaySeries>,
+    panes: List<ChartPane>,
+    paneShare: Float,
     cross: Offset?,
     colors: TradebotColors,
     measurer: TextMeasurer,
@@ -142,7 +147,9 @@ private fun DrawScope.drawChart(
     crossStyle: TextStyle,
 ) {
     val plotW = size.width - AXIS_WIDTH.toPx()
-    val bottom = size.height - TIME_AXIS_HEIGHT.toPx()
+    val timeAxis = size.height - TIME_AXIS_HEIGHT.toPx()
+    val layout = paneLayout(timeAxis, panes.size, PANE_GAP.toPx(), paneShare)
+    val bottom = layout[0].bottom
     val volumeH = bottom * VOLUME_SHARE
     val top = 8.dp.toPx()
     val priceBottom = bottom - volumeH - 4.dp.toPx()
@@ -188,7 +195,8 @@ private fun DrawScope.drawChart(
         drawOverlays(overlays, vp, range, plotW, ::y)
     }
 
-    drawTimeLabels(candles, timeframe, vp, range, plotW, bottom, measurer, axisStyle)
+    panes.forEachIndexed { k, pane -> drawPane(pane, layout[k + 1], vp, range, plotW, colors, measurer, axisStyle) }
+    drawTimeLabels(candles, timeframe, vp, range, plotW, timeAxis, measurer, axisStyle)
 
     // last price: dashed line across the plot and a tag on the axis
     val last = candles.last()
@@ -202,7 +210,7 @@ private fun DrawScope.drawChart(
         drawTag(formatPriceCompact(last.close), ly, plotW, lastColor, measurer, tagStyle)
     }
 
-    if (cross != null) drawCrosshair(candles, timeframe, vp, cross, plotW, top, priceBottom, bottom, lo, hi, decimals, colors, measurer, crossStyle)
+    if (cross != null) drawCrosshair(candles, timeframe, vp, cross, plotW, top, priceBottom, timeAxis, lo, hi, decimals, colors, measurer, crossStyle)
 }
 
 private fun DrawScope.drawOverlays(
@@ -227,6 +235,45 @@ private fun DrawScope.drawOverlays(
         }
         drawPath(path, o.color, style = Stroke(width = o.width.toPx()))
     }
+}
+
+/**
+ * One indicator pane: a hairline on top, its own value scale (three labels on the axis), the reference levels as
+ * dashed lines, the lines, and the title in the top-left corner.
+ */
+private fun DrawScope.drawPane(
+    pane: ChartPane,
+    bounds: PaneBounds,
+    vp: ChartViewport,
+    range: IntRange,
+    plotW: Float,
+    colors: TradebotColors,
+    measurer: TextMeasurer,
+    axisStyle: TextStyle,
+) {
+    drawLine(colors.border, Offset(0f, bounds.top - PANE_GAP.toPx() / 2), Offset(size.width, bounds.top - PANE_GAP.toPx() / 2), 1f)
+    val inset = 4.dp.toPx()
+    val top = bounds.top + inset
+    val bottom = bounds.bottom - inset
+    if (bottom - top < 8.dp.toPx()) return
+    val (lo, hi) = seriesRange(pane.lines.map { it.values }, range, pane.levels) ?: (0.0 to 1.0)
+    fun y(v: Double): Float = (top + (hi - v) / (hi - lo) * (bottom - top)).toFloat()
+    val labelX = plotW + 6.dp.toPx()
+    val decimals = stepDecimals(niceStep(hi - lo, 3))
+    val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
+    val labels = pane.levels.ifEmpty { niceTicks(lo, hi, 3) }
+    for (v in labels) {
+        val gy = y(v)
+        if (gy < top - 1 || gy > bottom + 1) continue
+        drawLine(colors.outline.copy(alpha = 0.6f), Offset(0f, gy), Offset(plotW, gy), 1f, pathEffect = if (pane.levels.isEmpty()) null else dash)
+        val label = measurer.measure(formatFixed(v, decimals), axisStyle)
+        drawText(label, topLeft = Offset(labelX, (gy - label.size.height / 2f).coerceIn(bounds.top, bounds.bottom - label.size.height)))
+    }
+    clipRect(0f, bounds.top, plotW, bounds.bottom) {
+        drawOverlays(pane.lines, vp, range, plotW, ::y)
+    }
+    val title = measurer.measure(pane.title, axisStyle)
+    drawText(title, topLeft = Offset(8.dp.toPx(), bounds.top + 2.dp.toPx()))
 }
 
 /** Labels every k-th candle (k from the zoom, ≥ 88 dp apart), on indices divisible by k so they don't jitter. */
