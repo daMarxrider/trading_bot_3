@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -262,21 +263,26 @@ private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> 
     }
 }
 
-/** Stand-in until the page is built. */
+/** Stand-in for a page without its own screen; only Bots uses it (mockup "Bots" A: plainly no bots on a phone). */
 @Composable
 fun PagePlaceholder(page: Page, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val note = if (page == Page.Bots) "Bots run on the desktop app only." else "This page is not built yet."
-    Box(modifier, contentAlignment = Alignment.Center) {
+    val bots = page == Page.Bots
+    Box(modifier, contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 320.dp).padding(16.dp),
+            Modifier.widthIn(max = 320.dp).padding(start = 32.dp, end = 32.dp, top = 72.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(page.icon, contentDescription = null, tint = colors.muted)
-            Text(page.label, color = colors.text, style = type.title)
-            Text(note, color = colors.muted, style = type.secondary, textAlign = TextAlign.Center)
+            Box(Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceTop), contentAlignment = Alignment.Center) {
+                Icon(page.icon, contentDescription = null, tint = colors.muted)
+            }
+            Text(if (bots) "Bots run on the desktop" else page.label, color = colors.text, style = type.appBarTitle, textAlign = TextAlign.Center)
+            Text(
+                if (bots) "You can’t create, run or watch bots on a phone. Open tradebot on your computer to manage them." else "This page is not built yet.",
+                color = colors.muted, style = type.body, textAlign = TextAlign.Center,
+            )
         }
     }
 }

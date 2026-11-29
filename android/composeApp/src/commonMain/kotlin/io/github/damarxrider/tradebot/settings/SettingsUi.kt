@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,10 +106,11 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
         SettingsPage.Cache -> "Cached data"
         SettingsPage.Notifications -> "Notifications"
         SettingsPage.LiveTrading -> "Live trading"
+        SettingsPage.Glossary -> "Glossary"
         SettingsPage.About -> "About"
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(title, lead = { IconButton(onClick = back) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 when (screen) {
@@ -119,6 +121,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
                     SettingsPage.Cache -> CacheScreen(settings, deps)
                     SettingsPage.Notifications -> NotificationsScreen(deps.delivery)
                     SettingsPage.LiveTrading -> LiveTradingScreen(settings)
+                    SettingsPage.Glossary -> GlossaryScreen()
                     SettingsPage.About -> AboutScreen()
                 }
             }
@@ -177,6 +180,10 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         settings.riskAccepted?.let { "Risk notice accepted ${formatTime(it, TimeStyle.Date)}" } ?: "Risk notice not accepted yet",
         { settings.screen = SettingsPage.LiveTrading }, { Chevron() },
     )
+    io.github.damarxrider.tradebot.rememberPinWidget()?.let { pin ->
+        Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
+    }
+    Row(TbIcons.Search, "Glossary", "What the metrics and terms mean, in plain words", { settings.screen = SettingsPage.Glossary }, { Chevron() })
     Row(TbIcons.Info, "About", "v$version · GPL-3.0-or-later · not financial advice", { settings.screen = SettingsPage.About }, { Chevron() })
 }
 
@@ -460,6 +467,23 @@ private fun LiveTradingScreen(settings: AppSettings) {
         Note("The notice is shown again before the next real order.")
     }
     Note("Bots don't run on the phone; create and run them in the desktop app.")
+}
+
+/** The desktop's glossary (#70) as a searchable list. */
+@Composable
+private fun GlossaryScreen() {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    var query by remember { mutableStateOf("") }
+    OutlinedTextField(query, { query = it }, label = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+    val q = query.trim().lowercase()
+    io.github.damarxrider.tradebot.glossary.Glossary.entries.filter { q.isEmpty() || q in it.first.lowercase() || q in it.second.lowercase() }.forEach { (t, text) ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(t, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+            Text(text, color = colors.muted, style = type.secondary)
+        }
+    }
+    Note("Tap a result tile in Backtest to see its explanation there.")
 }
 
 /** Mockup "About" A: version, licence, the not-financial-advice line and links. */

@@ -4,6 +4,9 @@ package io.github.damarxrider.tradebot
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -19,6 +22,8 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.calendar.CalendarPage
+import io.github.damarxrider.tradebot.calendar.CalendarState
 import io.github.damarxrider.tradebot.scripts.ScriptEditor
 import io.github.damarxrider.tradebot.scripts.ScriptStore
 import io.github.damarxrider.tradebot.scripts.ScriptsPage
@@ -65,6 +70,9 @@ import io.github.damarxrider.tradebot.pairs.PairsState
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
+import io.github.damarxrider.tradebot.shell.EXPANDED_WIDTH
+import io.github.damarxrider.tradebot.shell.Readable
+import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.studies.ActiveStudiesScreen
 import io.github.damarxrider.tradebot.studies.StudiesState
 import io.github.damarxrider.tradebot.studies.StudyFormScreen
@@ -104,6 +112,7 @@ fun App(
         )
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
+    val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
@@ -141,7 +150,16 @@ fun App(
                 onPageRequestHandled = { pageRequest = null },
             ) { page, modifier, openPage ->
                 when (page) {
-                    Page.Chart -> ChartPage(markets, studies, chartSettings, drawings, eventSources, modifier)
+                    // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
+                    Page.Chart -> androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+                        if (maxWidth >= EXPANDED_WIDTH) {
+                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.width(300.dp).fillMaxHeight()) { WatchlistPanel(markets) }
+                                androidx.compose.material3.VerticalDivider()
+                                ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.weight(1f).fillMaxHeight())
+                            }
+                        } else ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.fillMaxSize())
+                    }
                     Page.Screener -> ScreenerPage(
                         screener,
                         universes,
@@ -178,15 +196,18 @@ fun App(
                         watchlist = markets.watchedSymbols,
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
-                    Page.Basket -> BasketPage(basket, markets, modifier)
-                    Page.Portfolio -> PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
-                        markets.chart(markets.infoFor(symbol))
-                        openPage(Page.Chart)
-                    }, modifier = modifier)
-                    Page.Journal -> JournalPage(journal, modifier)
-                    Page.Scripts -> ScriptsPage(scripts, modifier)
-                    Page.Evolve -> EvolvePage(evolveState, markets, delivery, modifier)
-                    Page.Backtest -> BacktestPage(backtest, markets, modifier, onShowChart = { openPage(Page.Chart) })
+                    Page.Basket -> Readable(modifier) { BasketPage(basket, markets, it) }
+                    Page.Calendar -> Readable(modifier) { CalendarPage(calendar, it) }
+                    Page.Portfolio -> Readable(modifier) {
+                        PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        }, modifier = it)
+                    }
+                    Page.Journal -> Readable(modifier) { JournalPage(journal, it) }
+                    Page.Scripts -> Readable(modifier) { ScriptsPage(scripts, it) }
+                    Page.Evolve -> Readable(modifier) { EvolvePage(evolveState, markets, delivery, it) }
+                    Page.Backtest -> Readable(modifier) { BacktestPage(backtest, markets, it, onShowChart = { openPage(Page.Chart) }) }
                     else -> PagePlaceholder(page, modifier)
                 }
             }
