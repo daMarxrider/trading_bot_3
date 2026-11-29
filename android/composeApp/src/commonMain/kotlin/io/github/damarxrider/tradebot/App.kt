@@ -16,6 +16,8 @@ import io.github.damarxrider.tradebot.alerts.AlertTicker
 import io.github.damarxrider.tradebot.alerts.AlertsScreen
 import io.github.damarxrider.tradebot.alerts.AlertsState
 import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
+import io.github.damarxrider.tradebot.backtest.BacktestPage
+import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
@@ -63,6 +65,7 @@ fun App(
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
+    val backtest = remember(markets, store) { BacktestState(markets.market, store) }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
     val delivery = rememberAlertDelivery()
     AlertTicker(alerts, delivery)
@@ -122,6 +125,7 @@ fun App(
                         watchlist = markets.watchedSymbols,
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
+                    Page.Backtest -> BacktestPage(backtest, markets, modifier)
                     else -> PagePlaceholder(page, modifier)
                 }
             }

@@ -21,6 +21,15 @@ class PublicMarketData(
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
         cryptoFirst(symbol) { crypto -> if (crypto) binance.candles(symbol, timeframe) else yahoo.candles(symbol, timeframe) }
 
+    override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = cryptoFirst(symbol) { crypto ->
+        when {
+            crypto -> binance.history(symbol, timeframe, bars)
+            // daily and weekly bars go back to the listing; intraday ranges are capped by Yahoo itself
+            timeframe == Timeframe.D1 || timeframe == Timeframe.W1 -> yahoo.candles(symbol, timeframe, "max").takeLast(bars)
+            else -> yahoo.candles(symbol, timeframe)
+        }
+    }
+
     override suspend fun quotes(symbols: List<String>): Map<String, Quote> = coroutineScope {
         val results = symbols.distinct().map { symbol ->
             async {

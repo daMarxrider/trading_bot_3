@@ -47,6 +47,10 @@ class CachedMarketData(
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
         candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) }
 
+    /** Not cached: a long history is fetched once per backtest, and holding it would cost memory for little. */
+    override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> =
+        delegate.history(symbol, timeframe, bars)
+
     /** Only the symbols without a fresh quote go to [delegate]. */
     override suspend fun quotes(symbols: List<String>): Map<String, Quote> {
         val wanted = symbols.distinct()

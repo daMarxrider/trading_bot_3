@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(ExperimentalLayoutApi::class)
+
+package io.github.damarxrider.tradebot.backtest
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.PlatformBackHandler
+import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.studies.ScreenBar
+import io.github.damarxrider.tradebot.studies.paramLabel
+import io.github.damarxrider.tradebot.studies.rangeText
+import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.SearchTarget
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.ui.ChangeText
+import io.github.damarxrider.tradebot.ui.FilterChip
+import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.LineChart
+import io.github.damarxrider.tradebot.ui.SubHeader
+import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.formatFixed
+import kotlinx.coroutines.launch
+
+/** The Backtest page: mockup A's setup form, then B's report (with C's Monte Carlo as a tab). */
+@Composable
+fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier) {
+    if (state.optimizeOpen) {
+        OptimizeView(state, modifier)
+        return
+    }
+    val report = state.report
+    if (state.reportOpen && report != null) {
+        ReportView(state, report, modifier)
+        return
+    }
+    SetupForm(state, markets, modifier)
+}
+
+@Composable
+private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Modifier) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val scope = rememberCoroutineScope()
+    val (errors, params) = state.checked()
+    val costs = state.costs()
+    Column(modifier) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
+            Field("Strategy", state.strategy.displayName, Strategies.all.map { it.displayName }) { state.chooseStrategy(Strategies.all[it]) }
+            Text(state.strategy.description.replace("`", ""), Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { markets.openSearch(SearchTarget.Pick("Backtest on symbol") { state.chooseSymbol(it.symbol) }) },
+                    modifier = Modifier.weight(1f),
+                ) { Text(state.symbol, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis); Icon(TbIcons.Search, null, Modifier.size(18.dp)) }
+            }
+            ChipRow(Timeframe.entries.map { it.label }, Timeframe.entries.indexOf(state.timeframe)) { state.chooseTimeframe(Timeframe.entries[it]) }
+            ChipRow(Range.entries.map { it.label }, state.range.ordinal) { state.range = Range.entries[it] }
+            if (state.strategy.params.isNotEmpty()) SubHeader("Parameters")
+            state.strategy.params.chunked(2).forEach { pair ->
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { spec ->
+                        OutlinedTextField(
+                            value = state.texts[spec.name].orEmpty(),
+                            onValueChange = { state.texts = state.texts + (spec.name to it.take(14)) },
+                            label = { Text(paramLabel(spec)) },
+                            singleLine = true,
+                            isError = spec.name in errors,
+                            supportingText = { Text(errors[spec.name] ?: rangeText(spec), maxLines = 1) },
+                            keyboardOptions = KeyboardOptions(keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            SubHeader("Costs per side")
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Fee %" to state.feeText, "Slippage %" to state.slippageText).forEachIndexed { i, (label, text) ->
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { if (i == 0) state.feeText = it.take(8) else state.slippageText = it.take(8) },
+                        label = { Text(label) },
+                        singleLine = true,
+                        isError = costs == null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Text(
+                "Long only, filled at each candle's close, as the desktop backtester. Starting capital 10,000.",
+                Modifier.padding(16.dp),
+                color = colors.muted,
+                style = type.label,
+            )
+            state.error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.secondary) }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.report != null) {
+                OutlinedButton(onClick = { state.reportOpen = true }, modifier = Modifier.height(48.dp)) { Text("Report") }
+            }
+            if (state.strategy.searchable) {
+                OutlinedButton(onClick = { state.optimizeOpen = true }, enabled = costs != null, modifier = Modifier.height(48.dp)) { Text("Optimize") }
+            }
+            Button(
+                onClick = { scope.launch { state.run() } },
+                enabled = params != null && costs != null && !state.running,
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                if (state.running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(TbIcons.Play, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Run backtest", style = type.tab)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Field(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = LocalTradebotType.current.label, color = LocalTradebotColors.current.muted)
+                Text(value, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(TbIcons.ChevronDown, null, Modifier.size(20.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEachIndexed { i, o -> DropdownMenuItem(text = { Text(o) }, onClick = { onPick(i); open = false }) }
+        }
+    }
+}
+
+@Composable
+private fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        labels.forEachIndexed { i, l -> FilterChip(l, i == selected, onClick = { onSelect(i) }) }
+    }
+}
+
+/** "+84.2 %" style KPI with the triangle and colour of [ChangeText]. */
+@Composable
+private fun Kpi(label: String, modifier: Modifier, content: @Composable () -> Unit) {
+    val colors = LocalTradebotColors.current
+    Column(
+        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(12.dp),
+    ) {
+        Text(label, color = colors.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        content()
+    }
+}
+
+@Composable
+private fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { (label, content) -> Kpi(label, Modifier.weight(1f), content) }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Big(text: String) =
+    Text(text, color = LocalTradebotColors.current.text, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+
+@Composable
+private fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 1, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold))
+
+/** Mockup B: KPIs, equity against both baselines, then Trades / Monte Carlo / Monthly. */
+@Composable
+private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifier) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    PlatformBackHandler(enabled = true) { state.reportOpen = false }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val m = r.result.metrics
+    Column(modifier) {
+        ScreenBar(
+            "${r.strategy.displayName} · ${r.symbol}",
+            lead = { IconButton(onClick = { state.reportOpen = false }) { Icon(TbIcons.Back, "Back to the setup", tint = colors.text) } },
+            actions = {},
+        )
+        // one scroll for the whole report: switching tabs below the chart keeps the place
+        run {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                KpiGrid(
+                    listOf(
+                        "Return" to { BigChange(m.totalReturn) },
+                        "Max drawdown" to { BigChange(-m.maxDrawdown) },
+                        "vs buy & hold (XIRR)" to { if (r.vsBuyHold.isNaN()) Big("—") else BigChange(r.vsBuyHold) },
+                        "Sharpe" to { Big(formatFixed(m.sharpe, 2)) },
+                        "Trades" to { Big(m.trades.toString()) },
+                        "Win rate" to { Big(formatFixed(m.winRate * 100, 0) + " %") },
+                    ),
+                )
+                Legend(listOf("Strategy" to colors.series[3], "Buy & hold" to colors.series[0], "Monthly investing" to colors.muted))
+                LineChart(
+                    listOf(r.result.equity to colors.series[3], r.buyHold.equity to colors.series[0], r.monthly.equity to colors.muted),
+                    Modifier.fillMaxWidth().height(200.dp),
+                    dashed = setOf(2),
+                    description = "Equity of the strategy, buy and hold, and monthly investing",
+                    labelWidth = 56.dp,
+                )
+                Text(
+                    "${formatTime(r.candles.first().time, TimeStyle.Date)} – ${formatTime(r.candles.last().time, TimeStyle.Date)} · " +
+                        "${r.candles.size} ${r.timeframe.label} candles · vs monthly investing ${signedPct(r.vsMonthly)} a year",
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = colors.muted,
+                    style = type.label,
+                )
+                FixedTabs(listOf("Trades", "Monte Carlo", "Monthly"), tab, onSelect = { tab = it })
+                when (tab) {
+                    0 -> TradesTab(r)
+                    1 -> MonteCarloTab(r)
+                    else -> MonthlyTab(r)
+                }
+                Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
+            }
+        }
+    }
+}
+
+private fun signedPct(v: Double) = if (v.isNaN()) "—" else (if (v >= 0) "+" else "−") + formatFixed(kotlin.math.abs(v) * 100, 1) + " %"
+
+@Composable
+private fun Legend(items: List<Pair<String, androidx.compose.ui.graphics.Color>>) {
+    FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        items.forEach { (label, color) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(width = 12.dp, height = 3.dp).background(color))
+                Text(label, Modifier.padding(start = 6.dp), color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TradesTab(r: BacktestReport) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val trades = r.result.trades
+    if (trades.isEmpty()) {
+        Text("No trades: the strategy never entered with these settings.", Modifier.padding(16.dp), color = colors.muted, style = type.secondary)
+        return
+    }
+    val style = if (r.timeframe.intraday) TimeStyle.DayClock else TimeStyle.Date
+    // newest first; a long list stays light by showing the latest 200
+    trades.asReversed().take(200).forEach { t ->
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Long", Modifier.clip(RoundedCornerShape(4.dp)).background(colors.surfaceTop).padding(horizontal = 6.dp, vertical = 2.dp), color = colors.text, style = type.label)
+            Text(
+                "${formatTime(r.candles[t.entry].time, style)} → ${formatTime(r.candles[t.exit].time, style)}",
+                Modifier.weight(1f).padding(horizontal = 12.dp),
+                color = colors.text,
+                style = type.body,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            ChangeText(t.ret * 100, decimals = 1)
+        }
+    }
+    if (trades.size > 200) Text("Latest 200 of ${trades.size} trades.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
+}
+
+/** Mockup C: resampled equity as a fan with the actual curve, and how bad it can get. */
+@Composable
+private fun MonteCarloTab(r: BacktestReport) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    var method by rememberSaveable { mutableStateOf(McMethod.Bootstrap) }
+    var runs by rememberSaveable { mutableIntStateOf(500) }
+    val trades = r.result.trades.map { it.ret }.toDoubleArray()
+    if (trades.size < 2) {
+        Text("Monte Carlo needs at least two trades.", Modifier.padding(16.dp), color = colors.muted, style = type.secondary)
+        return
+    }
+    val mc = remember(r, method, runs) { monteCarlo(trades, runs, method, capital = BacktestState.CAPITAL) }
+    FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(200, 500, 1000).forEach { n -> FilterChip("$n runs", runs == n, onClick = { runs = n }) }
+        FilterChip("Shuffle trades", method == McMethod.Shuffle, onClick = { method = McMethod.Shuffle })
+        FilterChip("Bootstrap", method == McMethod.Bootstrap, onClick = { method = McMethod.Bootstrap })
+        FilterChip("Blocks", method == McMethod.Block, onClick = { method = McMethod.Block })
+    }
+    Legend(listOf("5th–95th percentile" to colors.series[3].copy(alpha = 0.5f), "Median" to colors.series[3], "Backtest" to colors.text))
+    val (lo, mid, hi) = mc.fan
+    LineChart(
+        listOf(lo to colors.series[3].copy(alpha = 0.5f), hi to colors.series[3].copy(alpha = 0.5f), mid to colors.series[3], mc.actualCurve to colors.text),
+        Modifier.fillMaxWidth().height(220.dp),
+        dashed = setOf(0, 1),
+        description = "Monte Carlo fan of equity over the trades",
+        labelWidth = 56.dp,
+    )
+    val ret = mc.band(mc.finalReturn)
+    val dd = mc.band(mc.maxDrawdown)
+    KpiGrid(
+        listOf(
+            "5th pct return" to { BigChange(ret.first) },
+            "Median return" to { BigChange(ret.second) },
+            "95th pct drawdown" to { BigChange(-dd.third) },
+            "P(drawdown > 20 %)" to { Big(formatFixed(mc.probDrawdown * 100, 0) + " %") },
+            "P(loss)" to { Big(formatFixed(mc.probLoss * 100, 0) + " %") },
+        ),
+    )
+    Text(
+        when (method) {
+            McMethod.Shuffle -> "The same ${mc.items} trades in random order: the end result never changes, only how deep the dips get."
+            McMethod.Bootstrap -> "${mc.items} trades drawn with replacement, $runs times: some runs get the lucky trades twice, some never."
+            McMethod.Block -> "Runs of consecutive trades drawn together, so winning and losing streaks stay intact."
+        },
+        Modifier.padding(horizontal = 16.dp),
+        color = colors.muted,
+        style = type.label,
+    )
+}
+
+/** Wide enough for "▼ −13%" and "▲ +9.9%" at large font sizes. */
+private val CELL = 66.dp
+
+/** Return per calendar month, a row per year (the desktop report's monthly table). */
+@Composable
+private fun MonthlyTab(r: BacktestReport) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val time = DoubleArray(r.candles.size) { r.candles[it].time / 1000.0 }
+    val months = remember(r) { monthlyReturns(time, r.result.returns) }
+    val byYear = months.groupBy { it.first }
+    val names = listOf("J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D")
+    Column(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row {
+            Text("", Modifier.width(44.dp))
+            names.forEach { Text(it, Modifier.width(CELL), color = colors.muted, style = type.label, textAlign = TextAlign.End) }
+        }
+        byYear.forEach { (year, rows) ->
+            Row(Modifier.height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(year.toString(), Modifier.width(44.dp), color = colors.text, style = type.label)
+                (1..12).forEach { month ->
+                    val v = rows.firstOrNull { it.second == month }?.third
+                    Box(Modifier.width(CELL), contentAlignment = Alignment.CenterEnd) {
+                        if (v != null) {
+                            // rounded first, so a month out of the market reads a plain 0% without a triangle
+                            val decimals = if (kotlin.math.abs(v) >= 0.1) 0 else 1
+                            val shown = kotlin.math.round(v * 100 * (if (decimals == 0) 1.0 else 10.0)) / (if (decimals == 0) 1.0 else 10.0)
+                            if (shown == 0.0) Text("0%", color = colors.muted, style = type.label) else ChangeText(shown, decimals = decimals, style = type.label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The desktop's Optimize: a genetic or particle-swarm search of the strategy's parameters on the first 70 % of the
+ * candles, then the winner on the remaining 30 % it never saw. Leaving the screen stops a running search.
+ */
+@Composable
+private fun OptimizeView(state: BacktestState, modifier: Modifier) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val scope = rememberCoroutineScope()
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    PlatformBackHandler(enabled = true) { job?.cancel(); state.optimizeOpen = false }
+    Column(modifier) {
+        ScreenBar(
+            "Optimize ${state.strategy.displayName}",
+            lead = { IconButton(onClick = { job?.cancel(); state.optimizeOpen = false }) { Icon(TbIcons.Back, "Back to the setup", tint = colors.text) } },
+            actions = {},
+        )
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text(
+                "${state.symbol} · ${state.timeframe.label} · ${state.range.label}. Searched on the first 70 % of the candles, " +
+                    "tested on the last 30 % it never saw.",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.muted,
+                style = type.secondary,
+            )
+            SubHeader("Method")
+            ChipRow(SearchMethod.entries.map { it.label }, state.method.ordinal) { state.method = SearchMethod.entries[it] }
+            SubHeader("Score")
+            ChipRow(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            SubHeader("Effort")
+            ChipRow(Effort.entries.map { "${it.label} · ${it.population}×${it.generations}" }, state.effort.ordinal) { state.effort = Effort.entries[it] }
+            state.progress?.let { (gen, best, history) ->
+                val total = state.effort.generations
+                Text(
+                    if (state.optimizing) "Generation $gen of $total · best ${state.objective.label} ${formatFixed(best, 3)}" else "Best ${state.objective.label} per generation",
+                    Modifier.padding(start = 16.dp, top = 12.dp),
+                    color = colors.muted,
+                    style = type.label,
+                )
+                if (state.optimizing) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { gen.toFloat() / total },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+                if (history.size > 1) {
+                    LineChart(listOf(history.toDoubleArray() to colors.accent), Modifier.fillMaxWidth().height(120.dp), description = "Best score per generation")
+                }
+            }
+            state.optimizeError?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
+            state.optimization?.let { r -> OptimizationCard(state, r) }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.optimizing) {
+                OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Stop") }
+            } else if (state.optimization == null) {
+                Button(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.weight(1f).height(48.dp)) {
+                    Icon(TbIcons.Play, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Search", style = type.tab)
+                }
+            } else {
+                // the result's "Use these parameters" is the main action now
+                OutlinedButton(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.weight(1f).height(48.dp)) {
+                    Text("Search again", style = type.tab)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptimizationCard(state: BacktestState, r: OptimizationResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Found")
+    Text(
+        state.strategy.params.joinToString(" · ") { "${paramLabel(it)} ${io.github.damarxrider.tradebot.studies.paramText(it, r.params[it.name] ?: it.default)}" },
+        Modifier.padding(horizontal = 16.dp),
+        color = colors.text,
+        style = type.title,
+    )
+    val inSample = objectiveValue(r.train.metrics, r.objective)
+    val outSample = r.test?.let { objectiveValue(it.metrics, r.objective) }
+    KpiGrid(
+        listOf(
+            "${r.objective.label} in-sample" to { Big(formatFixed(inSample, 2)) },
+            "${r.objective.label} out-of-sample" to { Big(outSample?.let { formatFixed(it, 2) } ?: "—") },
+            "Return out-of-sample" to { r.test?.let { BigChange(it.metrics.totalReturn) } ?: Big("—") },
+            "Buy & hold out-of-sample" to { r.testBuyHold?.let { BigChange(it.metrics.totalReturn) } ?: Big("—") },
+        ),
+    )
+    Text(
+        when {
+            outSample == null -> "Too few candles left to test out-of-sample."
+            outSample < inSample / 2 -> "Much worse on the candles it never saw: likely fitted to noise. Try fewer generations or a longer range."
+            else -> "Held up on the candles it never saw. That is evidence, not a guarantee."
+        } + " ${r.evaluations} parameter sets tried.",
+        Modifier.padding(horizontal = 16.dp),
+        color = colors.muted,
+        style = type.label,
+    )
+    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { state.useOptimized() }) { Text("Use these parameters") }
+    }
+}
