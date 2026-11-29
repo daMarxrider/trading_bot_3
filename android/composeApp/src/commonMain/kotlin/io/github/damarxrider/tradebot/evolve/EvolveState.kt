@@ -16,7 +16,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** How hard the search tries: Fast for a first look, Good and Best as the desktop's "Best result" preset (#101). */
-enum class EvolveEffort(val label: String) { Fast("Fast"), Good("Good"), Best("Best") }
+enum class EvolveEffort(val label: String) {
+    Fast("Fast"), Good("Good"), Best("Best"),
+
+    /** Desktop "Auto: good" / "Auto: best" (#101): a search chooses the settings first. */
+    AutoGood("Auto: good"), AutoBest("Auto: best"),
+}
 
 /** The Evolve page (desktop #83): setup (A), the running search (B), its result (C). */
 class EvolveState(private val market: MarketData, store: KeyValueStore) {
@@ -32,6 +37,8 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
     var objective by mutableStateOf(Objective.Sharpe)
     /** Run the search again on shuffled prices to tell an edge from luck. */
     var shuffled by mutableStateOf(false)
+    /** Evolve afresh on rolling windows and score each on the stretch after it (desktop walk-forward folds). */
+    var walkForward by mutableStateOf(false)
 
     var running by mutableStateOf(false)
         private set
@@ -46,6 +53,9 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
     var bestRule by mutableStateOf<String?>(null)
         private set
     var result by mutableStateOf<EvolutionResult?>(null)
+        private set
+    /** What auto-configure chose and how its candidates scored (Auto efforts only). */
+    var autoReport by mutableStateOf<List<String>>(emptyList())
         private set
     var error by mutableStateOf<String?>(null)
         private set
@@ -76,10 +86,15 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
     fun settings(candles: Int, symbols: Int): EvolveSettings {
         val base = when (effort) {
             EvolveEffort.Fast -> EvolveSettings(population = if (fromScratch) 200 else 120, generations = if (fromScratch) 25 else 15, fromScratch = fromScratch)
-            EvolveEffort.Good -> EvolveSettings.bestResult(candles, symbols, fromScratch, "good")
-            EvolveEffort.Best -> EvolveSettings.bestResult(candles, symbols, fromScratch, "best")
+            EvolveEffort.Good, EvolveEffort.AutoGood -> EvolveSettings.bestResult(candles, symbols, fromScratch, "good")
+            EvolveEffort.Best, EvolveEffort.AutoBest -> EvolveSettings.bestResult(candles, symbols, fromScratch, "best")
         }
-        return base.copy(objective = objective, permutations = if (shuffled) maxOf(base.permutations, 5) else 0, fromScratch = fromScratch)
+        return base.copy(
+            objective = objective, fromScratch = fromScratch,
+            permutations = if (shuffled) maxOf(base.permutationRuns, SCRATCH_PERMUTATIONS) else 0,
+            // the presets decide the count from the history (none for a short one); Fast uses the desktop's 3
+            folds = if (walkForward) base.folds ?: SCRATCH_FOLDS else 0,
+        )
     }
 
     /** Runs the search; [notify] gets a title and text when it is done (a notification while the app is in the background). */
@@ -106,7 +121,20 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
             require(frames.isNotEmpty()) {
                 "Evolving needs at least 100 candles per symbol: " + problems.entries.joinToString("; ") { "${it.key}: ${it.value}" }
             }
-            val s = settings(frames.values.maxOf { it.size }, frames.size)
+            autoReport = emptyList()
+            var s = settings(frames.values.maxOf { it.size }, frames.size)
+            if (effort == EvolveEffort.AutoGood || effort == EvolveEffort.AutoBest) {
+                val level = if (effort == EvolveEffort.AutoGood) "good" else "best"
+                val config = withContext(Dispatchers.Default) {
+                    autoConfigure(frames, fromScratch, objective, level, onTrial = { done, total, label -> phase = "Choosing settings: run ${done + 1} of $total ($label)" }) { gen, best, _ ->
+                        generation = gen + 1
+                        bestFitness = best
+                        !stopRequested
+                    }
+                }
+                autoReport = config.report()
+                s = config.settings
+            }
             generations = s.generations
             val r = withContext(Dispatchers.Default) {
                 evolve(frames, s, phase = { phase = it }) { gen, best, program ->
