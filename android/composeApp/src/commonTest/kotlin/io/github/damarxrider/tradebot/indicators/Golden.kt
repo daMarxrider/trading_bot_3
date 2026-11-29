@@ -6,14 +6,14 @@ import kotlin.math.max
 import kotlin.test.assertEquals
 import kotlin.test.fail
 
-/** The text of `resources/indicators/golden.json`, written by `android/tools/indicator_goldens.py`. */
-expect fun readGoldenJson(): String
+/** The text of `commonTest/resources/<path>`, e.g. the golden files the scripts in `android/tools/` write. */
+expect fun readTestResource(path: String): String
 
-/** The parsed golden file (null for JSON null, Double for numbers, List, Map, String, Boolean). */
-val golden: Map<String, Any?> by lazy {
-    @Suppress("UNCHECKED_CAST")
-    Json(readGoldenJson()).parse() as Map<String, Any?>
-}
+/** Parsed JSON: null for JSON null, Double for numbers, List, Map, String, Boolean. */
+fun parseJson(text: String): Any? = Json(text).parse()
+
+/** The parsed `resources/indicators/golden.json`, written by `android/tools/indicator_goldens.py`. */
+val golden: Map<String, Any?> by lazy { parseJson(readTestResource("indicators/golden.json")).obj() }
 
 @Suppress("UNCHECKED_CAST")
 fun Any?.obj(): Map<String, Any?> = this as Map<String, Any?>

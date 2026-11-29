@@ -38,6 +38,16 @@ object TbIcons {
     val Close = icon("close", "M6 6l12 12M18 6L6 18")
     val Plus = icon("plus", "M12 5v14M5 12h14")
     val Trash = icon("trash", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13")
+    val Sort = icon("sort", "M7 4v16M4 17l3 3 3-3M17 20V4M14 7l3-3 3 3")
+    val Tune = icon(
+        "tune",
+        "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
+    )
+    val Play = icon("play", "M7 4l13 8-13 8z")
+    val Stop = icon("stop", "M6 6h12v12H6z")
+    val More = icon("more", "M12 5h.01M12 12h.01M12 19h.01")
+    val Grid = icon("grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
+    val Menu = icon("menu", "M4 6h16M4 12h16M4 18h16")
     val Layers = icon("layers", "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5")
     val Eye = icon("eye", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0")
     /** Not in the mockup set: [Eye] struck through, for a hidden study. */

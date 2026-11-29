@@ -15,6 +15,11 @@ import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
+import io.github.damarxrider.tradebot.screener.IndexUniverses
+import io.github.damarxrider.tradebot.screener.ScreenBuilderScreen
+import io.github.damarxrider.tradebot.screener.ScreenerPage
+import io.github.damarxrider.tradebot.screener.ScreenerState
+import io.github.damarxrider.tradebot.screener.Universe
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
@@ -40,11 +45,22 @@ fun App() {
     val store = rememberKeyValueStore()
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
+    val screener = remember(markets) { ScreenerState(markets.market) }
+    val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
             AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
                 when (page) {
                     Page.Chart -> ChartPage(markets, studies, modifier)
+                    Page.Screener -> ScreenerPage(
+                        screener,
+                        universes,
+                        onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        },
+                        modifier = modifier,
+                    )
                     Page.News -> NewsPage(
                         onOpenSymbol = { symbol ->
                             markets.chart(markets.infoFor(symbol))
@@ -59,6 +75,7 @@ fun App() {
             }
             // Full screens cover the whole shell, as in the mockups (no app bar or navigation bar).
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
+            if (screener.builderOpen) ScreenBuilderScreen(screener, universes)
             if (studies.listOpen) ActiveStudiesScreen(studies)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)

@@ -39,6 +39,17 @@ Not ported: the market-data indicators (funding, open interest, Fear & Greed, MV
 netflow, news sentiment; they need a data feed the app doesn't have yet), Elliott waves, chart patterns, support /
 resistance and volume levels.
 
+## Screener
+
+`composeApp/src/commonMain/.../screener/` ports the desktop screener: the same columns per symbol from daily candles,
+the desktop's filter text (`rsi < 30`, `close > sma50`) and its presets, minus market cap and fundamentals (no data
+source on the phone). The index universes are bundled lists of each index's largest members. The tests compare rows
+and preset matches with the desktop; regenerate them with
+
+```sh
+PYTHONPATH=$PWD/src .venv/bin/python android/tools/screener_goldens.py
+```
+
 ## Install
 
 With USB debugging on and the phone connected:
