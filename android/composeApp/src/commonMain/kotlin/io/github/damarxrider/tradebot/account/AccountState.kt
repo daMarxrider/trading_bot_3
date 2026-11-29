@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.account
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.brokers.BrokerClient
+import io.github.damarxrider.tradebot.brokers.BrokerException
+import io.github.damarxrider.tradebot.brokers.BrokerKeys
+import io.github.damarxrider.tradebot.brokers.BrokerKind
+import io.github.damarxrider.tradebot.brokers.MarketRules
+import io.github.damarxrider.tradebot.brokers.PlacedOrder
+import io.github.damarxrider.tradebot.data.FundamentalsClient
+import io.github.damarxrider.tradebot.data.MarketData
+import io.github.damarxrider.tradebot.data.MarketDataException
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+/** The brokers without a trading API (desktop brokers/stocks.py): their holdings come from a CSV file. */
+enum class ManualBroker(val id: String, val title: String) { Scalable("scalable", "Scalable Capital"), TradeRepublic("traderepublic", "Trade Republic") }
+
+/** Where a broker's holdings came from at the last load. */
+data class BrokerSync(val title: String, val text: String, val failed: Boolean)
+
+enum class Period(val label: String, val days: Int?) { M1("1M", 30), M3("3M", 91), Ytd("YTD", null), Y1("1Y", 365), All("All", null) }
+
+/** The Portfolio page (desktop #169 + `build_portfolio`): holdings across brokers, allocation, performance. */
+class PortfolioState(
+    private val market: MarketData,
+    private val store: KeyValueStore,
+    val keys: BrokerKeys,
+    private val http: HttpClient,
+    val journal: Journal,
+    private val now: () -> Long,
+) {
+    var fundamentals: FundamentalsClient? = null
+
+    var summary by mutableStateOf<PortfolioSummary?>(null)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var sync by mutableStateOf<List<BrokerSync>>(emptyList())
+        private set
+    var missing by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    /** Null = all brokers. */
+    var brokerFilter by mutableStateOf<String?>(null)
+    var byClass by mutableStateOf(false)
+
+    var benchmark by mutableStateOf(store.get(KEY_BENCH) ?: "SPY")
+        private set
+    var period by mutableStateOf(Period.Y1)
+    var perf by mutableStateOf<Performance?>(null)
+        private set
+    var perfError by mutableStateOf<String?>(null)
+        private set
+    var risk by mutableStateOf<List<RiskShare>?>(null)
+        private set
+    var targets by mutableStateOf(store.get(KEY_TARGETS).orEmpty())
+        private set
+
+    fun holdingsText(b: ManualBroker): String? = store.get("holdings.${b.id}")
+
+    /** Saves a holdings file after checking it parses; the error, or null. */
+    fun importHoldings(b: ManualBroker, text: String): String? = try {
+        val positions = parseHoldings(text, b.id)
+        require(positions.isNotEmpty()) { "No holdings in the file: it needs rows of symbol,quantity[,avg_cost]." }
+        store.put("holdings.${b.id}", text)
+        null
+    } catch (e: IllegalArgumentException) {
+        e.message
+    }
+
+    fun removeHoldings(b: ManualBroker) = store.remove("holdings.${b.id}")
+
+    fun chooseBenchmark(symbol: String) {
+        benchmark = symbol
+        store.put(KEY_BENCH, symbol)
+    }
+
+    fun setTargets(text: String): String? {
+        if (text.isNotBlank()) try {
+            parseTargets(text)
+        } catch (e: IllegalArgumentException) {
+            return e.message
+        }
+        targets = text
+        store.put(KEY_TARGETS, text)
+        return null
+    }
+
+    val shown: List<Holding> get() = summary?.holdings.orEmpty().filter { brokerFilter == null || it.broker == brokerFilter }.sortedByDescending { it.value }
+
+    /** Every broker's positions, priced (crypto against USDT, stablecoins at 1), with stock dividends. */
+    suspend fun load() {
+        loading = true
+        try {
+            val syncs = mutableListOf<BrokerSync>()
+            val positions = mutableListOf<Position>()
+            coroutineScope {
+                keys.connected.map { kind ->
+                    async {
+                        try {
+                            val a = BrokerClient(http, keys.credentials(kind)!!, now).account()
+                            kind to Result.success(a.balances.map { Position(it.asset, it.total, null, AssetClass.Crypto, kind.id) })
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: BrokerException) {
+                            kind to Result.failure<List<Position>>(e)
+                        }
+                    }
+                }.awaitAll().forEach { (kind, r) ->
+                    r.onSuccess { positions += it; syncs += BrokerSync(kind.title, "API key · ${it.size} assets", false) }
+                        .onFailure { syncs += BrokerSync(kind.title, it.message ?: "failed", true) }
+                }
+            }
+            for (b in ManualBroker.entries) {
+                val text = holdingsText(b) ?: continue
+                try {
+                    val ps = parseHoldings(text, b.id)
+                    positions += ps
+                    syncs += BrokerSync(b.title, "Holdings file · ${ps.size} positions", false)
+                } catch (e: IllegalArgumentException) {
+                    syncs += BrokerSync(b.title, e.message ?: "unreadable", true)
+                }
+            }
+            val symbols = positions.filter { it.symbol !in STABLECOINS }.map { priceSymbol(it) }.distinct()
+            val quotes = if (symbols.isEmpty()) emptyMap() else try {
+                market.quotes(symbols)
+            } catch (e: MarketDataException) {
+                emptyMap()
+            }
+            val (s, miss) = buildPortfolio(
+                positions,
+                price = { sym -> quotes[sym]?.let { it.price to it.changePercent } ?: throw MarketDataException("no quote") },
+                dividends = { sym ->
+                    fundamentals?.load(sym)?.fundamentals?.let { f -> DividendInfo(f.dividendRate ?: 0.0, f.trailingDividendRate ?: 0.0) } ?: DividendInfo()
+                },
+            )
+            summary = s
+            missing = miss
+            sync = syncs
+            if (brokerFilter != null && s.holdings.none { it.broker == brokerFilter }) brokerFilter = null
+        } finally {
+            loading = false
+        }
+    }
+
+    private suspend fun dailyCloses(symbol: String): Closes? = try {
+        market.history(symbol, Timeframe.D1, 1500).map { it.time to it.close }
+    } catch (e: MarketDataException) {
+        null
+    }
+
+    /** Performance from the journal's fills against [benchmark], and the holdings' risk shares. */
+    suspend fun analyse() {
+        perfError = null
+        val fills = journal.fills("real")
+        val symbols = (fills.map { it.symbol } + summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingSymbol(it) }).distinct()
+        val closes = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
+        val bench = dailyCloses(benchmark)
+        perf = if (fills.isEmpty()) null else performance(fills, closes, bench)
+        if (fills.isEmpty()) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
+        else if (bench == null) perfError = "No prices for the benchmark $benchmark."
+        val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
+        risk = if (held.size >= 2) {
+            val total = held.values.sumOf { it.value }
+            riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
+        } else null
+    }
+
+    /** The rebalancing plan for the typed targets, or null. */
+    fun rebalancePlan(tolerance: Double = 0.0): List<RebalanceRow>? {
+        val s = summary ?: return null
+        val t = runCatching { parseTargets(targets) }.getOrNull() ?: return null
+        val values = s.holdings.groupBy { holdingSymbol(it) }.mapValues { (_, hs) -> hs.sumOf { it.value } }
+        val prices = s.holdings.associate { holdingSymbol(it) to it.price }
+        return rebalance(values, prices, t, tolerance)
+    }
+
+    companion object {
+        const val KEY_BENCH = "portfolio.benchmark"
+        const val KEY_TARGETS = "portfolio.targets"
+
+        /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
+        fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol
+    }
+}
+
+/** The order ticket: one order through a connected exchange, confirmed with the screen lock, kept in the journal. */
+class OrderState(private val keys: BrokerKeys, private val http: HttpClient, private val market: MarketData, private val journal: Journal, private val now: () -> Long) {
+    var open by mutableStateOf(false)
+    var broker by mutableStateOf<BrokerKind?>(null)
+    var symbol by mutableStateOf("BTC/USDT")
+    var side by mutableStateOf("buy")
+    var type by mutableStateOf("market")
+    var amountText by mutableStateOf("")
+    var priceText by mutableStateOf("")
+    var rules by mutableStateOf<MarketRules?>(null)
+        private set
+    var lastPrice by mutableStateOf<Double?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+    var placing by mutableStateOf(false)
+        private set
+    var placed by mutableStateOf<PlacedOrder?>(null)
+        private set
+
+    /** Called after a placed order was written to the journal. */
+    var onRecorded: () -> Unit = {}
+
+    val connected: List<BrokerKind> get() = keys.connected
+
+    fun isTestnet(kind: BrokerKind): Boolean = keys.credentials(kind)?.testnet == true
+
+    fun start(symbol: String? = null, side: String = "buy") {
+        broker = broker?.takeIf { it in keys.connected } ?: keys.connected.firstOrNull()
+        symbol?.let { this.symbol = it }
+        this.side = side
+        amountText = ""
+        priceText = ""
+        error = null
+        placed = null
+        rules = null
+        open = true
+    }
+
+    /** Loads the market's rules and last price for the ticket. */
+    suspend fun prepare() {
+        val kind = broker ?: return
+        error = null
+        try {
+            rules = BrokerClient(http, keys.credentials(kind) ?: return, now).rules(symbol)
+            lastPrice = market.quotes(listOf(symbol))[symbol]?.price
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BrokerException) {
+            rules = null
+            error = e.message
+        } catch (e: MarketDataException) {
+            error = e.message
+        } catch (e: IllegalArgumentException) {
+            rules = null
+            error = e.message
+        }
+    }
+
+    /** The order as typed and rounded, or why it can't go out. */
+    fun check(): Pair<Double, Double?>? {
+        val r = rules ?: return null.also { error = error ?: "Loading the market's rules…" }
+        val amount = amountText.replace(',', '.').toDoubleOrNull() ?: return null.also { error = "Enter the amount in ${r.base}." }
+        val price = if (type == "limit") priceText.replace(',', '.').toDoubleOrNull() ?: return null.also { error = "Enter the limit price in ${r.quote}." } else null
+        r.check(r.roundAmount(amount), price ?: lastPrice ?: 0.0)?.let { error = it; return null }
+        error = null
+        return r.roundAmount(amount) to price?.let { r.roundPrice(it) }
+    }
+
+    /** Sends the order (after the user confirmed it) and records the fill in the journal. */
+    suspend fun place() {
+        val kind = broker ?: return
+        val r = rules ?: return
+        val (amount, price) = check() ?: return
+        placing = true
+        try {
+            val creds = keys.credentials(kind) ?: throw BrokerException("The ${kind.title} keys are gone; add them in Settings.")
+            val o = BrokerClient(http, creds, now).placeOrder(r, side, type, amount, price, lastPrice ?: price ?: 0.0, "tb${now()}")
+            placed = o
+            // as the desktop's Journal.record_order: the filled amount, or the ordered one while it is still open
+            journal.record(
+                symbol, side, if (o.filled > 0) o.filled else o.amount, o.averagePrice ?: price ?: lastPrice ?: 0.0, now(), fee = o.fee,
+                mode = if (creds.testnet) "paper" else "live", broker = kind.id, orderId = o.id, status = o.status, tags = "manual",
+            )
+            onRecorded()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BrokerException) {
+            error = e.message
+        } finally {
+            placing = false
+        }
+    }
+}

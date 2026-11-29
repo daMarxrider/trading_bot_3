@@ -87,21 +87,26 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
         )
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             SubHeader("Sources")
-            watchlists.lists.forEach { list ->
-                val on = list.name in setup.sources
+            var indexTab by remember { mutableStateOf(setup.activeIndices.isNotEmpty() && setup.activeLists(watchlists).isEmpty()) }
+            io.github.damarxrider.tradebot.ui.FixedTabs(listOf("Watchlists", "Indices"), if (indexTab) 1 else 0, onSelect = { indexTab = it == 1 })
+            val rows: List<Triple<String, String, String>> = if (indexTab) {
+                io.github.damarxrider.tradebot.screener.IndexUniverses.map { u ->
+                    Triple("$INDEX_PREFIX${u.id}", u.title, "${u.symbols.size} symbols" + if (u.note.isNotEmpty()) " · ${u.note}" else "")
+                }
+            } else {
+                watchlists.lists.map { list -> Triple(list.name, list.name, if (list.entries.isEmpty()) "Empty watchlist" else "${list.entries.size} symbols") }
+            }
+            rows.forEach { (key, title, sub) ->
+                val on = key in setup.sources
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                        .selectable(selected = on, role = Role.Switch, onClick = { state.changeSetup(setup.toggleSource(list.name)) })
+                        .selectable(selected = on, role = Role.Switch, onClick = { state.changeSetup(setup.toggleSource(key)) })
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(list.name, color = colors.text, style = type.title)
-                        Text(
-                            if (list.entries.isEmpty()) "Empty watchlist" else "${list.entries.size} symbols",
-                            color = colors.muted,
-                            style = type.secondary,
-                        )
+                        Text(title, color = colors.text, style = type.title)
+                        Text(sub, color = colors.muted, style = type.secondary)
                     }
                     Switch(checked = on, onCheckedChange = null)
                 }
