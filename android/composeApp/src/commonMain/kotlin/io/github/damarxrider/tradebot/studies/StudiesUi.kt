@@ -80,6 +80,7 @@ import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SearchField
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlin.math.roundToInt
 
 /** The sheet's chips: All, the registry's categories, and the saved loadouts ("Mine"). */
@@ -132,7 +133,7 @@ fun StudySheet(state: StudiesState) {
                 }
                 FilterChip("Mine", selected = filter == StudyFilter.Mine, onClick = { filter = StudyFilter.Mine })
             }
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f).keepSheetInPlace()) {
                 if (filter == StudyFilter.Mine) {
                     val mine = state.loadouts.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
                     if (mine.isEmpty()) {

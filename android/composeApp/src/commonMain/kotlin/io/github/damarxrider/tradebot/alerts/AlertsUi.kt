@@ -72,6 +72,7 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
@@ -249,7 +250,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
     // the symbol search is a full screen under this popup: hide the sheet while it is open, keeping the form state
     if (markets.search != null) return
     ModalBottomSheet(onDismissRequest = { state.editing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().keepSheetInPlace().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
             Text(if (isNew) "New alert" else "Edit alert", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
             SubHeader("Symbol")
             OutlinedButton(

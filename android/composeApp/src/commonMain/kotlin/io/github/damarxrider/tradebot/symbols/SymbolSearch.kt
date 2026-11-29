@@ -49,6 +49,7 @@ import io.github.damarxrider.tradebot.ui.SearchField
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.SymbolRow
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlinx.coroutines.delay
 
 private const val SEARCH_DEBOUNCE_MS = 300L
@@ -121,7 +122,7 @@ fun SymbolPickerSheet(state: MarketsState) {
                     Text("See all", color = colors.accent, style = LocalTradebotType.current.tab)
                 }
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Column(Modifier.weight(1f).keepSheetInPlace().verticalScroll(rememberScrollState())) {
                 SearchStatus(search, query, shown.isEmpty())
                 shown.forEach { info ->
                     SymbolRow(info, state.quotes[info.symbol], onClick = {
