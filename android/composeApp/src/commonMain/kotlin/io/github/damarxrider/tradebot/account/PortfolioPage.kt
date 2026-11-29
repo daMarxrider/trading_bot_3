@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.account
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.backtest.BigChange
+import io.github.damarxrider.tradebot.backtest.Big
+import io.github.damarxrider.tradebot.backtest.ChipRow
+import io.github.damarxrider.tradebot.backtest.KpiGrid
+import io.github.damarxrider.tradebot.backtest.Legend
+import io.github.damarxrider.tradebot.data.Day
+import io.github.damarxrider.tradebot.rememberOpenTextFile
+import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.SearchTarget
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.ui.ChangeText
+import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.LineChart
+import io.github.damarxrider.tradebot.ui.SubHeader
+import io.github.damarxrider.tradebot.ui.SymbolAvatar
+import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.formatAmount
+import io.github.damarxrider.tradebot.ui.formatFixed
+import kotlinx.coroutines.launch
+
+/** Money as the page shows it: "48,213.70". */
+fun money(v: Double): String {
+    val neg = v < 0
+    val cents = kotlin.math.round(kotlin.math.abs(v) * 100).toLong()
+    val whole = (cents / 100).toString().reversed().chunked(3).joinToString(",").reversed()
+    return (if (neg) "−" else "") + whole + "." + (cents % 100).toString().padStart(2, '0')
+}
+
+/** The Portfolio page: holdings (mockup A), allocation (B), performance against a benchmark (C). */
+@Composable
+fun PortfolioPage(state: PortfolioState, orders: OrderState, markets: MarketsState, onOpenSymbol: (String) -> Unit, modifier: Modifier = Modifier) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(state) { if (state.summary == null) state.load() }
+    Column(modifier) {
+        FixedTabs(listOf("Holdings", "Allocation", "Performance"), tab, onSelect = { tab = it })
+        when (tab) {
+            0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load() } }
+            1 -> Allocation(state)
+            else -> PerformanceView(state, markets)
+        }
+    }
+}
+
+@Composable
+private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (String) -> Unit, reload: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val s = state.summary
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                val brokers = s?.holdings?.map { it.broker }?.distinct()?.size ?: 0
+                Text("Total · $brokers broker${if (brokers == 1) "" else "s"}", color = colors.muted, style = type.label)
+                val shown = state.shown
+                Text(money(shown.sumOf { it.value }), color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+                val day = PortfolioSummary(shown).dayChange
+                val total = shown.sumOf { it.value }
+                if (total > 0 && day != 0.0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChangeText(day / (total - day) * 100, decimals = 2, style = type.secondary)
+                        Text("  today · ${money(day)}", color = colors.muted, style = type.label)
+                    }
+                }
+            }
+            if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+            else IconButton(onClick = reload) { Icon(TbIcons.Refresh, "Refresh", tint = colors.text) }
+        }
+        val brokerIds = s?.holdings?.map { it.broker }?.distinct().orEmpty()
+        if (brokerIds.size > 1) {
+            val labels = listOf<String?>(null) + brokerIds
+            ChipRow(labels.map { b -> b?.let { brokerTitle(it) } ?: "All" }, labels.indexOf(state.brokerFilter).coerceAtLeast(0)) { state.brokerFilter = labels[it] }
+        }
+        if (s != null && s.holdings.isEmpty() && !state.loading) {
+            Text(
+                "No holdings yet. Add an exchange's API keys in Settings, or import a holdings file for Scalable Capital or Trade Republic below.",
+                Modifier.padding(16.dp), color = colors.muted, style = type.secondary,
+            )
+        }
+        state.shown.forEach { h ->
+            Row(
+                Modifier.fillMaxWidth().clickable { onOpenSymbol(PortfolioState.holdingSymbol(h)) }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SymbolAvatar(h.symbol)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(h.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${formatAmount(h.quantity)} · ${brokerTitle(h.broker)}", color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(money(h.value), color = colors.text, style = type.listPrice)
+                    if (h.changePercent != null) ChangeText(h.changePercent, decimals = 2, style = type.secondary) else Text("–", color = colors.muted, style = type.secondary)
+                }
+            }
+        }
+        if (state.missing.isNotEmpty()) {
+            Text("No price for ${state.missing.keys.joinToString()}: left out of the total.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = type.label)
+        }
+        if (s != null && s.annualIncome > 0) {
+            SubHeader("Dividends")
+            KpiGrid(
+                listOf<Pair<String, @Composable () -> Unit>>(
+                    "Income per year" to { Big(money(s.annualIncome)) },
+                    "Current yield" to { Big(formatFixed(s.currentYield * 100, 2) + " %") },
+                    "Trailing yield" to { Big(formatFixed(s.annualYield * 100, 2) + " %") },
+                    "Yield on cost" to { Big(s.yieldOnCost?.let { formatFixed(it * 100, 2) + " %" } ?: "—") },
+                ),
+            )
+        }
+        if (state.keys.connected.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(onClick = { orders.start() }) { Text("New order") }
+            }
+        }
+        BrokersSection(state, reload)
+    }
+}
+
+internal fun brokerTitle(id: String): String =
+    io.github.damarxrider.tradebot.brokers.BrokerKind.entries.firstOrNull { it.id == id }?.title ?: ManualBroker.entries.firstOrNull { it.id == id }?.title ?: id.ifEmpty { "Other" }
+
+@Composable
+private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Brokers")
+    state.sync.forEach { b ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(b.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+            Text(b.text, color = if (b.failed) colors.warn else colors.muted, style = type.secondary)
+        }
+    }
+    if (state.keys.connected.isEmpty()) {
+        Text("Exchanges (Binance, KuCoin, Pionex): add their API keys in Settings.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.secondary)
+    }
+    ManualBroker.entries.forEach { b ->
+        var message by remember { mutableStateOf<String?>(null) }
+        val open = rememberOpenTextFile { text ->
+            if (text != null) {
+                message = state.importHoldings(b, text)
+                if (message == null) reload()
+            }
+        }
+        val has = state.holdingsText(b) != null
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(b.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+                Text(if (has) "Holdings file imported" else "No trading API: import a holdings file", color = colors.muted, style = type.secondary)
+            }
+            if (has) TextButton(onClick = { state.removeHoldings(b); reload() }) { Text("Remove", color = colors.down) }
+            TextButton(onClick = open) { Text(if (has) "Replace" else "Import") }
+        }
+        message?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.label) }
+    }
+    Text(
+        "A holdings file is a CSV with the columns symbol, quantity and optionally avg_cost (comma or semicolon), as on the desktop. Orders for these brokers are placed in their own apps.",
+        Modifier.padding(16.dp), color = colors.muted, style = type.label,
+    )
+}
+
+/** Mockup B: one donut at a time, by holding or by asset class, the legend doubling as the list. */
+@Composable
+private fun Allocation(state: PortfolioState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val s = state.summary ?: return
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        ChipRow(listOf("By holding", "By asset class"), if (state.byClass) 1 else 0) { state.byClass = it == 1 }
+        val all = s.allocation(state.byClass)
+        // the five largest get a colour each, the rest share one slice
+        val top = all.take(5)
+        val rest = all.drop(5).sumOf { it.second }
+        val slices = top.mapIndexed { i, (k, w) -> Triple(if (state.byClass) AssetClass.entries.firstOrNull { it.key == k }?.label ?: k else k, w, colors.series[i % colors.series.size]) } +
+            (if (rest > 0) listOf(Triple("Other", rest, colors.border)) else emptyList())
+        Box(Modifier.fillMaxWidth().height(240.dp).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(220.dp)) {
+                var start = -90f
+                val stroke = 34.dp.toPx()
+                slices.forEach { (_, w, c) ->
+                    val sweep = (w * 360).toFloat()
+                    drawArc(c, start, maxOf(0f, sweep - 1.5f), false, topLeft = Offset(stroke / 2, stroke / 2), size = Size(size.width - stroke, size.height - stroke), style = Stroke(stroke))
+                    start += sweep
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Total", color = colors.muted, style = type.label)
+                Text(money(s.totalValue), color = colors.text, style = type.title.copy(fontWeight = FontWeight.Medium))
+            }
+        }
+        slices.forEach { (label, w, c) ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(c))
+                Text(label, Modifier.weight(1f).padding(start = 12.dp), color = colors.text, style = type.body)
+                Text(formatFixed(w * 100, 1) + " %", color = colors.text, style = type.figure)
+            }
+        }
+    }
+}
+
+/** Mockup C: value against a benchmark over a period, the gap in numbers, then risk shares and rebalancing. */
+@Composable
+private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(state.benchmark, state.summary) {
+        busy = true
+        try { state.analyse() } finally { busy = false }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        val labels = Period.entries.map { it.label } + "vs ${state.benchmark}"
+        ChipRow(labels, state.period.ordinal) { i ->
+            if (i < Period.entries.size) state.period = Period.entries[i]
+            else markets.openSearch(SearchTarget.Pick("Benchmark") { state.chooseBenchmark(it.symbol) })
+        }
+        if (busy) CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
+        val p = state.perf
+        state.perfError?.let { Text(it, Modifier.padding(16.dp), color = colors.muted, style = type.secondary) }
+        if (p != null) {
+            val days = p.history.days
+            val last = days.last()
+            val from = when (state.period) {
+                Period.Ytd -> Day(Day.ofMillis(last * 86_400_000L).year, 1, 1).epochDay.toLong()
+                Period.All -> days.first()
+                else -> last - state.period.days!!
+            }
+            val i0 = days.indexOfFirst { it >= from }.coerceAtLeast(0)
+            val base = 1 + p.twr[i0]
+            val mine = DoubleArray(days.size - i0) { ((1 + p.twr[i0 + it]) / base - 1) * 100 }
+            val benchMap = p.bench.toMap()
+            val bBase = benchMap.filterKeys { it <= days[i0] }.values.lastOrNull() ?: p.bench.firstOrNull()?.second
+            var lastB = Double.NaN
+            val theirs = DoubleArray(days.size - i0) { k -> benchMap[days[i0 + k]]?.let { lastB = it }; if (bBase == null || lastB.isNaN()) Double.NaN else ((1 + lastB) / (1 + bBase) - 1) * 100 }
+            Legend(listOf("Portfolio (time-weighted)" to colors.series[3], state.benchmark to colors.muted))
+            LineChart(listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp), description = "Portfolio return against ${state.benchmark}", dashed = setOf(1))
+            val pr = mine.last() / 100
+            val br = theirs.lastOrNull { !it.isNaN() }?.div(100)
+            KpiGrid(
+                listOf<Pair<String, @Composable () -> Unit>>(
+                    "Portfolio ${state.period.label}" to { BigChange(pr) },
+                    "Benchmark ${state.period.label}" to { if (br != null) BigChange(br) else Big("—") },
+                    "Difference" to { if (br != null) ChangeText((pr - br) * 100, decimals = 1, suffix = " pp", style = type.title.copy(fontWeight = FontWeight.SemiBold)) else Big("—") },
+                    "Money-weighted, a year" to { p.summary.mwrAnnual?.let { BigChange(it) } ?: Big("—") },
+                    "Invested" to { Big(money(p.summary.invested)) },
+                    "Profit" to { ChangeText(p.summary.profit, decimals = 2, suffix = "", style = type.title.copy(fontWeight = FontWeight.SemiBold)) },
+                ),
+            )
+            Text(
+                "Rebuilt from the journal's fills: the quantity held each day at that day's close. Time-weighted return leaves out when money went in; money-weighted rewards good timing.",
+                Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label,
+            )
+        }
+        state.risk?.let { risk ->
+            SubHeader("Risk share")
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                listOf("" to 1.4f, "Weight" to 1f, "Volatility" to 1f, "Risk" to 1f).forEach { (h, w) -> Text(h, Modifier.weight(w), color = colors.muted, style = type.label) }
+            }
+            risk.sortedByDescending { it.weight }.forEach { r ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(r.symbol, Modifier.weight(1.4f), color = colors.text, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(formatFixed(r.weight * 100, 1) + " %", Modifier.weight(1f), color = colors.text, style = type.figure)
+                    Text(formatFixed(r.volatility * 100, 0) + " %", Modifier.weight(1f), color = colors.text, style = type.figure)
+                    Text(formatFixed(r.riskShare * 100, 1) + " %", Modifier.weight(1f), color = if (r.riskShare > r.weight * 1.5) colors.warn else colors.text, style = type.figure)
+                }
+            }
+            Text("The part of the portfolio's swings each holding causes; a risk share far above its weight marks a volatile or highly correlated holding.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.label)
+        }
+        SubHeader("Rebalance to targets")
+        var text by remember(state.targets) { mutableStateOf(state.targets) }
+        var err by remember { mutableStateOf<String?>(null) }
+        OutlinedTextField(
+            text, { text = it; err = null }, label = { Text("Targets") }, placeholder = { Text("BTC/USDT=40, AAPL=30, VWCE=30") },
+            isError = err != null, supportingText = { Text(err ?: "Symbol=percent; any scale, they're made to add up to 100 %.") },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { err = state.setTargets(text) }) { Text("Plan") }
+        }
+        state.rebalancePlan(0.01)?.forEach { r ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(r.symbol, color = colors.text, style = type.secondary)
+                    Text("${formatFixed(r.weight * 100, 1)} % → ${formatFixed(r.target * 100, 1)} %", color = colors.muted, style = type.label)
+                }
+                Text(
+                    when (r.action) { "hold" -> "Hold"; "buy" -> "Buy ${money(r.tradeValue)}"; else -> "Sell ${money(-r.tradeValue)}" } +
+                        if (r.action != "hold" && r.quantity.isFinite()) " (${formatAmount(kotlin.math.abs(r.quantity))})" else "",
+                    color = colors.text, style = type.figure,
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}

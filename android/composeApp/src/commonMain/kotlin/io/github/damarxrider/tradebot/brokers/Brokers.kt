@@ -25,6 +25,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.encoding.Base64
+import kotlin.math.pow
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 /*
@@ -104,6 +105,44 @@ data class Balance(val asset: String, val free: Double, val used: Double) {
 }
 
 class BrokerAccount(val kind: BrokerKind, val balances: List<Balance>, val permission: Permission)
+
+/** "BTC/USDT" -> ("BTC", "USDT"). */
+fun splitSymbol(symbol: String): Pair<String, String> {
+    val parts = symbol.uppercase().split('/')
+    require(parts.size == 2 && parts.all { it.isNotBlank() }) { "Orders need a pair like BTC/USDT" }
+    return parts[0] to parts[1]
+}
+
+/** An exchange's rules for one market: the lot [step], smallest amount, price [tick] and smallest order value. */
+data class MarketRules(val symbol: String, val base: String, val quote: String, val step: Double, val minAmount: Double, val tick: Double, val minNotional: Double) {
+    fun roundDown(v: Double, inc: Double): Double = if (inc <= 0) v else kotlin.math.floor(v / inc + 1e-9) * inc
+    fun roundAmount(v: Double): Double = roundDown(v, step)
+    fun roundPrice(v: Double): Double = if (tick <= 0) v else kotlin.math.round(v / tick) * tick
+
+    /** Why an order of [amount] at [price] would be refused, or null. */
+    fun check(amount: Double, price: Double): String? = when {
+        amount <= 0 -> "The amount rounds to 0 at this market's lot size (${plainDecimal(step, step)} $base)."
+        amount < minAmount -> "The smallest amount here is ${plainDecimal(minAmount, step)} $base."
+        price > 0 && amount * price < minNotional -> "The smallest order here is worth ${plainDecimal(minNotional, 0.01)} $quote."
+        else -> null
+    }
+}
+
+/** What the exchange said right after the order was placed. */
+data class PlacedOrder(val id: String, val status: String, val amount: Double, val filled: Double, val averagePrice: Double?, val fee: Double)
+
+/** [v] with as many decimals as [increment] has (never in exponent notation), as the exchanges want numbers. */
+fun plainDecimal(v: Double, increment: Double): String {
+    var decimals = 0
+    var inc = increment
+    while (decimals < 12 && inc > 0 && kotlin.math.abs(inc - kotlin.math.round(inc)) > 1e-9 * maxOf(1.0, inc)) {
+        inc *= 10
+        decimals++
+    }
+    val scaled = kotlin.math.round(kotlin.math.abs(v) * 10.0.pow(decimals)).toLong().toString().padStart(decimals + 1, '0')
+    val text = if (decimals == 0) scaled else scaled.dropLast(decimals) + "." + scaled.takeLast(decimals)
+    return (if (v < 0) "-" else "") + text
+}
 
 fun ByteArray.hex(): String = joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
@@ -186,6 +225,104 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 val sig = pionexSignature(credentials["secret"], method.value, path, q, body.orEmpty())
                 val query = q.entries.sortedBy { it.key }.joinToString("&") { "${it.key}=${it.value}" }
                 call(method, "https://api.pionex.com$path?$query", mapOf("PIONEX-KEY" to credentials["api_key"], "PIONEX-SIGNATURE" to sig), body)
+            }
+        }
+    }
+
+    private suspend fun public(url: String): JsonElement = call(HttpMethod.Get, url, emptyMap())
+
+    /** The exchange's lot and price rules for [symbol] ("BTC/USDT"). */
+    suspend fun rules(symbol: String): MarketRules {
+        val (base, quote) = splitSymbol(symbol)
+        return when (kind) {
+            BrokerKind.Binance -> {
+                val host = if (credentials.testnet) "https://testnet.binance.vision" else "https://api.binance.com"
+                val s = public("$host/api/v3/exchangeInfo?symbol=$base$quote").obj?.get("symbols")?.arr?.firstOrNull()?.obj
+                    ?: throw BrokerException("Binance has no market $symbol")
+                val filters = s["filters"]?.arr.orEmpty().mapNotNull { it.obj }.associateBy { it.str("filterType").orEmpty() }
+                MarketRules(
+                    symbol, base, quote,
+                    step = filters["LOT_SIZE"]?.get("stepSize").num() ?: 0.0, minAmount = filters["LOT_SIZE"]?.get("minQty").num() ?: 0.0,
+                    tick = filters["PRICE_FILTER"]?.get("tickSize").num() ?: 0.0,
+                    minNotional = (filters["NOTIONAL"] ?: filters["MIN_NOTIONAL"])?.get("minNotional").num() ?: 0.0,
+                )
+            }
+            BrokerKind.KuCoin -> {
+                val d = public("https://api.kucoin.com/api/v2/symbols/$base-$quote").obj?.get("data")?.obj ?: throw BrokerException("KuCoin has no market $symbol")
+                MarketRules(symbol, base, quote, d["baseIncrement"].num() ?: 0.0, d["baseMinSize"].num() ?: 0.0, d["priceIncrement"].num() ?: 0.0, d["minFunds"].num() ?: 0.0)
+            }
+            BrokerKind.Pionex -> {
+                val d = public("https://api.pionex.com/api/v1/common/symbols?symbols=${base}_$quote").obj?.get("data")?.obj?.get("symbols")?.arr?.firstOrNull()?.obj
+                    ?: throw BrokerException("Pionex has no market $symbol")
+                val bp = d["basePrecision"].num()?.toInt() ?: 8
+                val qp = d["quotePrecision"].num()?.toInt() ?: 8
+                MarketRules(symbol, base, quote, 10.0.pow(-bp), d["minSizeLimit"].num() ?: 0.0, 10.0.pow(-qp), d["minAmount"].num() ?: 0.0)
+            }
+        }
+    }
+
+    /**
+     * Places an order (desktop `CcxtBroker.place_order`): [amount] in the base asset, rounded down to the lot step,
+     * [price] (limit orders) to the tick. Returns what the exchange reports right after placing it.
+     */
+    suspend fun placeOrder(rules: MarketRules, side: String, type: String, amount: Double, price: Double?, lastPrice: Double, clientId: String): PlacedOrder {
+        require(side == "buy" || side == "sell") { "side must be buy or sell" }
+        require(type == "market" || type == "limit") { "type must be market or limit" }
+        require(type == "market" || price != null) { "limit orders need a price" }
+        val qty = rules.roundAmount(amount)
+        val px = price?.let { rules.roundPrice(it) }
+        rules.check(qty, px ?: lastPrice)?.let { throw BrokerException(it) }
+        val qtyText = plainDecimal(qty, rules.step)
+        val pxText = px?.let { plainDecimal(it, rules.tick) }
+        return when (kind) {
+            BrokerKind.Binance -> {
+                val params = linkedMapOf("symbol" to rules.base + rules.quote, "side" to side.uppercase(), "type" to type.uppercase(), "quantity" to qtyText)
+                if (type == "limit") { params["timeInForce"] = "GTC"; params["price"] = pxText!! }
+                params["newClientOrderId"] = clientId
+                params["newOrderRespType"] = "FULL"
+                val o = signed(HttpMethod.Post, "/api/v3/order", params).obj ?: throw BrokerException("Binance: unexpected order answer")
+                val fills = o["fills"]?.arr.orEmpty().mapNotNull { it.obj }
+                val filled = o["executedQty"].num() ?: 0.0
+                val quoteQty = o["cummulativeQuoteQty"].num() ?: 0.0
+                val fee = fills.sumOf { f ->
+                    val c = f["commission"].num() ?: 0.0
+                    when (f.str("commissionAsset")) { rules.quote -> c; rules.base -> c * (f["price"].num() ?: 0.0); else -> 0.0 }
+                }
+                PlacedOrder(o["orderId"]?.let { (it as? JsonPrimitive)?.content }.orEmpty(), o.str("status").orEmpty().lowercase(), qty, filled, if (filled > 0) quoteQty / filled else px, fee)
+            }
+            BrokerKind.KuCoin -> {
+                val body = buildString {
+                    append("{\"clientOid\":\"$clientId\",\"side\":\"$side\",\"symbol\":\"${rules.base}-${rules.quote}\",\"type\":\"$type\",\"size\":\"$qtyText\"")
+                    if (pxText != null) append(",\"price\":\"$pxText\"")
+                    append("}")
+                }
+                val id = signed(HttpMethod.Post, "/api/v1/orders", body = body).obj?.get("data")?.obj?.str("orderId") ?: throw BrokerException("KuCoin: no order id in the answer")
+                val d = runCatching { signed(HttpMethod.Get, "/api/v1/orders/$id").obj?.get("data")?.obj }.getOrNull()
+                val filled = d?.get("dealSize").num() ?: 0.0
+                val funds = d?.get("dealFunds").num() ?: 0.0
+                val fee = if (d?.str("feeCurrency") == rules.quote) d["fee"].num() ?: 0.0 else 0.0
+                val active = (d?.get("isActive") as? JsonPrimitive)?.booleanOrNull
+                PlacedOrder(id, if (active == false) "filled" else "open", qty, filled, if (filled > 0) funds / filled else px, fee)
+            }
+            BrokerKind.Pionex -> {
+                val body = buildString {
+                    append("{\"symbol\":\"${rules.base}_${rules.quote}\",\"side\":\"${side.uppercase()}\",\"type\":\"${type.uppercase()}\",\"clientOrderId\":\"$clientId\"")
+                    if (type == "market" && side == "buy") {
+                        // Pionex buys at market for an amount of the quote currency
+                        append(",\"amount\":\"${plainDecimal(rules.roundDown(qty * lastPrice, rules.tick), rules.tick)}\"")
+                    } else {
+                        append(",\"size\":\"$qtyText\"")
+                    }
+                    if (pxText != null) append(",\"price\":\"$pxText\"")
+                    append("}")
+                }
+                val id = signed(HttpMethod.Post, "/api/v1/trade/order", body = body).obj?.get("data")?.obj?.let { (it["orderId"] as? JsonPrimitive)?.content }
+                    ?: throw BrokerException("Pionex: no order id in the answer")
+                val d = runCatching { signed(HttpMethod.Get, "/api/v1/trade/order", mapOf("orderId" to id, "symbol" to "${rules.base}_${rules.quote}")).obj?.get("data")?.obj }.getOrNull()
+                val filled = d?.get("filledSize").num() ?: 0.0
+                val funds = d?.get("filledAmount").num() ?: 0.0
+                val fee = if (d?.str("feeCoin") == rules.quote) d["fee"].num() ?: 0.0 else 0.0
+                PlacedOrder(id, d?.str("status")?.lowercase() ?: "open", qty, filled, if (filled > 0) funds / filled else px, fee)
             }
         }
     }

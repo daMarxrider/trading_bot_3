@@ -77,6 +77,63 @@ actual fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
     }
 
 @Composable
+actual fun rememberAuthenticator(): Authenticator {
+    val context = LocalContext.current
+    return remember(context) {
+        object : Authenticator {
+            override val unavailable: String?
+                get() = when {
+                    android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P -> "Placing orders needs Android 9 or newer, which can confirm them with your fingerprint or screen lock."
+                    !(context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure ?: false) -> "Set a screen lock (PIN, pattern, password or fingerprint) on this phone to place orders: every order is confirmed with it."
+                    else -> null
+                }
+
+            override fun confirm(title: String, subtitle: String, onResult: (Boolean, String?) -> Unit) {
+                unavailable?.let { return onResult(false, it) }
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return
+                val builder = android.hardware.biometrics.BiometricPrompt.Builder(context).setTitle(title).setSubtitle(subtitle)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    builder.setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL,
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    builder.setDeviceCredentialAllowed(true)
+                }
+                builder.build().authenticate(
+                    android.os.CancellationSignal(),
+                    context.mainExecutor,
+                    object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) = onResult(true, null)
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) = onResult(false, errString?.toString())
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+actual fun rememberOpenTextFile(onText: (String?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        onText(uri?.let { u -> runCatching { context.contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull() })
+    }
+    return { launcher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/csv", "application/octet-stream")) }
+}
+
+@Composable
+actual fun rememberPinWidget(): (() -> Unit)? {
+    val context = LocalContext.current
+    return remember(context) {
+        val manager = context.getSystemService(android.appwidget.AppWidgetManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O || manager?.isRequestPinAppWidgetSupported != true) null
+        else ({ manager.requestPinAppWidget(android.content.ComponentName(context, io.github.damarxrider.tradebot.widget.WatchlistWidgetReceiver::class.java), null, null) })
+    }
+}
+
+@Composable
 actual fun rememberAppVersion(): String {
     val context = LocalContext.current
     return remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }

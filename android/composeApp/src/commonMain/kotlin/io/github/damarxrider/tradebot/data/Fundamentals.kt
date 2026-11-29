@@ -46,6 +46,10 @@ data class Fundamentals(
     /** Fraction of the price per year (0.02 = 2 %). */
     val dividendYield: Double? = null,
     val marketCap: Double? = null,
+    /** Expected dividend per share over the next year (desktop `DividendInfo.forward_annual`). */
+    val dividendRate: Double? = null,
+    /** Paid per share during the last 12 months (`DividendInfo.trailing_annual`). */
+    val trailingDividendRate: Double? = null,
 ) {
     /** (label, value, kind) of the shown fields in the desktop's order; kind is ratio, pct or money. */
     val fields: List<Triple<String, Double?, String>>
@@ -116,6 +120,8 @@ object FundamentalsParser {
             earningsGrowth = fd?.get("earningsGrowth").raw(),
             dividendYield = dy,
             marketCap = sd?.get("marketCap").raw() ?: pr?.get("marketCap").raw(),
+            dividendRate = rate,
+            trailingDividendRate = sd?.get("trailingAnnualDividendRate").raw(),
         )
     }
 
@@ -297,7 +303,8 @@ class FundamentalsClient(
         Snapshot(
             symbol,
             Fundamentals(s("name"), s("sector"), s("currency"), n("pe"), n("forwardPe"), n("ps"), n("profitMargin"), n("operatingMargin"),
-                n("revenueGrowth"), n("earningsGrowth"), n("dividendYield"), n("marketCap")),
+                n("revenueGrowth"), n("earningsGrowth"), n("dividendYield"), n("marketCap"),
+                n("dividendRate"), n("trailingDividendRate")),
             o.getValue("e").jsonArray.map {
                 val a = it.jsonArray
                 CorporateEvent(Day.parse(a[0].jsonPrimitive.content)!!, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content, a[3].jsonPrimitive.content.toDoubleOrNull())
@@ -313,7 +320,8 @@ class FundamentalsClient(
                 put("name", f.name); put("sector", f.sector); put("currency", f.currency)
                 listOf("pe" to f.pe, "forwardPe" to f.forwardPe, "ps" to f.ps, "profitMargin" to f.profitMargin,
                     "operatingMargin" to f.operatingMargin, "revenueGrowth" to f.revenueGrowth, "earningsGrowth" to f.earningsGrowth,
-                    "dividendYield" to f.dividendYield, "marketCap" to f.marketCap).forEach { (k, v) -> if (v != null) put(k, v) }
+                    "dividendYield" to f.dividendYield, "marketCap" to f.marketCap,
+                    "dividendRate" to f.dividendRate, "trailingDividendRate" to f.trailingDividendRate).forEach { (k, v) -> if (v != null) put(k, v) }
             })
             put("e", buildJsonArray { s.events.forEach { e -> add(buildJsonArray { add(JsonPrimitive(e.day.toString())); add(JsonPrimitive(e.kind)); add(JsonPrimitive(e.label)); add(JsonPrimitive(e.value?.toString() ?: "")) }) } })
             put("t", s.fetched.toString())
