@@ -34,8 +34,8 @@ install() {
     pass=${TRADEBOT_KS_PASS:-}
     if [[ -z $pass ]]; then
         [[ -t 0 ]] || { echo "no terminal to ask for the keystore password: run this in one, or set TRADEBOT_KS_PASS" >&2; exit 1; }
-        pass=$(systemd-ask-password -n --timeout=0 --emoji=no "Password of $keystore:") \
-            || { echo "no password entered (run this in a terminal, or set TRADEBOT_KS_PASS)" >&2; exit 1; }
+        read -rs -p "Password of $keystore: " pass || { echo; echo "no password entered" >&2; exit 1; }
+        echo
     fi
     [[ -n $pass ]] || { echo "empty password" >&2; exit 1; }
     # check it against the keystore before storing it, so a typo fails here and not at the next release
