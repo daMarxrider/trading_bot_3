@@ -32,6 +32,7 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.androidx.activity.compose)
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.androidx.work.runtime) // background alert checks (#234)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
