@@ -48,6 +48,7 @@ import io.github.damarxrider.tradebot.news.rememberNow
 import io.github.damarxrider.tradebot.studies.StudiesState
 import io.github.damarxrider.tradebot.studies.renderStudies
 import io.github.damarxrider.tradebot.symbols.MarketsState
+import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.symbols.infoFor
 import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.SymbolPickerSheet
@@ -57,6 +58,9 @@ import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatPriceCompact
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 private const val CANDLE_REFRESH_MS = 20_000L
@@ -79,24 +83,50 @@ internal suspend fun awaitForeground() {
 fun ChartPage(
     state: MarketsState,
     studies: StudiesState,
+    settings: ChartSettings,
     modifier: Modifier = Modifier,
 ) {
     val symbol = state.symbol.symbol
     val timeframe = state.timeframe
-    var candles by remember(symbol, timeframe) { mutableStateOf<List<Candle>>(emptyList()) }
-    var error by remember(symbol, timeframe) { mutableStateOf<String?>(null) }
+    val chartType = settings.type
+    // Ratio charts symbol / the first "vs" symbol: indicators then run on the ratio candles, as on desktop
+    val divisor = settings.versus.firstOrNull()?.takeIf { chartType == ChartType.Ratio }
+    val compared = if (chartType == ChartType.Compare) settings.versus else emptyList()
+    var candles by remember(symbol, timeframe, divisor) { mutableStateOf<List<Candle>>(emptyList()) }
+    var others by remember(symbol, timeframe) { mutableStateOf<Map<String, List<Candle>>>(emptyMap()) }
+    var error by remember(symbol, timeframe, divisor) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    var crosshair by remember(symbol, timeframe) { mutableStateOf<Int?>(null) }
+    var crosshair by remember(symbol, timeframe, chartType) { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(symbol, timeframe, attempt) {
+    LaunchedEffect(symbol, timeframe, attempt, divisor) {
         while (true) {
             awaitForeground()
             try {
-                candles = state.market.candles(symbol, timeframe)
+                candles = if (divisor == null) {
+                    state.market.candles(symbol, timeframe)
+                } else {
+                    coroutineScope {
+                        val (a, b) = listOf(symbol, divisor).map { async { state.market.candles(it, timeframe) } }.awaitAll()
+                        ratioCandles(a, b).also { if (it.isEmpty()) throw MarketDataException("$symbol and $divisor have no candle times in common") }
+                    }
+                }
                 error = null
             } catch (e: MarketDataException) {
                 error = e.message ?: "Couldn't load $symbol"
             }
+            delay(CANDLE_REFRESH_MS)
+        }
+    }
+    LaunchedEffect(symbol, timeframe, compared, attempt) {
+        others = others.filterKeys { it in compared }
+        while (compared.isNotEmpty()) {
+            awaitForeground()
+            val loaded = coroutineScope {
+                compared.map { s -> async { s to runCatchingMarket { state.market.candles(s, timeframe) } } }.awaitAll()
+            }
+            others = loaded.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
+            val failed = loaded.filter { it.second == null }.map { it.first }
+            if (failed.isNotEmpty()) error = "Couldn't load ${failed.joinToString()} to compare"
             delay(CANDLE_REFRESH_MS)
         }
     }
@@ -111,6 +141,28 @@ fun ChartPage(
     LaunchedEffect(symbol) { studies.show(symbol) }
     val palette = LocalTradebotColors.current.series
     val layers = remember(candles, studies.active, palette) { renderStudies(studies.active.studies, candles, palette) }
+    // what the price pane draws: Heikin-Ashi and Renko replace the candles, Compare draws percent lines
+    val shown = remember(candles, chartType) {
+        when (chartType) {
+            ChartType.HeikinAshi -> heikinAshi(candles)
+            ChartType.Renko -> if (candles.size < 2) emptyList() else runCatching { renko(candles) }.getOrDefault(emptyList())
+            else -> candles
+        }
+    }
+    val priceStyle = remember(candles, others, chartType, palette, symbol) {
+        when (chartType) {
+            ChartType.Line -> PriceStyle.Line
+            ChartType.Compare -> PriceStyle.Percent(
+                percentChange(symbol, candles, others).entries.mapIndexed { k, (name, values) ->
+                    OverlaySeries(name, palette[k % palette.size], values, 2.dp)
+                },
+            )
+            else -> PriceStyle.Candles
+        }
+    }
+    val hideStudies = chartType == ChartType.Renko
+    val overlays = if (chartType.hidesOverlays) emptyList() else layers.overlays
+    val logBlocked = chartType != ChartType.Compare && shown.any { !PriceScale.logPossible(it.low) }
     SideEffect {
         studies.candles = candles
         studies.timeframe = timeframe
@@ -122,21 +174,44 @@ fun ChartPage(
         val sheetMax = maxHeight
         Column(Modifier.fillMaxSize()) {
             ChartChips(state)
-            Readout(candles, crosshair, state.quotes[symbol]?.changePercent)
-            Legend(layers.overlays, onAdd = { studies.sheetOpen = true }, onLayers = { studies.listOpen = true })
+            Readout(
+                shown,
+                crosshair,
+                state.quotes[symbol]?.changePercent.takeIf { chartType != ChartType.Ratio && chartType != ChartType.Renko },
+            )
+            Legend(
+                legendSeries(priceStyle, overlays),
+                note = legendNote(chartType, settings.versus, symbol),
+                volume = chartType != ChartType.Renko && divisor == null,
+                onAdd = { studies.sheetOpen = true },
+                onLayers = { studies.listOpen = true },
+                onOptions = { settings.sheetOpen = true },
+            )
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    candles.isNotEmpty() -> CandleChart(
-                        candles = candles,
+                    shown.isNotEmpty() -> CandleChart(
+                        candles = shown,
                         timeframe = timeframe,
-                        resetKey = symbol to timeframe,
+                        resetKey = listOf(symbol, timeframe, chartType, divisor),
                         onCrosshair = { crosshair = it },
                         modifier = Modifier.fillMaxSize(),
-                        overlays = layers.overlays,
-                        panes = layers.panes,
+                        overlays = overlays,
+                        panes = if (hideStudies) emptyList() else layers.panes,
+                        style = priceStyle,
+                        log = settings.log,
+                        autoFit = settings.autoFit,
+                        onManualScale = { settings.chooseAutoFit(false) },
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
-                    else -> Problem("Loading $symbol…", onRetry = null)
+                    candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)
+                    else -> Problem("Loading ${divisor?.let { "$symbol / $it" } ?: symbol}…", onRetry = null)
+                }
+                if (shown.isNotEmpty()) {
+                    ScaleToggles(
+                        settings,
+                        logShown = chartType != ChartType.Compare && !logBlocked,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 24.dp),
+                    )
                 }
                 if (candles.isNotEmpty() && error != null) {
                     // stale data stays on screen; say so instead of failing silently
@@ -177,6 +252,35 @@ fun ChartPage(
         }
     }
     if (state.pickerOpen) SymbolPickerSheet(state)
+    if (settings.sheetOpen) {
+        ChartOptionsSheet(settings, symbol, logBlocked) {
+            val title = if (settings.type == ChartType.Ratio) "Divide by" else "Compare with"
+            settings.sheetOpen = false
+            state.openSearch(SearchTarget.Pick(title) { info -> settings.addVersus(info.symbol, symbol) })
+        }
+    }
+}
+
+/** A failed load as null; the caller says which symbols failed. */
+private suspend fun <T> runCatchingMarket(load: suspend () -> T): T? =
+    try {
+        load()
+    } catch (e: MarketDataException) {
+        null
+    }
+
+/** Compare names its lines; other styles show the indicator overlays. */
+private fun legendSeries(style: PriceStyle, overlays: List<OverlaySeries>): List<OverlaySeries> =
+    if (style is PriceStyle.Percent) style.lines else overlays
+
+/** What the legend says about the chart type, when it needs saying. */
+private fun legendNote(type: ChartType, versus: List<String>, symbol: String): String? = when {
+    type == ChartType.Renko -> "Renko · indicators hidden"
+    type == ChartType.HeikinAshi -> "Heikin-Ashi"
+    type == ChartType.Ratio && versus.isEmpty() -> "Ratio: add a symbol to divide by"
+    type == ChartType.Ratio -> "$symbol / ${versus.first()}"
+    type == ChartType.Compare && versus.isEmpty() -> "Compare: add symbols"
+    else -> null
 }
 
 /** The symbol chip (opens the picker sheet) and the timeframe chips, scrolling sideways on narrow phones. */
@@ -235,16 +339,25 @@ private fun Readout(candles: List<Candle>, crosshair: Int?, quoteChange: Double?
  * study: its further lines have no name). On the right, "add indicator" (sheet A) and "on this chart" (list C).
  */
 @Composable
-private fun Legend(series: List<OverlaySeries>, onAdd: () -> Unit, onLayers: () -> Unit) {
+private fun Legend(
+    series: List<OverlaySeries>,
+    note: String?,
+    volume: Boolean,
+    onAdd: () -> Unit,
+    onLayers: () -> Unit,
+    onOptions: () -> Unit,
+) {
     val colors = LocalTradebotColors.current
     Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (note != null) Text(note, color = colors.text, style = LocalTradebotType.current.label, maxLines = 1)
             series.filter { it.name.isNotEmpty() }.forEach { LegendItem(it.name, it.color) }
-            LegendItem("Volume", colors.up.copy(alpha = 0.4f))
+            if (volume) LegendItem("Volume", colors.up.copy(alpha = 0.4f))
         }
+        IconButton(onClick = onOptions) { Icon(TbIcons.Chart, contentDescription = "Chart type and scale", tint = colors.muted) }
         IconButton(onClick = onAdd) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.muted) }
         IconButton(onClick = onLayers) { Icon(TbIcons.Layers, contentDescription = "Indicators on this chart", tint = colors.muted) }
     }

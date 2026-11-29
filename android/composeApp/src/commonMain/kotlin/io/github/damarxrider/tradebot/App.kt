@@ -19,6 +19,7 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.chart.ChartSettings
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
@@ -61,6 +62,7 @@ fun App(
     val store = rememberKeyValueStore()
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
+    val chartSettings = remember(store) { ChartSettings(store) }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
@@ -88,7 +90,7 @@ fun App(
                 onPageRequestHandled = { pageRequest = null },
             ) { page, modifier, openPage ->
                 when (page) {
-                    Page.Chart -> ChartPage(markets, studies, modifier)
+                    Page.Chart -> ChartPage(markets, studies, chartSettings, modifier)
                     Page.Screener -> ScreenerPage(
                         screener,
                         universes,
