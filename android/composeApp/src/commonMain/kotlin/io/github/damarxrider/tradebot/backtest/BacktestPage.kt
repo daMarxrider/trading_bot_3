@@ -92,6 +92,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
     val scope = rememberCoroutineScope()
     val (errors, params) = state.checked()
     val costs = state.costs()
+    val (tradeErrors, trade) = state.tradeChecked()
     Column(modifier) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
             Field("Strategy", state.strategy.displayName, Strategies.all.map { it.displayName }) { state.chooseStrategy(Strategies.all[it]) }
@@ -136,8 +137,10 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
                     )
                 }
             }
+            TradingSection(state, tradeErrors)
             Text(
-                "Long only, filled at each candle's close, as the desktop backtester. Starting capital 10,000.",
+                "Filled at each candle's close, as the desktop backtester. Shorts and leverage hold fixed units and can be " +
+                    "liquidated. Starting capital 10,000.",
                 Modifier.padding(16.dp),
                 color = colors.muted,
                 style = type.label,
@@ -149,11 +152,11 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
                 OutlinedButton(onClick = { state.reportOpen = true }, modifier = Modifier.height(48.dp)) { Text("Report") }
             }
             if (state.strategy.searchable) {
-                OutlinedButton(onClick = { state.optimizeOpen = true }, enabled = costs != null, modifier = Modifier.height(48.dp)) { Text("Optimize") }
+                OutlinedButton(onClick = { state.optimizeOpen = true }, enabled = costs != null && trade != null, modifier = Modifier.height(48.dp)) { Text("Optimize") }
             }
             Button(
                 onClick = { scope.launch { state.run() } },
-                enabled = params != null && costs != null && !state.running,
+                enabled = params != null && costs != null && trade != null && !state.running,
                 modifier = Modifier.weight(1f).height(48.dp),
             ) {
                 if (state.running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(TbIcons.Play, null, Modifier.size(20.dp))
@@ -240,15 +243,18 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
         run {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 KpiGrid(
-                    listOf(
+                    listOf<Pair<String, @Composable () -> Unit>>(
                         "Return" to { BigChange(m.totalReturn) },
                         "Max drawdown" to { BigChange(-m.maxDrawdown) },
                         "vs buy & hold (XIRR)" to { if (r.vsBuyHold.isNaN()) Big("—") else BigChange(r.vsBuyHold) },
                         "Sharpe" to { Big(formatFixed(m.sharpe, 2)) },
                         "Trades" to { Big(m.trades.toString()) },
                         "Win rate" to { Big(formatFixed(m.winRate * 100, 0) + " %") },
+                    ) + listOfNotNull<Pair<String, @Composable () -> Unit>>(
+                        r.result.liquidations?.let { liq -> "Liquidations" to { Big(liq.count { it }.toString()) } },
                     ),
                 )
+                state.note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = LocalTradebotType.current.secondary) }
                 Legend(listOf("Strategy" to colors.series[3], "Buy & hold" to colors.series[0], "Monthly investing" to colors.muted))
                 LineChart(
                     listOf(r.result.equity to colors.series[3], r.buyHold.equity to colors.series[0], r.monthly.equity to colors.muted),
@@ -510,4 +516,65 @@ private fun OptimizationCard(state: BacktestState, r: OptimizationResult) {
     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { state.useOptimized() }) { Text("Use these parameters") }
     }
+}
+
+/**
+ * How the strategy is traded (the desktop form's direction, sizing, leverage, borrow, funding, earnings and event
+ * rows): chips for the choices, number fields for the rest, each with its range or error under it.
+ */
+@Composable
+private fun TradingSection(state: BacktestState, errors: Map<String, String>) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Trading")
+    ChipRow(Direction.entries.map { it.label }, Direction.entries.indexOf(state.direction)) { state.chooseDirection(Direction.entries[it]) }
+    Text(state.direction.description, Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+    val models = listOf<SizingModel?>(null) + SizingModel.entries
+    ChipRow(models.map { it?.label ?: "Full size" }, models.indexOf(state.sizing)) { state.chooseSizing(models[it]) }
+    Text(state.sizing?.description ?: "The strategy's whole target, no sizing.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+    state.sizing?.params?.chunked(2)?.forEach { pair ->
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pair.forEach { spec ->
+                NumberField(
+                    paramLabel(spec), state.sizingTexts[spec.name].orEmpty(), errors["size.${spec.name}"] ?: rangeText(spec),
+                    "size.${spec.name}" in errors, Modifier.weight(1f), integer = spec.integer,
+                ) { state.sizingTexts = state.sizingTexts + (spec.name to it) }
+            }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField("Leverage ×", state.leverageText, errors["leverage"] ?: "1 to 125", "leverage" in errors, Modifier.weight(1f)) { state.leverageText = it }
+        NumberField("Maintenance %", state.maintenanceText, errors["maintenance"] ?: "liquidation level", "maintenance" in errors, Modifier.weight(1f)) { state.maintenanceText = it }
+    }
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField("Borrow % a year", state.borrowText, errors["borrow"] ?: "shorts, stocks", "borrow" in errors, Modifier.weight(1f)) { state.borrowText = it }
+        NumberField("Funding % / 8 h", state.fundingText, errors["funding"] ?: "perpetuals", "funding" in errors, Modifier.weight(1f)) { state.fundingText = it }
+    }
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        NumberField("Earnings days", state.earningsDaysText, errors["earnings"] ?: "no entry before; 0 off", "earnings" in errors, Modifier.weight(1f), integer = true) { state.earningsDaysText = it }
+        NumberField("Release hours", state.flatHoursText, errors["flat"] ?: "flat around; 0 off", "flat" in errors, Modifier.weight(1f)) { state.flatHoursText = it }
+    }
+}
+
+@Composable
+private fun NumberField(
+    label: String,
+    value: String,
+    supporting: String,
+    error: Boolean,
+    modifier: Modifier,
+    integer: Boolean = false,
+    onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { onChange(it.take(10)) },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        singleLine = true,
+        isError = error,
+        supportingText = { Text(supporting, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
+        modifier = modifier,
+    )
 }

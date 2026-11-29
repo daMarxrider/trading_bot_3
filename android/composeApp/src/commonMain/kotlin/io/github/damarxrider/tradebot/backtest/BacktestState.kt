@@ -85,6 +85,85 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     var feeText by mutableStateOf("0.10")
     var slippageText by mutableStateOf("0.05")
 
+    // -- how the strategy is traded (desktop #147, #149, #165, #167) ------------------------------------------
+    var direction by mutableStateOf(Direction.entries.firstOrNull { it.key == store.get(KEY_DIRECTION) } ?: Direction.Long)
+    var sizing by mutableStateOf(SizingModel.of(store.get(KEY_SIZING)))
+    var sizingTexts by mutableStateOf<Map<String, String>>(emptyMap())
+    var leverageText by mutableStateOf("1")
+    var maintenanceText by mutableStateOf("0.5")
+    var borrowText by mutableStateOf("0")
+    var fundingText by mutableStateOf("0")
+    var earningsDaysText by mutableStateOf("0")
+    var flatHoursText by mutableStateOf("0")
+
+    /** Where earnings dates and economic events come from (set by the app). */
+    var fundamentals: io.github.damarxrider.tradebot.data.FundamentalsClient? = null
+    var economic: io.github.damarxrider.tradebot.data.EconCalendar? = null
+
+    fun chooseDirection(d: Direction) {
+        direction = d
+        store.put(KEY_DIRECTION, d.key)
+    }
+
+    fun chooseSizing(m: SizingModel?) {
+        sizing = m
+        sizingTexts = m?.params?.associate { it.name to paramDefault(it, it.default) }.orEmpty()
+        store.put(KEY_SIZING, m?.key.orEmpty())
+    }
+
+    /**
+     * The trading options typed in, or an error per field: sizing parameters as the strategy's, leverage 1..125,
+     * maintenance / borrow / funding in percent, blackout days and flat hours whole numbers from 0.
+     */
+    fun tradeChecked(): Pair<Map<String, String>, TradeOptions?> {
+        val errors = HashMap<String, String>()
+        fun number(key: String, text: String, range: ClosedFloatingPointRange<Double>, scale: Double = 1.0): Double? {
+            val v = text.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in range }
+            if (v == null) errors[key] = "${range.start.fmt()} to ${range.endInclusive.fmt()}"
+            return v?.div(scale)
+        }
+        val sizeParams = HashMap<String, Double>()
+        sizing?.params?.forEach { spec ->
+            when (val c = checkParam(spec, sizingTexts[spec.name].orEmpty())) {
+                is ParamCheck.Valid -> sizeParams[spec.name] = c.value
+                is ParamCheck.Invalid -> errors["size.${spec.name}"] = c.message
+            }
+        }
+        val leverage = number("leverage", leverageText, 1.0..125.0)
+        val maintenance = number("maintenance", maintenanceText, 0.0..50.0, 100.0)
+        val borrow = number("borrow", borrowText, 0.0..100.0, 100.0)
+        val funding = number("funding", fundingText, -1.0..1.0, 100.0)
+        val days = number("earnings", earningsDaysText, 0.0..60.0)?.toInt()
+        val hours = number("flat", flatHoursText, 0.0..168.0)
+        if (leverage != null && maintenance != null && maintenance >= 1 / leverage) errors["maintenance"] = "below ${(100 / leverage).fmt()} % at ${leverage.fmt()}x"
+        if (errors.isNotEmpty()) return errors to null
+        val margin = Margin(leverage!!, maintenance!!, borrow!!, funding!!).takeIf { !it.plain || it.borrow > 0 || direction != Direction.Long }
+        return errors to TradeOptions(direction, sizing, sizeParams, margin, days!!, flatHours = hours!!)
+    }
+
+    private fun Double.fmt(): String = if (this == kotlin.math.floor(this)) toLong().toString() else toString()
+
+    /** [options] with the earnings dates and economic events the blackout / flat rules need, fetched for [candles]. */
+    private suspend fun withEvents(options: TradeOptions, candles: List<Candle>): TradeOptions {
+        var o = options
+        if (o.earningsDays > 0) {
+            val snap = fundamentals?.load(symbol)
+            o = o.copy(earnings = snap?.earnings.orEmpty())
+            if (o.earnings.isEmpty()) note = "No earnings dates for $symbol, so the blackout did nothing."
+        }
+        if (o.flatHours > 0 && candles.isNotEmpty()) {
+            val pad = (o.flatHours * 3_600_000).toLong()
+            val events = economic?.load(candles.first().time - pad, candles.last().time + pad, "high").orEmpty()
+            o = o.copy(events = events.map { it.time })
+            if (events.isEmpty()) note = "No high-impact releases known in this range, so nothing was held flat."
+        }
+        return o
+    }
+
+    /** What a rule couldn't do on the last run (no earnings dates, no events), shown with the result. */
+    var note by mutableStateOf<String?>(null)
+        private set
+
     var report by mutableStateOf<BacktestReport?>(null)
         private set
     var running by mutableStateOf(false)
@@ -114,6 +193,7 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     /** Searches the strategy's parameters on the first 70 % of the candles and tests the winner on the rest. */
     suspend fun optimize() {
         val (fee, slippage) = costs() ?: return
+        val typed = tradeChecked().second ?: return
         optimizing = true
         optimizeError = null
         optimization = null
@@ -124,8 +204,9 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
             require(s.searchable) { "${s.displayName} has no range to search: its parameters are absolute prices or a fixed vote." }
             val start = checked().second.orEmpty()
             val history = ArrayList<Double>()
+            val options = withEvents(typed, candles)
             optimization = withContext(Dispatchers.Default) {
-                val opt = Optimizer(s, toOhlc(candles), fee, slippage, objective, effort.population, effort.generations, start = start)
+                val opt = Optimizer(s, toOhlc(candles), fee, slippage, objective, effort.population, effort.generations, start = start, options = options)
                 val report: suspend (Int, Double, Map<String, Double>) -> Unit = { gen, best, _ ->
                     history += best
                     progress = Triple(gen + 1, best, history.toList())
@@ -195,16 +276,19 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     suspend fun run() {
         val params = checked().second ?: return
         val (fee, slippage) = costs() ?: return
+        val typed = tradeChecked().second ?: return
         running = true
         error = null
+        note = null
         try {
             val candles = load()
             val s = strategy
+            val options = withEvents(typed, candles)
             report = withContext(Dispatchers.Default) {
                 val o = toOhlc(candles)
                 BacktestReport(
                     symbol, timeframe, candles, s,
-                    backtest(o, s, params, fee, CAPITAL, slippage),
+                    backtest(o, s, params, options, fee, CAPITAL, slippage),
                     buyAndHold(o, fee, CAPITAL, slippage),
                     monthlyInvesting(o, fee, CAPITAL, slippage = slippage),
                 )
@@ -227,6 +311,8 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         private const val KEY_STRATEGY = "backtest.strategy"
         private const val KEY_SYMBOL = "backtest.symbol"
         private const val KEY_TIMEFRAME = "backtest.timeframe"
+        private const val KEY_DIRECTION = "backtest.direction"
+        private const val KEY_SIZING = "backtest.sizing"
 
         fun defaultTexts(s: Strategy): Map<String, String> = s.params.associate { it.name to paramDefault(it, it.default) }
 

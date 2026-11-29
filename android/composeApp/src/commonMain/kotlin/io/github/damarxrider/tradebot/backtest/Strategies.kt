@@ -41,6 +41,30 @@ abstract class Strategy internal constructor(
 
     protected abstract fun signals(o: Ohlc, p: Map<String, Double>): DoubleArray
 
+    /**
+     * When the short variant is short, 0..1, given the long positions [long] (desktop `short_signals`, #149). By default
+     * the mirror image: short whenever the long version is out of the market, from its first entry on (stop and
+     * reverse). Strategies with a neutral zone (a band, a cloud) override it.
+     */
+    open fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        var started = false
+        return DoubleArray(long.size) { t ->
+            if (long[t] > 0) started = true
+            if (started) 1.0 - long[t] else 0.0
+        }
+    }
+
+    /**
+     * Target positions traded in [direction] (desktop `Directed`): long as [positions]; short = minus the short
+     * signal; long and short = long minus short. -1..1.
+     */
+    fun directedPositions(o: Ohlc, given: Map<String, Double>, direction: Direction): DoubleArray {
+        val long = positions(o, given)
+        if (direction == Direction.Long) return long
+        val short = shortSignals(o, resolve(given), long).let { s -> DoubleArray(s.size) { if (s[it].isNaN()) 0.0 else s[it] } }
+        return DoubleArray(long.size) { if (direction == Direction.Short) -short[it] else long[it] - short[it] }
+    }
+
     /** The indicators the chart overlays for this strategy, with the strategy's parameters. */
     open fun studies(p: Map<String, Double>): List<Pair<Indicator, Map<String, Double>>> = emptyList()
 }
@@ -104,6 +128,14 @@ object IchimokuCloud : Strategy(
         return DoubleArray(o.size) { if (o.close[it] > a[it] && o.close[it] > b[it]) 1.0 else 0.0 }
     }
 
+    /** Short below the cloud, flat inside it. */
+    override fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        val ich = Ichimoku.compute(o, p)
+        val a = ich.getValue("span_a")
+        val b = ich.getValue("span_b")
+        return DoubleArray(o.size) { if (o.close[it] < a[it] && o.close[it] < b[it]) 1.0 else 0.0 }
+    }
+
     override fun studies(p: Map<String, Double>) = listOf(Ichimoku to p)
 }
 
@@ -136,6 +168,14 @@ object BollingerReversion : Strategy(
         val lower = bb.getValue("lower")
         val middle = bb.getValue("middle")
         return latch(mask(o.size) { o.close[it] < lower[it] }, mask(o.size) { o.close[it] > middle[it] })
+    }
+
+    /** The mirror: short a close above the upper band, cover at the middle. */
+    override fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        val bb = Bollinger.compute(o, p)
+        val upper = bb.getValue("upper")
+        val middle = bb.getValue("middle")
+        return latch(mask(o.size) { o.close[it] > upper[it] }, mask(o.size) { o.close[it] < middle[it] })
     }
 
     override fun studies(p: Map<String, Double>) = listOf(Bollinger to p)

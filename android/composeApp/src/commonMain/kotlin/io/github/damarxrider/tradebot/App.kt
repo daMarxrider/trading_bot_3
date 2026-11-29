@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,10 @@ fun App(
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
     val backtest = remember(markets, store) { BacktestState(markets.market, store) }
+    SideEffect {
+        backtest.fundamentals = eventSources.fundamentals
+        backtest.economic = eventSources.economic
+    }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
     val delivery = rememberAlertDelivery()
     AlertTicker(alerts, delivery)

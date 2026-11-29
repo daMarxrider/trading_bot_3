@@ -130,6 +130,8 @@ class BacktestResult(
     val trades: List<Trade>,
     val metrics: Metrics,
     val xirr: Double,
+    /** Candles in which a position was liquidated (shorts / leverage); null when the margin model wasn't needed. */
+    val liquidations: BooleanArray? = null,
 )
 
 /** Backtests given [positions] (one per candle) on [o]; the desktop's `from_positions` plus the lump-sum XIRR. */
@@ -141,17 +143,26 @@ fun fromPositions(
     fee: Double = 0.001,
     capital: Double = 10_000.0,
     slippage: Double = 0.0,
+    margin: Margin? = null,
+    funding: DoubleArray? = null,
 ): BacktestResult {
     require(o.size >= 2) { "need at least two candles to backtest" }
     val time = requireNotNull(o.time) { "candles need times" }
     val pos = DoubleArray(positions.size) { if (positions[it].isNaN()) 0.0 else positions[it] }
-    val returns = simulate(o.close, pos, fee, slippage)
+    var liquidations: BooleanArray? = null
+    val returns = if (funding != null || needsMargin(pos, margin)) {
+        val (ret, liq) = simulateMargin(o.close, pos, fee, slippage, margin, o.low, o.high, funding, periodsPerYear(time))
+        liquidations = liq
+        ret
+    } else {
+        simulate(o.close, pos, fee, slippage)
+    }
     var eq = capital
     val equity = DoubleArray(returns.size) { eq *= 1 + returns[it]; eq }
     val trades = extractTrades(pos, returns)
     val metrics = computeMetrics(returns, pos, trades, periodsPerYear(time))
     val xirr = xirr(doubleArrayOf(time.first(), time.last()), doubleArrayOf(-capital, equity.last()))
-    return BacktestResult(name, params, pos, returns, equity, trades, metrics, xirr)
+    return BacktestResult(name, params, pos, returns, equity, trades, metrics, xirr, liquidations)
 }
 
 /** Runs [strategy] with [params] on [o]. */

@@ -76,6 +76,8 @@ class Optimizer(
     /** The parameters the search starts from (the first candidate); the strategy's defaults if empty. */
     val start: Map<String, Double> = emptyMap(),
     seed: Int = 0,
+    /** Direction, sizing, margin and the blackout / flat rules every candidate is traded with. */
+    val options: TradeOptions = TradeOptions(),
 ) {
     private val rng = Random(seed)
     val space: List<ParamSpec> = strategy.params.filter { it.name !in fixed }
@@ -111,10 +113,15 @@ class Optimizer(
         val key = strategy.params.map { params[it.name] ?: it.default }
         cache[key]?.let { return it }
         evaluations++
-        val pos = strategy.positions(train, params)
+        val pos = tradedPositions(train, strategy, params, options)
         var changes = 0
         for (t in pos.indices) if (abs(pos[t] - (if (t == 0) 0.0 else pos[t - 1])) > 0) changes++
-        val f = if (changes / 2.0 < minTrades) REJECTED else fitness(simulate(train.close, pos, fee, slippage), ppy, objective).let { if (it.isNaN()) REJECTED else it }
+        val returns = if (needsMargin(pos, options.margin)) {
+            simulateMargin(train.close, pos, fee, slippage, options.margin, train.low, train.high, null, ppy).first
+        } else {
+            simulate(train.close, pos, fee, slippage)
+        }
+        val f = if (changes / 2.0 < minTrades) REJECTED else fitness(returns, ppy, objective).let { if (it.isNaN()) REJECTED else it }
         cache[key] = f
         return f
     }
@@ -217,8 +224,8 @@ class Optimizer(
     }
 
     private fun finish(params: Map<String, Double>, fit: Double, history: List<Double>, method: SearchMethod): OptimizationResult {
-        val trainResult = backtest(train, strategy, params, fee, slippage = slippage)
-        val testResult = if (test.size > 2) backtest(test, strategy, params, fee, slippage = slippage) else null
+        val trainResult = backtest(train, strategy, params, options, fee, slippage = slippage)
+        val testResult = if (test.size > 2) backtest(test, strategy, params, options, fee, slippage = slippage) else null
         val testBh = if (test.size > 2) buyAndHold(test, fee, slippage = slippage) else null
         return OptimizationResult(params, fit, history, trainResult, testResult, testBh, evaluations, objective, method)
     }
