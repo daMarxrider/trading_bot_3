@@ -259,22 +259,25 @@ object Strategies {
         RsiThreshold, MacdCross, IchimokuCloud, SmaCross, BollingerReversion, HalvingCycle, ElliottWaveTrader, VotingEnsemble, RangeTrader,
     )
 
-    /** Saved combos by name, in the order they were saved. */
-    private val saved = LinkedHashMap<String, Combo>()
+    /** Saved combos and evolved strategies by name, in the order they were saved. */
+    private val saved = LinkedHashMap<String, Strategy>()
 
     val all: List<Strategy> get() = builtIn + PoolEnsemble.default + saved.values
 
-    val savedCombos: List<Combo> get() = saved.values.toList()
+    val savedCombos: List<Combo> get() = saved.values.filterIsInstance<Combo>()
+
+    /** Every saved strategy (combos and evolved ones). */
+    val savedStrategies: List<Strategy> get() = saved.values.toList()
 
     fun find(id: String): Strategy? = builtIn.firstOrNull { it.id == id } ?: saved[id] ?: if (id == "pool") PoolEnsemble.default else null
 
     operator fun get(id: String): Strategy = find(id) ?: throw IllegalArgumentException("unknown strategy $id")
 
-    internal fun register(combo: Combo) {
-        saved[combo.id] = combo
+    fun register(strategy: Strategy) {
+        saved[strategy.id] = strategy
     }
 
-    internal fun unregister(name: String) {
+    fun unregister(name: String) {
         saved.remove(name)
     }
 }

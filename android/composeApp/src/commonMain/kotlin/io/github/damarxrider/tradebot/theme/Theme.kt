@@ -8,6 +8,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.TextStyle
@@ -56,8 +57,10 @@ class TradebotType(val sans: FontFamily, val mono: FontFamily) {
 
 /** Graphite (dark) / Paper (light) theme with IBM Plex; [choice] defaults to following the system setting. */
 @Composable
-fun TradebotTheme(choice: ThemeChoice = ThemeChoice.System, content: @Composable () -> Unit) {
-    val colors = resolveColors(choice, isSystemInDarkTheme())
+fun TradebotTheme(choice: ThemeChoice = ThemeChoice.System, materialYou: Boolean = false, content: @Composable () -> Unit) {
+    val base = resolveColors(choice, isSystemInDarkTheme())
+    val dynamic = if (materialYou) dynamicAccent(base.isDark) else null
+    val colors = dynamic?.let { base.withAccent(it) } ?: base
     val sans = FontFamily(
         Font(Res.font.ibm_plex_sans_regular, FontWeight.Normal),
         Font(Res.font.ibm_plex_sans_medium, FontWeight.Medium),
@@ -72,6 +75,16 @@ fun TradebotTheme(choice: ThemeChoice = ThemeChoice.System, content: @Composable
         MaterialTheme(colorScheme = colors.toColorScheme(), typography = plexTypography(sans), content = content)
     }
 }
+
+/** The wallpaper's accent roles (Material You, Android 12+); null where the system has none. */
+class DynamicAccent(val accent: Color, val onAccent: Color, val container: Color, val onContainer: Color)
+
+@Composable
+expect fun dynamicAccent(dark: Boolean): DynamicAccent?
+
+/** Material You only takes the accent: up / down, warnings and surfaces stay the palette's, so they never shift. */
+fun TradebotColors.withAccent(a: DynamicAccent): TradebotColors =
+    copy(accent = a.accent, onAccent = a.onAccent, accentContainer = a.container, onAccentContainer = a.onContainer)
 
 /** Status/navigation bar icons dark on Paper, light on Graphite (the app draws edge to edge). */
 @Composable

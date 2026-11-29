@@ -33,6 +33,7 @@ kotlin {
             implementation(libs.androidx.activity.compose)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.androidx.work.runtime) // background alert checks (#234)
+            implementation(libs.androidx.glance.appwidget) // the watchlist home-screen widget (#234)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +56,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
-import io.github.damarxrider.tradebot.theme.ThemeChoice
 import io.github.damarxrider.tradebot.ui.TbIcons
 
 private val NavSelectionSaver = listSaver<NavSelection, Int>(
@@ -70,8 +70,8 @@ private val NavSelectionSaver = listSaver<NavSelection, Int>(
  */
 @Composable
 fun AppShell(
-    themeChoice: ThemeChoice,
-    onThemeChoice: (ThemeChoice) -> Unit,
+    /** The gear in the app bar. */
+    onSettings: () -> Unit = {},
     /** The bell in the app bar. */
     onAlerts: () -> Unit = {},
     /** A page to switch to from outside the shell (a tapped notification); [onPageRequestHandled] clears it. */
@@ -93,8 +93,7 @@ fun AppShell(
                 TopAppBar(
                     title = selection.group.label,
                     mode = TradingMode.Research,
-                    themeChoice = themeChoice,
-                    onThemeChoice = onThemeChoice,
+                    onSettings = onSettings,
                     onAlerts = onAlerts,
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                 )
@@ -125,8 +124,7 @@ fun AppShell(
 private fun TopAppBar(
     title: String,
     mode: TradingMode,
-    themeChoice: ThemeChoice,
-    onThemeChoice: (ThemeChoice) -> Unit,
+    onSettings: () -> Unit,
     onAlerts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -156,7 +154,7 @@ private fun TopAppBar(
             )
             ModeChip(label)
             IconButton(onClick = onAlerts) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.text) }
-            SettingsButton(themeChoice, onThemeChoice)
+            IconButton(onClick = onSettings) { Icon(TbIcons.Settings, contentDescription = "Settings", tint = colors.text) }
         }
     }
 }
@@ -174,31 +172,6 @@ private fun ModeChip(label: String) {
         style = LocalTradebotType.current.modeChip,
         maxLines = 1,
     )
-}
-
-/** Settings is a later step of #234; for now the button offers the theme choice. */
-@Composable
-private fun SettingsButton(themeChoice: ThemeChoice, onThemeChoice: (ThemeChoice) -> Unit) {
-    val colors = LocalTradebotColors.current
-    var open by rememberSaveable { mutableStateOf(false) }
-    Box {
-        IconButton(onClick = { open = true }) { Icon(TbIcons.Settings, contentDescription = "Settings", tint = colors.text) }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            listOf(
-                ThemeChoice.System to "Theme: follow system",
-                ThemeChoice.Graphite to "Theme: Graphite",
-                ThemeChoice.Paper to "Theme: Paper",
-            ).forEach { (choice, text) ->
-                DropdownMenuItem(
-                    text = { Text(text, style = LocalTradebotType.current.body) },
-                    onClick = { onThemeChoice(choice); open = false },
-                    trailingIcon = {
-                        if (choice == themeChoice) Icon(TbIcons.Check, contentDescription = "Selected", tint = colors.accent)
-                    },
-                )
-            }
-        }
-    }
 }
 
 /** Mockup `.tabs`: scrollable, 48 dp, 14 sp; the current tab in accent with a 3 dp underline; 1 dp border below. */
@@ -290,21 +263,26 @@ private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> 
     }
 }
 
-/** Stand-in until the page is built. */
+/** Stand-in for a page without its own screen; only Bots uses it (mockup "Bots" A: plainly no bots on a phone). */
 @Composable
 fun PagePlaceholder(page: Page, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val note = if (page == Page.Bots) "Bots run on the desktop app only." else "This page is not built yet."
-    Box(modifier, contentAlignment = Alignment.Center) {
+    val bots = page == Page.Bots
+    Box(modifier, contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 320.dp).padding(16.dp),
+            Modifier.widthIn(max = 320.dp).padding(start = 32.dp, end = 32.dp, top = 72.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(page.icon, contentDescription = null, tint = colors.muted)
-            Text(page.label, color = colors.text, style = type.title)
-            Text(note, color = colors.muted, style = type.secondary, textAlign = TextAlign.Center)
+            Box(Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceTop), contentAlignment = Alignment.Center) {
+                Icon(page.icon, contentDescription = null, tint = colors.muted)
+            }
+            Text(if (bots) "Bots run on the desktop" else page.label, color = colors.text, style = type.appBarTitle, textAlign = TextAlign.Center)
+            Text(
+                if (bots) "You can’t create, run or watch bots on a phone. Open tradebot on your computer to manage them." else "This page is not built yet.",
+                color = colors.muted, style = type.body, textAlign = TextAlign.Center,
+            )
         }
     }
 }
