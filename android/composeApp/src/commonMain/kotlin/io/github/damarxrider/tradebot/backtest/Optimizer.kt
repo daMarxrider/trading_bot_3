@@ -109,19 +109,20 @@ class Optimizer(
         DoubleArray(space.size) { i -> space[i].let { s -> ((params[s.name] ?: s.default) - s.low) / ((s.high - s.low).takeIf { it != 0.0 } ?: 1.0) } }
 
     /** In-sample fitness of one parameter set; cached, since whole-number parameters repeat a lot. */
-    fun evaluate(params: Map<String, Double>): Double {
+    fun evaluate(given: Map<String, Double>): Double {
+        val params = strategy.canonical(given) // a pool's switches: equivalent subsets share one cached score
         val key = strategy.params.map { params[it.name] ?: it.default }
         cache[key]?.let { return it }
         evaluations++
-        val pos = tradedPositions(train, strategy, params, options)
+        val (pos, fills) = traded(train, strategy, params, options)
         var changes = 0
         for (t in pos.indices) if (abs(pos[t] - (if (t == 0) 0.0 else pos[t - 1])) > 0) changes++
         val returns = if (needsMargin(pos, options.margin)) {
             simulateMargin(train.close, pos, fee, slippage, options.margin, train.low, train.high, null, ppy).first
         } else {
-            simulate(train.close, pos, fee, slippage)
+            simulate(train.close, pos, fee, slippage, fills)
         }
-        val f = if (changes / 2.0 < minTrades) REJECTED else fitness(returns, ppy, objective).let { if (it.isNaN()) REJECTED else it }
+        val f = if (changes / 2.0 < minTrades) REJECTED else fitness(returns, ppy, objective).let { if (it.isNaN()) REJECTED else it - strategy.complexity(params) }
         cache[key] = f
         return f
     }

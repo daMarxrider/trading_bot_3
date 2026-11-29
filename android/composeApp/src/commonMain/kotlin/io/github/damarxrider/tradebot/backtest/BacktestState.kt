@@ -74,7 +74,37 @@ private fun monthOf(seconds: Double): Pair<Int, Int> {
  * C's Monte Carlo. The setup is saved in [store]; parameters are typed text, checked as the study form checks.
  */
 class BacktestState(private val market: MarketData, private val store: KeyValueStore) {
-    var strategy by mutableStateOf(store.get(KEY_STRATEGY)?.let(Strategies::find) ?: SmaCross)
+    /** Saved combos, registered as strategies before anything looks one up. */
+    val combos = ComboStore(store).also { it.loadAll() }
+
+    // -- the custom combo's rules (desktop's combo builder, #22) and the pool's members (#21) -----------------
+    var comboEntry by mutableStateOf(store.get(KEY_COMBO_ENTRY) ?: "rsi_threshold & close > sma(200)")
+        private set
+    var comboExit by mutableStateOf(store.get(KEY_COMBO_EXIT) ?: "rsi_threshold | stop_pct(10)")
+        private set
+    var comboFills by mutableStateOf(store.get(KEY_COMBO_FILLS) ?: "close")
+        private set
+
+    /** Why the typed rules don't build, or null. */
+    var comboError by mutableStateOf<String?>(null)
+        private set
+    var poolMembers by mutableStateOf(store.get(KEY_POOL)?.split(',')?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() } ?: PoolEnsemble.defaultPool())
+        private set
+    var poolMin by mutableStateOf(1)
+    var poolMax by mutableStateOf<Int?>(null)
+
+    private fun customCombo(): Combo? = runCatching { Combo.build(comboEntry, comboExit, comboFills) }
+        .onFailure { comboError = it.message }.onSuccess { comboError = null }.getOrNull()
+
+    private fun pool(): PoolEnsemble? = runCatching { PoolEnsemble(poolMembers, poolMin, poolMax) }.getOrNull()
+
+    var strategy by mutableStateOf(
+        when (val saved = store.get(KEY_STRATEGY)) {
+            "combo" -> customCombo() ?: SmaCross
+            "pool" -> pool() ?: SmaCross
+            else -> saved?.let(Strategies::find) ?: SmaCross
+        },
+    )
         private set
     var texts by mutableStateOf(defaultTexts(strategy))
     var symbol by mutableStateOf(store.get(KEY_SYMBOL) ?: "BTC/USDT")
@@ -244,6 +274,54 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         store.put(KEY_STRATEGY, s.id)
     }
 
+    /** The strategies the picker offers: the registry, then the custom combo. */
+    val strategyChoices: List<String> get() = Strategies.all.map { it.id } + "combo"
+
+    fun chooseStrategyId(id: String) {
+        when (id) {
+            "combo" -> customCombo()?.let { chooseStrategy(it) } ?: run { strategy = Combo.build("rsi_threshold"); store.put(KEY_STRATEGY, "combo") }
+            "pool" -> pool()?.let { chooseStrategy(it) }
+            else -> Strategies.find(id)?.let { chooseStrategy(it) }
+        }
+    }
+
+    /** New rules for the custom combo: built and checked at once; the parameters keep the values typed for the same names. */
+    fun setComboRules(entry: String, exit: String, fills: String) {
+        comboEntry = entry
+        comboExit = exit
+        comboFills = fills
+        store.put(KEY_COMBO_ENTRY, entry)
+        store.put(KEY_COMBO_EXIT, exit)
+        store.put(KEY_COMBO_FILLS, fills)
+        val c = customCombo() ?: return
+        val old = texts
+        strategy = c
+        texts = defaultTexts(c).mapValues { (k, v) -> old[k] ?: v }
+        store.put(KEY_STRATEGY, "combo")
+    }
+
+    /** Saves the custom combo under [name] (it becomes a strategy everywhere); the error, or null. */
+    fun saveCombo(name: String, description: String): String? = runCatching {
+        val c = combos.save(name.trim(), comboEntry, comboExit, comboFills, description.trim(), checked().second.orEmpty())
+        chooseStrategy(c)
+    }.exceptionOrNull()?.message
+
+    fun deleteCombo(name: String) {
+        combos.delete(name)
+        if (strategy.id == name) chooseStrategy(SmaCross)
+    }
+
+    fun setPool(members: List<String>, min: Int = poolMin, max: Int? = poolMax) {
+        poolMembers = members
+        poolMin = min
+        poolMax = max
+        store.put(KEY_POOL, members.joinToString(","))
+        pool()?.let { chooseStrategy(it) }
+    }
+
+    /** Parameters shown in the form: a pool's switches and member settings are the optimizer's to pick. */
+    val visibleParams: List<ParamSpec> get() = if (strategy is PoolEnsemble) strategy.params.filter { it.name == "threshold" } else strategy.params
+
     fun chooseSymbol(s: String) {
         symbol = s
         store.put(KEY_SYMBOL, s)
@@ -312,6 +390,10 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         private const val KEY_SYMBOL = "backtest.symbol"
         private const val KEY_TIMEFRAME = "backtest.timeframe"
         private const val KEY_DIRECTION = "backtest.direction"
+        private const val KEY_COMBO_ENTRY = "backtest.combo.entry"
+        private const val KEY_COMBO_EXIT = "backtest.combo.exit"
+        private const val KEY_COMBO_FILLS = "backtest.combo.fills"
+        private const val KEY_POOL = "backtest.pool"
         private const val KEY_SIZING = "backtest.sizing"
 
         fun defaultTexts(s: Strategy): Map<String, String> = s.params.associate { it.name to paramDefault(it, it.default) }

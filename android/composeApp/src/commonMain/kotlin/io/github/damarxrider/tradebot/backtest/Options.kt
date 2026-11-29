@@ -22,7 +22,18 @@ data class TradeOptions(
 )
 
 /** [strategy]'s target positions on [o] under [options]: direction, then sizing, then the blackout and flat rules. */
-fun tradedPositions(o: Ohlc, strategy: Strategy, params: Map<String, Double>, options: TradeOptions): DoubleArray {
+fun tradedPositions(o: Ohlc, strategy: Strategy, params: Map<String, Double>, options: TradeOptions): DoubleArray =
+    traded(o, strategy, params, options).first
+
+/** [tradedPositions] and the intrabar fills (only a long, unsized strategy keeps them; the desktop refuses mixing). */
+fun traded(o: Ohlc, strategy: Strategy, params: Map<String, Double>, options: TradeOptions): Pair<DoubleArray, Fills?> {
+    if (options.direction == Direction.Long && options.sizing == null && options.earningsDays == 0 && options.flatHours == 0.0) {
+        val (pos, fills) = strategy.run(o, params)
+        if (fills != null) {
+            require(options.margin == null || options.margin.plain) { "intrabar fills cannot be combined with shorts or leverage yet; use fills=close" }
+            return pos to fills
+        }
+    }
     var pos = strategy.directedPositions(o, params, options.direction)
     options.sizing?.let { model ->
         val size = sizeMultiplier(model, o, pos, model.resolve(options.sizingParams))
@@ -35,7 +46,7 @@ fun tradedPositions(o: Ohlc, strategy: Strategy, params: Map<String, Double>, op
     if (time != null && options.flatHours > 0 && options.events.isNotEmpty()) {
         pos = applyFlat(pos, flatMask(time, options.events, options.flatHours))
     }
-    return pos
+    return pos to null
 }
 
 /** Backtests [strategy] with [params] on [o] traded under [options]. */
@@ -47,9 +58,10 @@ fun backtest(
     fee: Double = 0.001,
     capital: Double = 10_000.0,
     slippage: Double = 0.0,
-): BacktestResult = fromPositions(
-    o, tradedPositions(o, strategy, params, options), strategy.id, strategy.resolve(params), fee, capital, slippage, options.margin,
-)
+): BacktestResult {
+    val (pos, fills) = traded(o, strategy, params, options)
+    return fromPositions(o, pos, strategy.id, strategy.resolve(params), fee, capital, slippage, options.margin, fills = fills)
+}
 
 /** True for the candles within [days] calendar days before an earnings date, the day itself included (UTC days). */
 fun blackoutMask(timeSeconds: DoubleArray, earnings: List<Day>, days: Int): BooleanArray {

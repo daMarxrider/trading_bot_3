@@ -95,8 +95,14 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
     val (tradeErrors, trade) = state.tradeChecked()
     Column(modifier) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
-            Field("Strategy", state.strategy.displayName, Strategies.all.map { it.displayName }) { state.chooseStrategy(Strategies.all[it]) }
+            val choices = state.strategyChoices
+            Field("Strategy", state.strategy.displayName, choices.map { id -> if (id == "combo") "Combo (your rules)" else Strategies[id].displayName }) {
+                state.chooseStrategyId(choices[it])
+            }
             Text(state.strategy.description.replace("`", ""), Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+            if (state.strategy.id == "combo") ComboRules(state)
+            (state.strategy as? Combo)?.takeIf { it.id != "combo" }?.let { SavedComboRow(state, it) }
+            if (state.strategy is PoolEnsemble) PoolMembers(state)
             Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = { markets.openSearch(SearchTarget.Pick("Backtest on symbol") { state.chooseSymbol(it.symbol) }) },
@@ -105,8 +111,8 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
             }
             ChipRow(Timeframe.entries.map { it.label }, Timeframe.entries.indexOf(state.timeframe)) { state.chooseTimeframe(Timeframe.entries[it]) }
             ChipRow(Range.entries.map { it.label }, state.range.ordinal) { state.range = Range.entries[it] }
-            if (state.strategy.params.isNotEmpty()) SubHeader("Parameters")
-            state.strategy.params.chunked(2).forEach { pair ->
+            if (state.visibleParams.isNotEmpty()) SubHeader("Parameters")
+            state.visibleParams.chunked(2).forEach { pair ->
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     pair.forEach { spec ->
                         OutlinedTextField(
