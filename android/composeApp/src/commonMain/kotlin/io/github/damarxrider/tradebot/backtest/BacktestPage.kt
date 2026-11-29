@@ -72,14 +72,17 @@ import kotlinx.coroutines.launch
 
 /** The Backtest page: mockup A's setup form, then B's report (with C's Monte Carlo as a tab). */
 @Composable
-fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier) {
+fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier, onShowChart: () -> Unit = {}) {
     if (state.optimizeOpen) {
         OptimizeView(state, modifier)
         return
     }
     val report = state.report
     if (state.reportOpen && report != null) {
-        ReportView(state, report, modifier)
+        ReportView(state, report, modifier, onShowChart = {
+            markets.showTrades(report)
+            onShowChart()
+        })
         return
     }
     SetupForm(state, markets, modifier)
@@ -233,7 +236,7 @@ private fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 
 
 /** Mockup B: KPIs, equity against both baselines, then Trades / Monte Carlo / Monthly. */
 @Composable
-private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifier) {
+private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifier, onShowChart: () -> Unit) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     PlatformBackHandler(enabled = true) { state.reportOpen = false }
@@ -276,11 +279,12 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
                     color = colors.muted,
                     style = type.label,
                 )
-                FixedTabs(listOf("Trades", "Monte Carlo", "Monthly"), tab, onSelect = { tab = it })
+                FixedTabs(listOf("Trades", "Monte Carlo", "Monthly", "More"), tab, onSelect = { tab = it })
                 when (tab) {
                     0 -> TradesTab(r)
                     1 -> MonteCarloTab(r)
-                    else -> MonthlyTab(r)
+                    2 -> MonthlyTab(r)
+                    else -> MoreTab(r, onShowChart)
                 }
                 Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             }
@@ -583,4 +587,61 @@ private fun NumberField(
         keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
         modifier = modifier,
     )
+}
+
+/**
+ * The desktop report's other parts: the underwater curve, the statistics the KPIs lack, the per-regime table
+ * (#168), and the exports (the trade list as CSV, the self-contained HTML report) through Android's share sheet.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MoreTab(r: BacktestReport, onShowChart: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val share = io.github.damarxrider.tradebot.news.rememberShareText()
+    val o = remember(r) { io.github.damarxrider.tradebot.studies.toOhlc(r.candles) }
+    val dd = remember(r) { drawdownSeries(r.result.equity) }
+    val stats = remember(r) { reportStats(r.result.equity, o.time!!, r.result.trades) }
+    val regimes = remember(r) { regimeTable(o, r.result) }
+    Column(Modifier.fillMaxWidth()) {
+        // wraps on a narrow phone instead of squeezing the last button
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedButton(onClick = onShowChart) { Text("Show on chart") }
+            OutlinedButton(onClick = { share(tradesCsv(r.result, o.time!!)) }) { Text("Share trades CSV") }
+            OutlinedButton(onClick = { share(htmlReport(r.result, o, "${r.strategy.displayName} · ${r.symbol}", regimes)) }) { Text("Share HTML report") }
+        }
+        Text("Underwater: worst ${formatFixed((dd.minOrNull() ?: 0.0) * 100, 1)} %", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
+        LineChart(listOf(dd to colors.down), Modifier.fillMaxWidth().height(120.dp), description = "Drawdown from the running peak", labelWidth = 56.dp)
+        stats.rows.forEach { (k, v) ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(k.replaceFirstChar { it.uppercase() }, Modifier.weight(1f), color = colors.muted, style = type.body)
+                Text(v, color = colors.text, style = type.figure)
+            }
+        }
+        SubHeader("By market regime")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            listOf("Regime" to 1.6f, "Bars" to 0.8f, "Return" to 1f, "Sharpe" to 0.9f, "Win" to 0.8f).forEach { (h, w) ->
+                Text(h, Modifier.weight(w), color = colors.muted, style = type.label)
+            }
+        }
+        regimes.forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(row.regime, Modifier.weight(1.6f), color = colors.text, style = type.label)
+                Text(row.bars.toString(), Modifier.weight(0.8f), color = colors.text, style = type.label)
+                Box(Modifier.weight(1f)) { ChangeText(row.ret * 100, decimals = 1, style = type.label) }
+                Text(formatFixed(row.sharpe, 2), Modifier.weight(0.9f), color = colors.text, style = type.label)
+                Text(formatFixed(row.winRate * 100, 0) + " %", Modifier.weight(0.8f), color = colors.text, style = type.label)
+            }
+        }
+        Text(
+            "A bar counts in the regime known when its position was taken. Trades count where they were opened.",
+            Modifier.padding(16.dp),
+            color = colors.muted,
+            style = type.label,
+        )
+    }
 }

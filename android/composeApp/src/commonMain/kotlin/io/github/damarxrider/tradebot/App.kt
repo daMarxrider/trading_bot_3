@@ -148,7 +148,7 @@ fun App(
                         watchlist = markets.watchedSymbols,
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
-                    Page.Backtest -> BacktestPage(backtest, markets, modifier)
+                    Page.Backtest -> BacktestPage(backtest, markets, modifier, onShowChart = { openPage(Page.Chart) })
                     else -> PagePlaceholder(page, modifier)
                 }
             }
