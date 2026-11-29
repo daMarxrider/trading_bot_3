@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds the Android app (android/, issue #234) and runs its unit tests. Only runs when android/ or this file
+# changes, so Python-only pull requests skip it.
+name: android
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v6  # caches Gradle and validates the wrapper jar
+
+      - name: Unit tests
+        run: ./gradlew :composeApp:testAndroidHostTest --stacktrace
+
+      - name: Debug APK
+        run: ./gradlew :androidApp:assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tradebot-debug-apk
+          path: android/androidApp/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

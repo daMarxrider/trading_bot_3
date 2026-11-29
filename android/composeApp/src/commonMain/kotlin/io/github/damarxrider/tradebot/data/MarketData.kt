@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.data
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.UserAgent
+
+/** Public market data, fetched on the phone itself (no API keys). Every call may throw [MarketDataException]. */
+interface MarketData {
+    /** Recent candles of [symbol], oldest first. */
+    suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle>
+
+    /** Quotes by symbol; symbols no source knows are left out. Throws only if every lookup failed. */
+    suspend fun quotes(symbols: List<String>): Map<String, Quote>
+
+    /** The order book; crypto only, stocks throw [DepthUnavailableException]. */
+    suspend fun orderBook(symbol: String, levels: Int = 20): OrderBook
+
+    /** Symbols matching [query], best match first. */
+    suspend fun search(query: String): List<SymbolInfo>
+}
+
+/** Order books are public for crypto exchanges only; Yahoo has none for stocks. */
+class DepthUnavailableException(symbol: String) : Exception("No public order book for $symbol")
+
+/** The HTTP client the app uses: a browser user agent (Yahoo turns away library defaults) and a 15 s timeout. */
+fun createHttpClient(): HttpClient = HttpClient {
+    install(UserAgent) { agent = "Mozilla/5.0" }
+    install(HttpTimeout) {
+        requestTimeoutMillis = 15_000
+        connectTimeoutMillis = 10_000
+    }
+}
+
+/** The app's market data: the public sources behind an in-memory cache. */
+fun createMarketData(http: HttpClient): MarketData =
+    CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)))

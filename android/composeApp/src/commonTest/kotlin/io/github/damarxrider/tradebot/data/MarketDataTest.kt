@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.data
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockRequestHandleScope
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+private const val KLINES = """[
+  [1700000000000,"100.0","110.0","95.0","105.0","12.5",1700003599999,"0",1,"0","0","0"],
+  [1700003600000,"105.0","106.0","101.0","102.0","3",1700007199999,"0",1,"0","0","0"]
+]"""
+
+private const val YAHOO_CHART = """{"chart":{"result":[{
+  "meta":{"regularMarketPrice":228.14,"chartPreviousClose":228.85},
+  "timestamp":[1700000000,1700086400,1700172800],
+  "indicators":{"quote":[{"open":[10.0,null,12.0],"high":[11.0,null,13.0],"low":[9.0,null,11.5],
+    "close":[10.5,null,12.5],"volume":[100,null,null]}]}}],"error":null}}"""
+
+/** Records every request and answers from [routes] by the first matching path fragment; unknown paths get 404. */
+private class FakeApi(vararg routes: Pair<String, Pair<HttpStatusCode, String>>) {
+    val requests = mutableListOf<HttpRequestData>()
+    private val table = routes.toList()
+    val client = HttpClient(MockEngine { request -> answer(request) })
+
+    private fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
+        requests += request
+        val url = request.url.toString()
+        val (status, body) = table.firstOrNull { url.contains(it.first) }?.second ?: (HttpStatusCode.NotFound to "{}")
+        return respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+    }
+
+    fun paths() = requests.map { it.url.encodedPath }
+}
+
+class BinanceClientTest {
+    @Test
+    fun candlesParseKlinesFromStringPrices() = runTest {
+        val api = FakeApi("klines" to (HttpStatusCode.OK to KLINES))
+        val candles = BinanceClient(api.client).candles("BTC/USDT", Timeframe.H1)
+        assertEquals(Candle(1700000000000, 100.0, 110.0, 95.0, 105.0, 12.5), candles[0])
+        assertEquals(2, candles.size)
+        val url = api.requests.single().url
+        assertEquals("/api/v3/klines", url.encodedPath)
+        assertEquals("BTCUSDT", url.parameters["symbol"])
+        assertEquals("1h", url.parameters["interval"])
+    }
+
+    @Test
+    fun quoteIsTheChangeAgainstThe24hOpen() = runTest {
+        val api = FakeApi("ticker/24hr" to (HttpStatusCode.OK to """{"symbol":"ETHUSDT","openPrice":"200","lastPrice":"210"}"""))
+        val quote = BinanceClient(api.client).quote("ETH/USDT")
+        assertEquals(210.0, quote.price)
+        assertEquals(5.0, quote.changePercent, 1e-9)
+    }
+
+    @Test
+    fun orderBookKeepsBestLevelsFirst() = runTest {
+        val api = FakeApi("depth" to (HttpStatusCode.OK to """{"bids":[["64218.0","0.5"],["64214.5","1.2"]],"asks":[["64219.0","0.3"]]}"""))
+        val book = BinanceClient(api.client).orderBook("BTC/USDT", 3)
+        assertEquals(BookLevel(64218.0, 0.5), book.bids.first())
+        assertEquals(1.7, book.bidTotal, 1e-9)
+        assertEquals(1.0, book.spread, 1e-9)
+        assertEquals("5", api.requests.single().url.parameters["limit"]) // 3 rounds up to a limit Binance accepts
+    }
+
+    @Test
+    fun pairsSplitBaseAndQuoteAndDropOtherQuotes() = runTest {
+        val api = FakeApi(
+            "ticker/price" to (HttpStatusCode.OK to """[{"symbol":"SOLUSDT","price":"1"},{"symbol":"SOLBTC","price":"1"},{"symbol":"SOLTRY","price":"1"},{"symbol":"USDT","price":"1"}]"""),
+        )
+        assertEquals(listOf("SOL/USDT", "SOL/BTC"), BinanceClient(api.client).pairs().map { it.symbol })
+    }
+
+    @Test
+    fun httpErrorCarriesBinancesMessage() = runTest {
+        val api = FakeApi("klines" to (HttpStatusCode.BadRequest to """{"code":-1121,"msg":"Invalid symbol."}"""))
+        val error = assertFailsWith<MarketDataException> { BinanceClient(api.client).candles("NOPE/USDT", Timeframe.D1) }
+        assertEquals("Binance: HTTP 400 (Invalid symbol.)", error.message)
+    }
+}
+
+class YahooClientTest {
+    @Test
+    fun candlesSkipBarsWithGapsAndConvertSecondsToMillis() = runTest {
+        val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        val candles = YahooClient(api.client).candles("AAPL", Timeframe.D1)
+        assertEquals(listOf(1700000000000L, 1700172800000L), candles.map { it.time })
+        assertEquals(0.0, candles[1].volume) // missing volume is zero, not a dropped bar
+        val url = api.requests.single().url
+        assertEquals("/v8/finance/chart/AAPL", url.encodedPath)
+        assertEquals("1d", url.parameters["interval"])
+    }
+
+    @Test
+    fun cryptoPairsUseYahoosSpelling() = runTest {
+        val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        YahooClient(api.client).candles("BTC/USDT", Timeframe.D1)
+        assertEquals("/v8/finance/chart/BTC-USD", api.paths().single())
+        assertEquals("SOL-EUR", YahooClient.yahooSymbol("SOL/EUR"))
+        assertEquals("SAP.DE", YahooClient.yahooSymbol("SAP.DE"))
+    }
+
+    @Test
+    fun quoteComparesWithThePreviousClose() = runTest {
+        val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        val quote = YahooClient(api.client).quote("AAPL")
+        assertEquals(228.14, quote.price)
+        assertEquals((228.14 / 228.85 - 1) * 100, quote.changePercent, 1e-9)
+    }
+
+    @Test
+    fun searchMapsTypesAndSkipsOptions() = runTest {
+        val body = """{"quotes":[
+          {"symbol":"SOL-USD","shortname":"Solana USD","quoteType":"CRYPTOCURRENCY","exchDisp":"CCC"},
+          {"symbol":"SPY","longname":"SPDR S&P 500","quoteType":"ETF","exchDisp":"NYSEArca"},
+          {"symbol":"SPY250117C00500000","quoteType":"OPTION"}]}"""
+        val api = FakeApi("search" to (HttpStatusCode.OK to body))
+        val found = YahooClient(api.client).search("s")
+        assertEquals(listOf(SymbolInfo("SOL/USD", "Solana USD", "CCC", SymbolCategory.Crypto), SymbolInfo("SPY", "SPDR S&P 500", "NYSEArca", SymbolCategory.Etfs)), found)
+    }
+
+    @Test
+    fun fourHourCandlesAreBuiltFromHourlyBars() {
+        val h = 3_600_000L
+        val bars = (0 until 6).map { i -> Candle(i * h, 10.0 + i, 20.0 + i, 5.0 - i, 11.0 + i, 1.0) }
+        val out = resample(bars, 4 * h)
+        assertEquals(listOf(0L, 4 * h), out.map { it.time })
+        assertEquals(Candle(0, 10.0, 23.0, 2.0, 14.0, 4.0), out[0])
+        assertEquals(Candle(4 * h, 14.0, 25.0, 0.0, 16.0, 2.0), out[1])
+    }
+}
+
+class PublicMarketDataTest {
+    private fun market(api: FakeApi) = PublicMarketData(BinanceClient(api.client), YahooClient(api.client))
+
+    @Test
+    fun cryptoComesFromBinance() = runTest {
+        val api = FakeApi("klines" to (HttpStatusCode.OK to KLINES), "chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        market(api).candles("BTC/USDT", Timeframe.H1)
+        assertEquals(listOf("/api/v3/klines"), api.paths())
+    }
+
+    @Test
+    fun cryptoFallsBackToYahooWhenBinanceRefuses() = runTest {
+        val api = FakeApi("klines" to (HttpStatusCode.fromValue(451) to "{}"), "chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        val candles = market(api).candles("BTC/USDT", Timeframe.D1)
+        assertEquals(2, candles.size)
+        assertEquals(listOf("/api/v3/klines", "/v8/finance/chart/BTC-USD"), api.paths())
+    }
+
+    @Test
+    fun bothFailuresAreReported() = runTest {
+        val api = FakeApi()
+        val error = assertFailsWith<MarketDataException> { market(api).candles("BTC/USDT", Timeframe.D1) }
+        assertTrue("Binance" in error.message!! && "Yahoo" in error.message!!, error.message)
+    }
+
+    @Test
+    fun stocksComeFromYahooAndHaveNoOrderBook() = runTest {
+        val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        market(api).candles("AAPL", Timeframe.D1)
+        assertEquals(listOf("/v8/finance/chart/AAPL"), api.paths())
+        assertFailsWith<DepthUnavailableException> { market(api).orderBook("AAPL") }
+    }
+
+    @Test
+    fun quotesLeaveOutSymbolsNoSourceKnows() = runTest {
+        val api = FakeApi(
+            "ticker/24hr" to (HttpStatusCode.OK to """{"openPrice":"100","lastPrice":"101"}"""),
+            "chart/AAPL" to (HttpStatusCode.OK to YAHOO_CHART),
+        )
+        val quotes = market(api).quotes(listOf("BTC/USDT", "AAPL", "NOPE"))
+        assertEquals(setOf("BTC/USDT", "AAPL"), quotes.keys)
+    }
+
+    @Test
+    fun quotesThrowWhenNothingAnswers() = runTest {
+        assertFailsWith<MarketDataException> { market(FakeApi()).quotes(listOf("AAPL")) }
+    }
+
+    @Test
+    fun searchPutsExchangePairsFirstAndNamesThemFromYahoo() = runTest {
+        val api = FakeApi(
+            "ticker/price" to (HttpStatusCode.OK to """[{"symbol":"SOLUSDT"},{"symbol":"BTCUSDT"}]"""),
+            "search" to (HttpStatusCode.OK to """{"quotes":[{"symbol":"SOL-USD","shortname":"Solana USD","quoteType":"CRYPTOCURRENCY"}]}"""),
+        )
+        val found = market(api).search("sol")
+        assertEquals(listOf("SOL/USDT", "SOL/USD"), found.map { it.symbol })
+        assertEquals("Solana", found[0].name)
+    }
+
+    @Test
+    fun searchStillAnswersWhenYahooIsDown() = runTest {
+        val api = FakeApi("ticker/price" to (HttpStatusCode.OK to """[{"symbol":"SOLUSDT"}]"""))
+        assertEquals(listOf("SOL/USDT"), market(api).search("sol").map { it.symbol })
+    }
+
+    @Test
+    fun pairListIsFetchedOnceForSeveralSearches() = runTest {
+        val api = FakeApi("ticker/price" to (HttpStatusCode.OK to """[{"symbol":"SOLUSDT"}]"""), "search" to (HttpStatusCode.OK to """{"quotes":[]}"""))
+        val m = market(api)
+        m.search("s")
+        m.search("so")
+        assertEquals(1, api.paths().count { it.endsWith("ticker/price") })
+    }
+
+    @Test
+    fun rankPrefersExactThenPrefixThenName() {
+        assertEquals(0, rank("sol", SymbolInfo("SOL/USDT")))
+        assertEquals(0, rank("btcusdt", SymbolInfo("BTC/USDT")))
+        assertEquals(1, rank("so", SymbolInfo("SOLV/USDT")))
+        assertEquals(2, rank("apple", SymbolInfo("AAPL", "Apple Inc.")))
+        assertEquals(null, rank("zzz", SymbolInfo("AAPL", "Apple Inc.")))
+    }
+}
+
+class CachedMarketDataTest {
+    private class CountingMarket : MarketData {
+        var candleCalls = 0
+        val quoteCalls = mutableListOf<List<String>>()
+        override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> {
+            candleCalls++
+            return listOf(Candle(0, 1.0, 1.0, 1.0, 1.0, 1.0))
+        }
+        override suspend fun quotes(symbols: List<String>): Map<String, Quote> {
+            quoteCalls += symbols
+            return symbols.associateWith { Quote(it, 1.0, 0.0) }
+        }
+        override suspend fun orderBook(symbol: String, levels: Int) = OrderBook(symbol, emptyList(), emptyList())
+        override suspend fun search(query: String) = emptyList<SymbolInfo>()
+    }
+
+    @Test
+    fun candlesAreReusedUntilTheyExpire() = runTest {
+        var now = 0L
+        val inner = CountingMarket()
+        val cached = CachedMarketData(inner) { now }
+        cached.candles("BTC/USDT", Timeframe.H1)
+        now = CachedMarketData.CANDLES_TTL_MS - 1
+        cached.candles("BTC/USDT", Timeframe.H1)
+        assertEquals(1, inner.candleCalls)
+        cached.candles("BTC/USDT", Timeframe.D1) // another timeframe is another entry
+        assertEquals(2, inner.candleCalls)
+        now += CachedMarketData.CANDLES_TTL_MS
+        cached.candles("BTC/USDT", Timeframe.H1)
+        assertEquals(3, inner.candleCalls)
+    }
+
+    @Test
+    fun onlyQuotesThatAreNotFreshAreFetched() = runTest {
+        val inner = CountingMarket()
+        val cached = CachedMarketData(inner) { 0L }
+        cached.quotes(listOf("A", "B"))
+        val all = cached.quotes(listOf("A", "B", "C"))
+        assertEquals(listOf(listOf("A", "B"), listOf("C")), inner.quoteCalls)
+        assertEquals(setOf("A", "B", "C"), all.keys)
+    }
+
+    @Test
+    fun cacheDropsTheOldestEntryWhenFull() = runTest {
+        val cache = TtlCache<Int, String>(1000, { 0L }, maxEntries = 2)
+        cache.put(1, "a"); cache.put(2, "b"); cache.put(3, "c")
+        assertEquals(null, cache.get(1))
+        assertEquals("c", cache.get(3))
+    }
+}

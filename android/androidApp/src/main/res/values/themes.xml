@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">tradebot</string>
+    <!-- Window background before Compose draws: Paper bg (light system theme). -->
+    <color name="window_bg">#F1EFE8</color>
+    <color name="icon_bg">#121211</color>
+    <color name="icon_fg">#C4B2FF</color>
+    <style name="Theme.Tradebot" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_bg</item>
+    </style>
+</resources>
