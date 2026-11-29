@@ -177,7 +177,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
 }
 
 @Composable
-private fun Field(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
+internal fun Field(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -194,7 +194,7 @@ private fun Field(label: String, value: String, options: List<String>, onPick: (
 }
 
 @Composable
-private fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+internal fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -216,7 +216,7 @@ private fun Kpi(label: String, modifier: Modifier, content: @Composable () -> Un
 }
 
 @Composable
-private fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
+internal fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -228,11 +228,11 @@ private fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
 }
 
 @Composable
-private fun Big(text: String) =
+internal fun Big(text: String) =
     Text(text, color = LocalTradebotColors.current.text, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
 
 @Composable
-private fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 1, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold))
+internal fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 1, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold))
 
 /** Mockup B: KPIs, equity against both baselines, then Trades / Monte Carlo / Monthly. */
 @Composable
@@ -292,10 +292,10 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
     }
 }
 
-private fun signedPct(v: Double) = if (v.isNaN()) "—" else (if (v >= 0) "+" else "−") + formatFixed(kotlin.math.abs(v) * 100, 1) + " %"
+internal fun signedPct(v: Double) = if (v.isNaN()) "—" else (if (v >= 0) "+" else "−") + formatFixed(kotlin.math.abs(v) * 100, 1) + " %"
 
 @Composable
-private fun Legend(items: List<Pair<String, androidx.compose.ui.graphics.Color>>) {
+internal fun Legend(items: List<Pair<String, androidx.compose.ui.graphics.Color>>) {
     FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items.forEach { (label, color) ->
             Row(verticalAlignment = Alignment.CenterVertically) {

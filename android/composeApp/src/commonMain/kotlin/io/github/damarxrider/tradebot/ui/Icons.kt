@@ -44,6 +44,7 @@ object TbIcons {
         "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
     )
     val Play = icon("play", "M7 4l13 8-13 8z")
+    val Alert = icon("alert", "M12 3l10 18H2zM12 10v5M12 18h.01")
     val Stop = icon("stop", "M6 6h12v12H6z")
     val More = icon("more", "M12 5h.01M12 12h.01M12 19h.01")
     val Grid = icon("grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
