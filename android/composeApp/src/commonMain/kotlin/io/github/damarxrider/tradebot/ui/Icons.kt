@@ -50,6 +50,7 @@ object TbIcons {
     val Lock = icon("lock", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3")
     val Key = icon("key", "M8 11a4 4 0 1 0 0 .1M11 13l9 8M16 18l2-2")
     val Database = icon("db", "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3")
+    val Refresh = icon("refresh", "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7")
     val Alert = icon("alert", "M12 3l10 18H2zM12 10v5M12 18h.01")
     val Stop = icon("stop", "M6 6h12v12H6z")
     val More = icon("more", "M12 5h.01M12 12h.01M12 19h.01")

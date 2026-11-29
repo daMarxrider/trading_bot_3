@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.account
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.PlatformBackHandler
+import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.backtest.Big
+import io.github.damarxrider.tradebot.backtest.ChipRow
+import io.github.damarxrider.tradebot.backtest.KpiGrid
+import io.github.damarxrider.tradebot.data.Day
+import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.news.rememberShareText
+import io.github.damarxrider.tradebot.rememberOpenTextFile
+import io.github.damarxrider.tradebot.studies.ScreenBar
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.ui.ChangeText
+import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.SubHeader
+import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.formatAmount
+import io.github.damarxrider.tradebot.ui.formatFixed
+import io.github.damarxrider.tradebot.ui.formatPrice
+
+/** The Journal page state: which fills are shown and which one is open. */
+class JournalState(val journal: Journal) {
+    var revision by mutableIntStateOf(0)
+    var mode by mutableStateOf<String?>(null)
+    var tag by mutableStateOf<String?>(null)
+    var year by mutableStateOf<Int?>(null)
+    var openFill by mutableStateOf<Int?>(null)
+
+    fun changed() {
+        revision++
+    }
+}
+
+@Composable
+private fun Money(v: Double, style: androidx.compose.ui.text.TextStyle = LocalTradebotType.current.secondary) = ChangeText(v, decimals = 2, suffix = "", style = style)
+
+@Composable
+private fun Badge(text: String) {
+    val colors = LocalTradebotColors.current
+    Text(text, Modifier.clip(RoundedCornerShape(6.dp)).background(colors.surfaceHi).padding(horizontal = 6.dp, vertical = 1.dp), color = colors.text, style = LocalTradebotType.current.label)
+}
+
+private val MODES = listOf<String?>(null, "live", "paper", "dry")
+
+/** Trades by day (mockup A) and the summary with the exports (C); a trade opens its detail (B). */
+@Composable
+fun JournalPage(state: JournalState, modifier: Modifier = Modifier) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    state.revision.let { _ ->
+        Column(modifier) {
+            FixedTabs(listOf("Trades", "Summary"), tab, onSelect = { tab = it })
+            ChipRow(MODES.map { it?.replaceFirstChar { c -> c.uppercase() } ?: "All modes" }, MODES.indexOf(state.mode)) { state.mode = MODES[it] }
+            if (tab == 0) Trades(state) else Summary(state)
+        }
+    }
+}
+
+@Composable
+private fun Trades(state: JournalState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val trades = state.journal.trades(state.mode, tag = state.tag).reversed()
+    val tags = state.journal.fills.flatMap { it.tagList }.distinct().sorted()
+    if (tags.isNotEmpty()) {
+        val labels = listOf<String?>(null) + tags
+        ChipRow(labels.map { it ?: "All tags" }, labels.indexOf(state.tag).coerceAtLeast(0)) { state.tag = labels[it] }
+    }
+    if (trades.isEmpty()) {
+        Text(
+            "No trades yet. Orders you place from Portfolio land here; the desktop's journal can be imported under Summary.",
+            Modifier.padding(16.dp), color = colors.muted, style = type.secondary,
+        )
+        return
+    }
+    val byDay = trades.groupBy { Day.ofMillis(it.first.time) }
+    LazyColumn {
+        byDay.forEach { (day, rows) ->
+            item(key = "d$day") {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(formatTime(rows.first().first.time, TimeStyle.Date), Modifier.weight(1f), color = colors.accent, style = type.tab)
+                    val pnl = rows.mapNotNull { it.second }
+                    if (pnl.isNotEmpty()) Money(pnl.sum())
+                }
+            }
+            items(rows, key = { it.first.id }) { (f, pnl) ->
+                Row(Modifier.fillMaxWidth().clickable { state.openFill = f.id }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+                        Text(
+                            "${f.side.replaceFirstChar { it.uppercase() }} ${formatAmount(f.amount)} at ${formatPrice(f.price)} · ${f.bot.ifEmpty { brokerTitle(f.broker) }}" + if (f.mode != "live") " · ${f.mode}" else "",
+                            color = colors.muted, style = type.secondary,
+                        )
+                        if (f.tagList.isNotEmpty()) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { f.tagList.forEach { Badge(it) } }
+                    }
+                    if (pnl != null) Money(pnl) else Text("open", color = colors.muted, style = type.label)
+                }
+            }
+        }
+    }
+}
+
+/** Mockup B: the fill, the lots it closed (result, held, fees), its note and tags. */
+@Composable
+fun TradeDetail(state: JournalState) {
+    val id = state.openFill ?: return
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val f = state.journal.fills.firstOrNull { it.id == id } ?: return
+    val close = { state.openFill = null }
+    PlatformBackHandler(enabled = true) { close() }
+    val lots = state.journal.lots().filter { it.closeId == id }
+    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenBar(f.symbol, lead = { IconButton(onClick = close) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {
+                IconButton(onClick = { state.journal.delete(id); state.changed(); close() }) { Icon(TbIcons.Trash, "Delete this fill", tint = colors.muted) }
+            })
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                if (lots.isNotEmpty()) {
+                    val held = lots.maxOf { it.days }
+                    KpiGrid(
+                        listOf<Pair<String, @Composable () -> Unit>>(
+                            "Result" to { Money(lots.sumOf { it.pnl }, type.title.copy(fontWeight = FontWeight.SemiBold)) },
+                            "Held" to { Big(if (held >= 1) "${held.toInt()} d ${((held % 1) * 24).toInt()} h" else "${(held * 24).toInt()} h ${((held * 1440) % 60).toInt()} min") },
+                            "Fees" to { Big(formatPrice(lots.sumOf { it.fees })) },
+                            "Term" to { Big(if (lots.any { it.term == "long" }) "Long" else "Short") },
+                        ),
+                    )
+                }
+                SubHeader("Fills")
+                val opened = lots.map { it.openTime to it.openPrice }.distinct()
+                opened.forEach { (t, p) ->
+                    FillRow(if (f.side == "sell") "Buy" else "Sell", f.side == "sell", "${formatAmount(lots.filter { it.openTime == t }.sumOf { it.amount })} at ${formatPrice(p)}", formatTime(t, TimeStyle.DayClock))
+                }
+                FillRow(f.side.replaceFirstChar { it.uppercase() }, f.side == "buy", "${formatAmount(f.amount)} at ${formatPrice(f.price)}", "${formatTime(f.time, TimeStyle.DayClock)} · ${brokerTitle(f.broker)}" + (if (f.status.isNotEmpty()) " · ${f.status}" else "") + (if (f.fee > 0) " · fee ${formatPrice(f.fee)}" else ""))
+                SubHeader("Note and tags")
+                var note by remember(id) { mutableStateOf(f.note) }
+                var tags by remember(id) { mutableStateOf(f.tags) }
+                OutlinedTextField(note, { note = it }, label = { Text("Note") }, minLines = 3, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                OutlinedTextField(tags, { tags = it }, label = { Text("Tags") }, supportingText = { Text("Separated by commas, e.g. bot, stopped") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = { state.journal.annotate(id, note, tags); state.changed(); close() }) { Text("Save") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FillRow(side: String, up: Boolean, title: String, sub: String) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.clip(RoundedCornerShape(6.dp)).background(colors.surfaceHi).padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            io.github.damarxrider.tradebot.ui.Triangle(up, if (up) colors.up else colors.down)
+            Text(" $side", color = if (up) colors.up else colors.down, style = type.label)
+        }
+        Column(Modifier.padding(start = 12.dp)) {
+            Text(title, color = colors.text, style = type.body)
+            Text(sub, color = colors.muted, style = type.secondary)
+        }
+    }
+}
+
+/** Mockup C: totals, daily P/L, by tag, the tax-year summary, and the exports. */
+@Composable
+private fun Summary(state: JournalState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val share = rememberShareText()
+    var importMessage by remember { mutableStateOf<String?>(null) }
+    val import = rememberOpenTextFile { text ->
+        if (text != null) {
+            importMessage = try {
+                val (added, skipped) = state.journal.importTrades(text)
+                state.changed()
+                "Imported $added fill${if (added == 1) "" else "s"}" + if (skipped > 0) "; $skipped were already here." else "."
+            } catch (e: IllegalArgumentException) {
+                e.message
+            }
+        }
+    }
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        val years = state.journal.lots(state.mode).map { it.year }.distinct().sorted()
+        val yearLabels = listOf<Int?>(null) + years
+        if (years.isNotEmpty()) ChipRow(yearLabels.map { it?.toString() ?: "All years" }, yearLabels.indexOf(state.year).coerceAtLeast(0)) { state.year = yearLabels[it] }
+        val lots = state.journal.lots(state.mode, state.year)
+        val fills = state.journal.fills(state.mode).filter { state.year == null || Day.ofMillis(it.time).year == state.year }
+        KpiGrid(
+            listOf<Pair<String, @Composable () -> Unit>>(
+                "Realised" to { Money(lots.sumOf { it.pnl }, type.title.copy(fontWeight = FontWeight.SemiBold)) },
+                "Closed lots" to { Big("${lots.size}") },
+                "Win rate" to { Big(if (lots.isEmpty()) "—" else formatFixed(lots.count { it.pnl > 0 } * 100.0 / lots.size, 0) + " %") },
+                "Per lot" to { if (lots.isEmpty()) Big("—") else Money(lots.sumOf { it.pnl } / lots.size, type.title.copy(fontWeight = FontWeight.SemiBold)) },
+                "Fees" to { Big(formatPrice(fills.sumOf { it.fee })) },
+                "Best" to { lots.maxOfOrNull { it.pnl }?.let { Money(it, type.title.copy(fontWeight = FontWeight.SemiBold)) } ?: Big("—") },
+            ),
+        )
+        val daily = lots.groupBy { Day.ofMillis(it.closeTime) }.toSortedMap().values.map { ls -> ls.sumOf { it.pnl } }.takeLast(40)
+        if (daily.isNotEmpty()) {
+            SubHeader("Daily P/L")
+            val maxAbs = daily.maxOf { kotlin.math.abs(it) }.takeIf { it > 0 } ?: 1.0
+            Canvas(Modifier.fillMaxWidth().height(90.dp).padding(horizontal = 16.dp)) {
+                val w = size.width / daily.size
+                val mid = size.height / 2
+                daily.forEachIndexed { i, v ->
+                    val h = (kotlin.math.abs(v) / maxAbs * (mid - 2)).toFloat()
+                    drawRect(if (v >= 0) colors.up else colors.down, Offset(i * w + w * 0.15f, if (v >= 0) mid - h else mid), Size(w * 0.7f, h))
+                }
+                drawLine(colors.border, Offset(0f, mid), Offset(size.width, mid))
+            }
+        }
+        val byTag = state.journal.trades(state.mode).filter { state.year == null || Day.ofMillis(it.first.time).year == state.year }
+            .flatMap { (f, pnl) -> f.tagList.ifEmpty { listOf("untagged") }.map { it to pnl } }.groupBy({ it.first }, { it.second })
+        if (byTag.isNotEmpty()) {
+            SubHeader("By tag")
+            byTag.entries.sortedByDescending { it.value.size }.forEach { (t, ps) ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Badge(t)
+                    Text("${ps.size} fill${if (ps.size == 1) "" else "s"}", Modifier.weight(1f).padding(start = 12.dp), color = colors.muted, style = type.secondary)
+                    val realised = ps.filterNotNull()
+                    if (realised.isNotEmpty()) Money(realised.sum()) else Text("open", color = colors.muted, style = type.label)
+                }
+            }
+        }
+        val yearly = yearlySummary(state.journal.lots(state.mode))
+        if (yearly.isNotEmpty()) {
+            SubHeader("Tax years (FIFO)")
+            yearly.forEach { y ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${y.year} · ${y.lots} lots", color = colors.text, style = type.secondary)
+                        Text("short ${formatPrice(y.shortTerm)} · long ${formatPrice(y.longTerm)} · fees ${formatPrice(y.fees)}", color = colors.muted, style = type.label)
+                    }
+                    Money(y.net)
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(onClick = { share(state.journal.exportTrades(state.mode)) }, modifier = Modifier.fillMaxWidth(), enabled = state.journal.fills.isNotEmpty()) { Text("Export trades (CSV)") }
+            OutlinedButton(onClick = { share(state.journal.exportLots(state.mode, state.year)) }, modifier = Modifier.fillMaxWidth(), enabled = lots.isNotEmpty()) { Text("Export FIFO tax lots (CSV)") }
+            OutlinedButton(onClick = import, modifier = Modifier.fillMaxWidth()) { Text("Import the desktop's trades (CSV)") }
+            importMessage?.let { Text(it, color = colors.text, style = type.secondary) }
+            Text("The same files as the desktop's journal export; importing skips fills that are already here.", color = colors.muted, style = type.label)
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}

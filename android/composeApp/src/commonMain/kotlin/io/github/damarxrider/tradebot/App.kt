@@ -19,6 +19,14 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.account.Journal
+import io.github.damarxrider.tradebot.account.JournalPage
+import io.github.damarxrider.tradebot.account.JournalState
+import io.github.damarxrider.tradebot.account.OrderState
+import io.github.damarxrider.tradebot.account.OrderTicket
+import io.github.damarxrider.tradebot.account.PortfolioPage
+import io.github.damarxrider.tradebot.account.PortfolioState
+import io.github.damarxrider.tradebot.account.TradeDetail
 import io.github.damarxrider.tradebot.brokers.BrokerKeys
 import io.github.damarxrider.tradebot.data.CachedMarketData
 import io.github.damarxrider.tradebot.settings.AppSettings
@@ -96,8 +104,14 @@ fun App(
     val evolveState = remember(markets, store) { EvolveState(markets.market, store).also { it.saved.loadAll() } }
     val backtest = remember(markets, store) { BacktestState(markets.market, store) }
     val basket = remember(markets, store, backtest) { BasketState(markets.market, store, backtest) }
+    val wallNow = remember { { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
+    val journal = remember(store) { JournalState(Journal(store)) }
+    val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
+    val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
     SideEffect {
         backtest.fundamentals = eventSources.fundamentals
+        portfolio.fundamentals = eventSources.fundamentals
+        orders.onRecorded = { journal.changed() }
         backtest.economic = eventSources.economic
     }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
@@ -159,6 +173,11 @@ fun App(
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
                     Page.Basket -> BasketPage(basket, markets, modifier)
+                    Page.Portfolio -> PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
+                        markets.chart(markets.infoFor(symbol))
+                        openPage(Page.Chart)
+                    }, modifier = modifier)
+                    Page.Journal -> JournalPage(journal, modifier)
                     Page.Evolve -> EvolvePage(evolveState, markets, delivery, modifier)
                     Page.Backtest -> BacktestPage(backtest, markets, modifier, onShowChart = { openPage(Page.Chart) })
                     else -> PagePlaceholder(page, modifier)
@@ -172,6 +191,8 @@ fun App(
             if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
+            TradeDetail(journal)
+            OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(
                 settings,
                 remember(brokerKeys, http, delivery, markets) {
