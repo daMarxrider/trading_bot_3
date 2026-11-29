@@ -7,7 +7,51 @@ import androidx.compose.runtime.Composable
 interface KeyValueStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
+
+    /** Every key (the cache screen counts and clears cached entries). */
+    fun keys(): Set<String> = emptySet()
+    fun remove(key: String) {}
 }
+
+/**
+ * Secrets (broker API keys), kept apart from [KeyValueStore]: on Android each value is encrypted with an AES key that
+ * lives in the Android Keystore and never leaves it.
+ */
+interface SecretStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+    fun remove(key: String)
+}
+
+@Composable
+expect fun rememberSecretStore(): SecretStore
+
+/** HMAC-SHA256 of [data] with [key] (broker request signing). */
+expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
+
+/** Confirms an action with the fingerprint, face or screen lock (every order placed from the phone). */
+interface Authenticator {
+    /** Why confirming isn't possible here (no screen lock, Android too old), or null. */
+    val unavailable: String?
+
+    /** Shows the system prompt; [onResult] gets true when the user confirmed, else false and the reason. */
+    fun confirm(title: String, subtitle: String, onResult: (Boolean, String?) -> Unit)
+}
+
+@Composable
+expect fun rememberAuthenticator(): Authenticator
+
+/** Opens the system file picker for a text file (CSV); [onText] gets its contents, or null when cancelled. */
+@Composable
+expect fun rememberOpenTextFile(onText: (String?) -> Unit): () -> Unit
+
+/** Asks the launcher to add the watchlist widget to the home screen; null where the launcher can't. */
+@Composable
+expect fun rememberPinWidget(): (() -> Unit)?
+
+/** The app's version name ("2.21.0"). */
+@Composable
+expect fun rememberAppVersion(): String
 
 /** The app's [KeyValueStore]. */
 @Composable

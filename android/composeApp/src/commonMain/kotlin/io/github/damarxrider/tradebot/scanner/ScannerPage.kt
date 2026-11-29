@@ -87,7 +87,7 @@ fun ScannerPage(state: ScannerState, markets: MarketsState, onOpenSymbol: (Strin
     }
     var tab by rememberSaveable { mutableStateOf(0) }
     Column(modifier) {
-        LiveBar(state, sources = setup.activeLists(markets.watchlists).size, symbols = symbols.size)
+        LiveBar(state, sources = setup.sourceCount(markets.watchlists), symbols = symbols.size)
         FixedTabs(listOf("Signals", "Table"), tab, onSelect = { tab = it })
         when (tab) {
             0 -> SignalList(state, onOpenSymbol, Modifier.weight(1f).fillMaxWidth())

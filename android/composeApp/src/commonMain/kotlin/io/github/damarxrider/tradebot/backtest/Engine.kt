@@ -27,15 +27,24 @@ fun periodsPerYear(time: DoubleArray): Double {
 }
 
 /** Per-candle strategy returns of holding [positions] on [close]. */
-fun simulate(close: DoubleArray, positions: DoubleArray, fee: Double = 0.001, slippage: Double = 0.0): DoubleArray {
+fun simulate(close: DoubleArray, positions: DoubleArray, fee: Double = 0.001, slippage: Double = 0.0, fills: Fills? = null): DoubleArray {
     val cost = fee + slippage
     return DoubleArray(close.size) { t ->
         val pos = positions[t].let { if (it.isNaN()) 0.0 else it }
         val held = if (t == 0) 0.0 else positions[t - 1].let { if (it.isNaN()) 0.0 else it }
         val asset = if (t == 0) 0.0 else (close[t] / close[t - 1] - 1).let { if (it.isNaN()) 0.0 else it }
-        held * asset - cost * kotlin.math.abs(pos - held)
+        var r = held * asset - cost * kotlin.math.abs(pos - held)
+        if (fills != null) r += fills.adjust[t].let { if (it.isNaN()) 0.0 else it } - cost * fills.turnover[t].let { if (it.isNaN()) 0.0 else it }
+        r
     }
 }
+
+/**
+ * Fills away from the close per candle (desktop `Fills`, #150): [adjust] is added to the candle's return (the
+ * fills' prices against what the close model would have earned), [turnover] is the turnover beyond the change of
+ * position (2 for a buy and a sell inside one candle), charged the fee. Both 0 on candles filled at the close.
+ */
+class Fills(val adjust: DoubleArray, val turnover: DoubleArray)
 
 /** One contiguous holding period: entry and exit candle indices, side and compounded return. */
 data class Trade(val entry: Int, val exit: Int, val long: Boolean, val ret: Double)
@@ -44,7 +53,7 @@ data class Trade(val entry: Int, val exit: Int, val long: Boolean, val ret: Doub
  * One trade per run of candles with the same position sign. A trade compounds the returns from its entry candle
  * (entry fee) through its exit candle (last move and exit fee); one still open is closed on the last candle.
  */
-fun extractTrades(positions: DoubleArray, returns: DoubleArray): List<Trade> {
+fun extractTrades(positions: DoubleArray, returns: DoubleArray, roundTrips: BooleanArray? = null): List<Trade> {
     val out = ArrayList<Trade>()
     var start = 0
     var side = 0.0
@@ -60,6 +69,11 @@ fun extractTrades(positions: DoubleArray, returns: DoubleArray): List<Trade> {
             start = t
             side = cur
         }
+    }
+    // a long trade opened and closed inside one candle (intrabar fills) is one more trade
+    if (roundTrips != null && roundTrips.any { it }) {
+        for (t in roundTrips.indices) if (roundTrips[t]) out += Trade(t, t, true, returns[t])
+        out.sortBy { it.entry } // stable: a candle's regular trade before its round trip, as the desktop's sort
     }
     return out
 }
@@ -130,6 +144,8 @@ class BacktestResult(
     val trades: List<Trade>,
     val metrics: Metrics,
     val xirr: Double,
+    /** Candles in which a position was liquidated (shorts / leverage); null when the margin model wasn't needed. */
+    val liquidations: BooleanArray? = null,
 )
 
 /** Backtests given [positions] (one per candle) on [o]; the desktop's `from_positions` plus the lump-sum XIRR. */
@@ -141,17 +157,30 @@ fun fromPositions(
     fee: Double = 0.001,
     capital: Double = 10_000.0,
     slippage: Double = 0.0,
+    margin: Margin? = null,
+    funding: DoubleArray? = null,
+    fills: Fills? = null,
 ): BacktestResult {
     require(o.size >= 2) { "need at least two candles to backtest" }
     val time = requireNotNull(o.time) { "candles need times" }
     val pos = DoubleArray(positions.size) { if (positions[it].isNaN()) 0.0 else positions[it] }
-    val returns = simulate(o.close, pos, fee, slippage)
+    var liquidations: BooleanArray? = null
+    val returns = if (funding != null || needsMargin(pos, margin)) {
+        require(fills == null) { "intrabar fills cannot be combined with shorts or leverage yet; use fills=close" }
+        val (ret, liq) = simulateMargin(o.close, pos, fee, slippage, margin, o.low, o.high, funding, periodsPerYear(time))
+        liquidations = liq
+        ret
+    } else {
+        simulate(o.close, pos, fee, slippage, fills)
+    }
     var eq = capital
     val equity = DoubleArray(returns.size) { eq *= 1 + returns[it]; eq }
-    val trades = extractTrades(pos, returns)
+    // a buy and a sell inside one candle that starts and ends flat
+    val trips = fills?.let { f -> BooleanArray(pos.size) { t -> pos[t] == 0.0 && (t == 0 || pos[t - 1] == 0.0) && f.turnover[t] > 1.5 } }
+    val trades = extractTrades(pos, returns, trips)
     val metrics = computeMetrics(returns, pos, trades, periodsPerYear(time))
     val xirr = xirr(doubleArrayOf(time.first(), time.last()), doubleArrayOf(-capital, equity.last()))
-    return BacktestResult(name, params, pos, returns, equity, trades, metrics, xirr)
+    return BacktestResult(name, params, pos, returns, equity, trades, metrics, xirr, liquidations)
 }
 
 /** Runs [strategy] with [params] on [o]. */
@@ -162,7 +191,10 @@ fun backtest(
     fee: Double = 0.001,
     capital: Double = 10_000.0,
     slippage: Double = 0.0,
-): BacktestResult = fromPositions(o, strategy.positions(o, params), strategy.id, strategy.resolve(params), fee, capital, slippage)
+): BacktestResult {
+    val (pos, fills) = strategy.run(o, params)
+    return fromPositions(o, pos, strategy.id, strategy.resolve(params), fee, capital, slippage, fills = fills)
+}
 
 /**
  * Yearly rate at which the payments (negative [amounts]) grow into the payouts (positive), dated by [time] in

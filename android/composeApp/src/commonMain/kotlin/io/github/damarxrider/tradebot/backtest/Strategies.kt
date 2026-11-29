@@ -34,12 +34,48 @@ abstract class Strategy internal constructor(
     }
 
     /** Target positions, one per candle, NaN (warm-up) as flat, clipped to 0..1 (long only). */
-    fun positions(o: Ohlc, given: Map<String, Double> = emptyMap()): DoubleArray {
-        val raw = signals(o, resolve(given))
-        return DoubleArray(o.size) { val v = raw[it]; if (v.isNaN()) 0.0 else v.coerceIn(0.0, 1.0) }
+    fun positions(o: Ohlc, given: Map<String, Double> = emptyMap()): DoubleArray = run(o, given).first
+
+    /** Target positions (as [positions]) and the intrabar fills of a strategy that fills inside candles. */
+    fun run(o: Ohlc, given: Map<String, Double> = emptyMap()): Pair<DoubleArray, Fills?> {
+        val (raw, fills) = execute(o, resolve(given))
+        return DoubleArray(o.size) { val v = raw[it]; if (v.isNaN()) 0.0 else v.coerceIn(0.0, 1.0) } to fills
     }
 
+    /** The raw signal and fills; a strategy that fills away from the close (a combo with intrabar fills) overrides it. */
+    protected open fun execute(o: Ohlc, p: Map<String, Double>): Pair<DoubleArray, Fills?> = signals(o, p) to null
+
+    /** For the optimizer: the parameters with constraints applied (a pool's member switches); unchanged by default. */
+    open fun canonical(p: Map<String, Double>): Map<String, Double> = p
+
+    /** For the optimizer: subtracted from the fitness (a pool's cost per active member); 0 by default. */
+    open fun complexity(p: Map<String, Double>): Double = 0.0
+
     protected abstract fun signals(o: Ohlc, p: Map<String, Double>): DoubleArray
+
+    /**
+     * When the short variant is short, 0..1, given the long positions [long] (desktop `short_signals`, #149). By default
+     * the mirror image: short whenever the long version is out of the market, from its first entry on (stop and
+     * reverse). Strategies with a neutral zone (a band, a cloud) override it.
+     */
+    open fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        var started = false
+        return DoubleArray(long.size) { t ->
+            if (long[t] > 0) started = true
+            if (started) 1.0 - long[t] else 0.0
+        }
+    }
+
+    /**
+     * Target positions traded in [direction] (desktop `Directed`): long as [positions]; short = minus the short
+     * signal; long and short = long minus short. -1..1.
+     */
+    fun directedPositions(o: Ohlc, given: Map<String, Double>, direction: Direction): DoubleArray {
+        val long = positions(o, given)
+        if (direction == Direction.Long) return long
+        val short = shortSignals(o, resolve(given), long).let { s -> DoubleArray(s.size) { if (s[it].isNaN()) 0.0 else s[it] } }
+        return DoubleArray(long.size) { if (direction == Direction.Short) -short[it] else long[it] - short[it] }
+    }
 
     /** The indicators the chart overlays for this strategy, with the strategy's parameters. */
     open fun studies(p: Map<String, Double>): List<Pair<Indicator, Map<String, Double>>> = emptyList()
@@ -104,6 +140,14 @@ object IchimokuCloud : Strategy(
         return DoubleArray(o.size) { if (o.close[it] > a[it] && o.close[it] > b[it]) 1.0 else 0.0 }
     }
 
+    /** Short below the cloud, flat inside it. */
+    override fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        val ich = Ichimoku.compute(o, p)
+        val a = ich.getValue("span_a")
+        val b = ich.getValue("span_b")
+        return DoubleArray(o.size) { if (o.close[it] < a[it] && o.close[it] < b[it]) 1.0 else 0.0 }
+    }
+
     override fun studies(p: Map<String, Double>) = listOf(Ichimoku to p)
 }
 
@@ -138,6 +182,14 @@ object BollingerReversion : Strategy(
         return latch(mask(o.size) { o.close[it] < lower[it] }, mask(o.size) { o.close[it] > middle[it] })
     }
 
+    /** The mirror: short a close above the upper band, cover at the middle. */
+    override fun shortSignals(o: Ohlc, p: Map<String, Double>, long: DoubleArray): DoubleArray {
+        val bb = Bollinger.compute(o, p)
+        val upper = bb.getValue("upper")
+        val middle = bb.getValue("middle")
+        return latch(mask(o.size) { o.close[it] > upper[it] }, mask(o.size) { o.close[it] < middle[it] })
+    }
+
     override fun studies(p: Map<String, Double>) = listOf(Bollinger to p)
 }
 
@@ -157,7 +209,7 @@ object RangeTrader : Strategy(
 }
 
 /** True while [days] is in [start, end); with start > end the window wraps around the halving. */
-private fun inWindow(days: Double, start: Double, end: Double): Boolean =
+internal fun inWindow(days: Double, start: Double, end: Double): Boolean =
     if (start <= end) days >= start && days < end else days >= start || days < end
 
 object HalvingCycle : Strategy(
@@ -198,11 +250,34 @@ object VotingEnsemble : Strategy(
     }
 }
 
+/**
+ * Every strategy: the built-in ones, the pool (#21), and the saved combos ([ComboStore], registered under their
+ * names, so they work everywhere a strategy does, also inside other combos).
+ */
 object Strategies {
-    val all: List<Strategy> = listOf(RsiThreshold, MacdCross, IchimokuCloud, SmaCross, BollingerReversion, HalvingCycle, VotingEnsemble, RangeTrader)
-    private val byId = all.associateBy { it.id }
+    val builtIn: List<Strategy> = listOf(
+        RsiThreshold, MacdCross, IchimokuCloud, SmaCross, BollingerReversion, HalvingCycle, ElliottWaveTrader, VotingEnsemble, RangeTrader,
+    )
 
-    fun find(id: String): Strategy? = byId[id]
+    /** Saved combos and evolved strategies by name, in the order they were saved. */
+    private val saved = LinkedHashMap<String, Strategy>()
 
-    operator fun get(id: String): Strategy = byId[id] ?: throw IllegalArgumentException("unknown strategy $id")
+    val all: List<Strategy> get() = builtIn + PoolEnsemble.default + saved.values
+
+    val savedCombos: List<Combo> get() = saved.values.filterIsInstance<Combo>()
+
+    /** Every saved strategy (combos and evolved ones). */
+    val savedStrategies: List<Strategy> get() = saved.values.toList()
+
+    fun find(id: String): Strategy? = builtIn.firstOrNull { it.id == id } ?: saved[id] ?: if (id == "pool") PoolEnsemble.default else null
+
+    operator fun get(id: String): Strategy = find(id) ?: throw IllegalArgumentException("unknown strategy $id")
+
+    fun register(strategy: Strategy) {
+        saved[strategy.id] = strategy
+    }
+
+    fun unregister(name: String) {
+        saved.remove(name)
+    }
 }

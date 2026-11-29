@@ -43,6 +43,9 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import io.github.damarxrider.tradebot.data.Candle
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.studies.ChartLabel
+import io.github.damarxrider.tradebot.studies.ZoneBand
+import io.github.damarxrider.tradebot.studies.ShadeRun
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.theme.TradebotColors
@@ -100,6 +103,10 @@ fun CandleChart(
     autoFit: Boolean = true,
     onManualScale: () -> Unit = {},
     drawings: DrawingsState? = null,
+    markers: List<ChartMarker> = emptyList(),
+    labels: List<ChartLabel> = emptyList(),
+    zones: List<ZoneBand> = emptyList(),
+    shades: List<ShadeRun> = emptyList(),
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -241,7 +248,7 @@ fun CandleChart(
         if (candles.isEmpty()) return@Canvas
         drawn[0] = drawChart(
             candles, timeframe, vp, overlays, panes, paneShare, cross, colors, measurer, axisStyle, tagStyle, crossStyle,
-            style, log, if (autoFit) null else manual,
+            style, log, if (autoFit) null else manual, markers, labels, zones, shades,
         )
         val scale = drawn[0]
         if (drawings != null && scale != null && style !is PriceStyle.Percent) {
@@ -270,6 +277,10 @@ private fun DrawScope.drawChart(
     style: PriceStyle,
     log: Boolean,
     manual: PriceScale?,
+    markers: List<ChartMarker>,
+    labels: List<ChartLabel>,
+    zones: List<ZoneBand>,
+    shades: List<ShadeRun>,
 ): PriceScale? {
     val plotW = size.width - AXIS_WIDTH.toPx()
     val timeAxis = size.height - TIME_AXIS_HEIGHT.toPx()
@@ -313,6 +324,12 @@ private fun DrawScope.drawChart(
         var maxVolume = 0.0
         for (i in range) maxVolume = maxOf(maxVolume, candles[i].volume)
         clipRect(0f, top, plotW, priceBottom) {
+            for (r in shades) {
+                if (r.last < range.first || r.first > range.last) continue
+                val x0 = vp.xOf(r.first.toFloat(), plotW)
+                drawRect(r.color, Offset(x0, top), Size(vp.xOf(r.last + 1f, plotW) - x0, priceBottom - top))
+            }
+            if (percent == null) drawZones(zones, range, { i -> vp.xOf(i.toFloat(), plotW) }, y, cw, measurer, axisStyle)
             when {
                 percent != null -> drawOverlays(percent.lines, vp, range, plotW, y)
                 style == PriceStyle.Line -> drawOverlays(
@@ -329,6 +346,10 @@ private fun DrawScope.drawChart(
                 }
             }
             drawOverlays(shownOverlays, vp, range, plotW, y)
+            if (percent == null) {
+                drawLabels(labels, range, { i -> vp.xOf(i + 0.5f, plotW) }, y, colors, measurer, axisStyle)
+                drawMarkers(markers, candles, range, { i -> vp.xOf(i + 0.5f, plotW) }, y, colors, measurer, axisStyle.copy(fontWeight = FontWeight.SemiBold))
+            }
         }
         if (maxVolume > 0) for (i in range) {
             val c = candles[i]
