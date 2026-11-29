@@ -19,6 +19,8 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.calendar.CalendarPage
+import io.github.damarxrider.tradebot.calendar.CalendarState
 import io.github.damarxrider.tradebot.scripts.ScriptEditor
 import io.github.damarxrider.tradebot.scripts.ScriptStore
 import io.github.damarxrider.tradebot.scripts.ScriptsPage
@@ -104,6 +106,7 @@ fun App(
         )
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
+    val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
@@ -179,6 +182,7 @@ fun App(
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
                     Page.Basket -> BasketPage(basket, markets, modifier)
+                    Page.Calendar -> CalendarPage(calendar, modifier)
                     Page.Portfolio -> PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
                         markets.chart(markets.infoFor(symbol))
                         openPage(Page.Chart)

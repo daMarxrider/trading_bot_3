@@ -107,6 +107,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
             Text("${s.population} rules × ${s.generations} generations" + if (state.effort != EvolveEffort.Fast) " · the desktop's \"best result\" preset" else "", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
             SubHeader("Score")
             Chips(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            io.github.damarxrider.tradebot.backtest.GlossaryNote(state.objective.key)
             Chips(listOf("No luck check", "Also on shuffled prices"), if (state.shuffled) 1 else 0) { state.shuffled = it == 1 }
             state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             Text("Runs on the phone; Best can take a long time. You get a notification when it's done.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
