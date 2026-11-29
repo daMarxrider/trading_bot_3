@@ -17,6 +17,8 @@ import io.github.damarxrider.tradebot.data.EconEvent
 import io.github.damarxrider.tradebot.data.Economic
 import io.github.damarxrider.tradebot.data.FundamentalsParser
 import io.github.damarxrider.tradebot.theme.TradebotColors
+import io.github.damarxrider.tradebot.studies.ChartLabel
+import io.github.damarxrider.tradebot.studies.ZoneBand
 
 /**
  * One event mark on candle [index] (desktop #165 / #167): a letter in a circle under the candle for a stock's
@@ -90,5 +92,67 @@ internal fun DrawScope.drawMarkers(
         }
         val text = measurer.measure(m.letter, style.copy(color = m.color))
         drawText(text, topLeft = Offset(cx - text.size.width / 2f, cy - text.size.height / 2f))
+    }
+}
+
+/**
+ * Indicator labels (patterns, wave numbers) over or under their anchor price; pattern labels sit on a chip in the
+ * surface colour, outlined in the label colour, so they stay readable over candles of the same colour.
+ */
+internal fun DrawScope.drawLabels(
+    labels: List<ChartLabel>,
+    range: IntRange,
+    x: (Int) -> Float,
+    y: (Double) -> Float,
+    colors: TradebotColors,
+    measurer: TextMeasurer,
+    style: TextStyle,
+) {
+    val pad = 3.dp.toPx()
+    val gap = 6.dp.toPx()
+    for (l in labels) {
+        if (l.index !in range) continue
+        val py = y(l.price)
+        if (py.isNaN()) continue
+        val text = measurer.measure(l.text, style.copy(color = l.color, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+        val w = text.size.width.toFloat()
+        val h = text.size.height.toFloat()
+        val left = x(l.index) - w / 2
+        val top = if (l.above) py - gap - h else py + gap
+        if (l.chip) {
+            drawRoundRect(colors.surface.copy(alpha = 0.92f), Offset(left - pad, top - pad / 2), Size(w + 2 * pad, h + pad), CornerRadius(4.dp.toPx()))
+            drawRoundRect(l.color, Offset(left - pad, top - pad / 2), Size(w + 2 * pad, h + pad), CornerRadius(4.dp.toPx()), style = Stroke(1.dp.toPx()))
+        }
+        drawText(text, topLeft = Offset(left, top))
+    }
+}
+
+/**
+ * Support / resistance bands: a flat band per run of a level (from the left edge of its first candle to the right
+ * edge of its last), a thin line at the level, the letter at the right end of the latest band.
+ */
+internal fun DrawScope.drawZones(
+    zones: List<ZoneBand>,
+    range: IntRange,
+    edgeX: (Int) -> Float,
+    y: (Double) -> Float,
+    candleWidth: Float,
+    measurer: TextMeasurer,
+    style: TextStyle,
+) {
+    for (z in zones) {
+        if (z.last < range.first || z.first > range.last) continue
+        val x0 = edgeX(z.first)
+        val x1 = edgeX(z.last + 1)
+        val top = y(z.level + z.half)
+        val bottom = y(z.level - z.half)
+        val ly = y(z.level)
+        if (top.isNaN() || bottom.isNaN()) continue
+        drawRect(z.color.copy(alpha = 0.18f), Offset(x0, top), Size(x1 - x0, kotlin.math.max(1f, bottom - top)))
+        drawLine(z.color, Offset(x0, ly), Offset(x1, ly), 1.dp.toPx())
+        z.tag?.let { tag ->
+            val text = measurer.measure(tag, style.copy(color = z.color, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+            drawText(text, topLeft = Offset(x1 + 2.dp.toPx(), ly - text.size.height / 2f))
+        }
     }
 }

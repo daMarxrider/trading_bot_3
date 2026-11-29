@@ -61,6 +61,18 @@ PORTED: dict[str, list[dict]] = {
     "avwap": [{"anchor": 20240401}, {"anchor": 20240230}, {"anchor": 5}],
     "regime": [{"period": 10, "threshold": 1.0, "vol_period": 5}],
     "candles": [{"doji_ratio": 0.2, "trend": 2, "long_ratio": 0.4}],
+    "chart_patterns": [{"strength": 2, "tolerance": 0.05, "depth": 0.01}, {"strength": 3}],
+    "support_resistance": [{"strength": 2, "zone": 0.02, "min_touches": 1, "lookback": 60, "proximity": 0.02}],
+    "volume_levels": [{"lookback": 50, "bins": 12, "node_mult": 1.2, "zone": 0.01}],
+    "elliott": [{"atr_period": 7, "swing_atr": 1.5, "min_score": 0.0}, {"swing_atr": 2.0}],
+    "funding": [{"smooth": 5}],
+    "open_interest": [{"smooth": 3}],
+    "oi_change": [{"period": 6}],
+    "fear_greed": [{"smooth": 4}],
+    "mvrv": [{"smooth": 2}],
+    "active_addresses": [{"smooth": 3}],
+    "news_sentiment": [{"smooth": 6}],
+    "exchange_netflow": [{"smooth": 2}],
 }
 
 N = 300
@@ -92,7 +104,21 @@ def fixture() -> dict[str, np.ndarray]:
         gap[t] = 0.9 * gap[t - 1] + rng.normal(0, 0.01)
     other = np.exp(0.5 + 0.8 * np.log(close) + gap)
     other[120] = np.nan  # a candle the other leg lacks: the pairs code drops it
-    return {"open": open_, "high": high, "low": low, "close": close, "volume": volume, "time": time, "other": other}
+    # market data columns (#166), as the chart lines them up: gaps where a source has no value yet or any more
+    market = {
+        "funding_rate": rng.normal(0.0001, 0.0002, N),
+        "open_interest": 1e9 * np.exp(np.cumsum(rng.normal(0, 0.01, N))),
+        "fear_greed": np.clip(np.round(50 + np.cumsum(rng.normal(0, 3, N))), 0, 100),
+        "mvrv": 1.5 + np.cumsum(rng.normal(0, 0.02, N)),
+        "active_addresses": np.round(rng.normal(9e5, 5e4, N)),
+        "exchange_netflow": rng.normal(0, 5e7, N),
+        "news_sentiment": np.clip(rng.normal(0, 0.3, N), -1, 1),
+    }
+    for k, v in market.items():
+        v[:7] = np.nan  # before the source's first value
+        v[150:153] = np.nan  # a gap
+    return {"open": open_, "high": high, "low": low, "close": close, "volume": volume, "time": time, "other": other,
+            "market": market}
 
 
 def clean(x) -> list:
@@ -209,7 +235,7 @@ def cointegration_cases(a: pd.Series, b: pd.Series) -> dict:
 
 def main():
     f = fixture()
-    full = OHLC(f["open"], f["high"], f["low"], f["close"], time=f["time"], volume=f["volume"])
+    full = OHLC(f["open"], f["high"], f["low"], f["close"], time=f["time"], volume=f["volume"], extra=f["market"])
     bare = OHLC(f["open"], f["high"], f["low"], f["close"])  # no timestamps, no volume
     indicators = {}
     for name, extra in PORTED.items():
@@ -220,7 +246,8 @@ def main():
             "bare": run(cls, bare, {}),
         }
     data = {
-        "fixture": {k: clean(f[k]) for k in ("open", "high", "low", "close", "volume", "time")},
+        "fixture": {**{k: clean(f[k]) for k in ("open", "high", "low", "close", "volume", "time")},
+                    "market": {k: clean(v) for k, v in f["market"].items()}},
         "indicators": indicators,
         "skipped": sorted(set(INDICATORS.names()) - set(PORTED)),
         "pairs": pairs_cases(f),

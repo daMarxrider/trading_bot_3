@@ -25,6 +25,8 @@ import io.github.damarxrider.tradebot.chart.DrawingsState
 import io.github.damarxrider.tradebot.chart.EventSources
 import io.github.damarxrider.tradebot.data.EconCalendar
 import io.github.damarxrider.tradebot.data.FundamentalsClient
+import io.github.damarxrider.tradebot.data.MarketExtras
+import io.github.damarxrider.tradebot.news.NewsService
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
@@ -71,7 +73,11 @@ fun App(
     val drawings = remember(store) { DrawingsState(DrawingStore(store)) }
     val eventSources = remember(http, store) {
         val wallClock = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
-        EventSources(FundamentalsClient(http, store, wallClock), EconCalendar(http, store, wallClock))
+        EventSources(
+            FundamentalsClient(http, store, wallClock),
+            EconCalendar(http, store, wallClock),
+            MarketExtras(http, NewsService.repository),
+        )
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
