@@ -78,10 +78,14 @@ class Optimizer(
     seed: Int = 0,
     /** Direction, sizing, margin and the blackout / flat rules every candidate is traded with. */
     val options: TradeOptions = TradeOptions(),
+    /** The candle the test part starts at (walk-forward folds); null: [trainFraction] of the candles. */
+    splitAt: Int? = null,
+    /** Scores a parameter set instead of [rawScore] (several symbols at once); null: this symbol alone. */
+    private val scorer: ((Map<String, Double>) -> Double)? = null,
 ) {
     private val rng = Random(seed)
     val space: List<ParamSpec> = strategy.params.filter { it.name !in fixed }
-    private val split = (candles.size * trainFraction).toInt().coerceAtMost(candles.size)
+    private val split = (splitAt ?: (candles.size * trainFraction).toInt()).coerceAtMost(candles.size)
     private val train: Ohlc = slice(candles, 0, split)
     private val test: Ohlc = slice(candles, split, candles.size)
     private val ppy = periodsPerYear(requireNotNull(candles.time) { "candles need times" })
@@ -114,18 +118,31 @@ class Optimizer(
         val key = strategy.params.map { params[it.name] ?: it.default }
         cache[key]?.let { return it }
         evaluations++
+        val raw = scorer?.invoke(params) ?: rawScore(params)
+        val f = if (raw == REJECTED) REJECTED else raw - strategy.complexity(params)
+        cache[key] = f
+        return f
+    }
+
+    /** In-sample objective of [params] on this symbol; [REJECTED] with too few trades or a NaN score. */
+    fun rawScore(params: Map<String, Double>): Double {
         val (pos, fills) = traded(train, strategy, params, options)
         var changes = 0
         for (t in pos.indices) if (abs(pos[t] - (if (t == 0) 0.0 else pos[t - 1])) > 0) changes++
+        if (changes / 2.0 < minTrades) return REJECTED
         val returns = if (needsMargin(pos, options.margin)) {
             simulateMargin(train.close, pos, fee, slippage, options.margin, train.low, train.high, null, ppy).first
         } else {
             simulate(train.close, pos, fee, slippage, fills)
         }
-        val f = if (changes / 2.0 < minTrades) REJECTED else fitness(returns, ppy, objective).let { if (it.isNaN()) REJECTED else it - strategy.complexity(params) }
-        cache[key] = f
-        return f
+        return fitness(returns, ppy, objective).let { if (it.isNaN()) REJECTED else it }
     }
+
+    /** Buy & hold's in-sample objective (for "at least N symbols beating buy & hold"). */
+    val buyHoldScore: Double by lazy { fitness(simulate(train.close, DoubleArray(train.size) { 1.0 }, fee, slippage), ppy, objective) }
+
+    /** The full result of [params]: in- and out-of-sample backtests and the test part's buy & hold. */
+    fun resultFor(params: Map<String, Double>, method: SearchMethod): OptimizationResult = finish(params, evaluate(params), emptyList(), method)
 
     private fun evaluate(genomes: List<DoubleArray>): DoubleArray = DoubleArray(genomes.size) { evaluate(decode(genomes[it])) }
 

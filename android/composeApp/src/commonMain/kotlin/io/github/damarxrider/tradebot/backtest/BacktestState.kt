@@ -220,6 +220,29 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     var optimizeError by mutableStateOf<String?>(null)
         private set
 
+    // -- several symbols (#84), walk-forward (#89), meta-search (#90) -------------------------------------------
+    /** The watchlist to search on (its symbols), or null for the chosen symbol alone. */
+    var optimizeList by mutableStateOf<String?>(null)
+    var listSymbols by mutableStateOf<List<String>>(emptyList())
+    var aggregate by mutableStateOf(Aggregate.Mean)
+    var minBeating by mutableStateOf(0)
+    var alignDates by mutableStateOf(false)
+    /** Walk-forward folds; 0 = one train / test split. */
+    var folds by mutableStateOf(0)
+    var anchored by mutableStateOf(false)
+    /** Share of the candles kept back as the holdout (walk-forward and meta-search). */
+    var holdoutShare by mutableStateOf(0.0)
+    /** Combinations the meta-search tries; 0 = off. */
+    var metaTries by mutableStateOf(0)
+    var phase by mutableStateOf<String?>(null)
+        private set
+    var walkResult by mutableStateOf<WalkForwardResult?>(null)
+        private set
+    var multiResult by mutableStateOf<MultiSymbolResult?>(null)
+        private set
+    var metaResult by mutableStateOf<MetaResult?>(null)
+        private set
+
     /** Searches the strategy's parameters on the first 70 % of the candles and tests the winner on the rest. */
     suspend fun optimize() {
         val (fee, slippage) = costs() ?: return
@@ -227,8 +250,15 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         optimizing = true
         optimizeError = null
         optimization = null
+        walkResult = null
+        multiResult = null
+        metaResult = null
         progress = null
         try {
+            if (optimizeList != null || folds > 0 || metaTries > 0) {
+                optimizeMore(fee, slippage, typed)
+                return
+            }
             val candles = load()
             val s = strategy
             require(s.searchable) { "${s.displayName} has no range to search: its parameters are absolute prices or a fixed vote." }
@@ -249,13 +279,60 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
             optimizeError = e.message
         } finally {
             optimizing = false
+            phase = null
         }
+    }
+
+    /** Several symbols, walk-forward and the meta-search: the desktop lab's other ways to optimize. */
+    private suspend fun optimizeMore(fee: Double, slippage: Double, typed: TradeOptions) {
+        val s = strategy
+        require(s.searchable) { "${s.displayName} has no range to search: its parameters are absolute prices or a fixed vote." }
+        val names = if (optimizeList != null) listSymbols.ifEmpty { throw IllegalArgumentException("The watchlist has no symbols.") } else listOf(symbol)
+        phase = "Loading ${names.size} symbol${if (names.size == 1) "" else "s"}…"
+        val loaded = names.associateWith { n ->
+            runCatching { market.history(n, timeframe, HISTORY_BARS) }.getOrNull().orEmpty().let { all ->
+                val cut = range.days?.let { all.lastOrNull()?.time?.minus(it * 86_400_000L) } ?: Long.MIN_VALUE
+                all.filter { it.time >= cut }
+            }
+        }.filterValues { it.size >= 30 }
+        require(loaded.isNotEmpty()) { "No symbol had enough candles in that range." }
+        val frames = loaded.mapValues { toOhlc(it.value) }
+        val options = withEvents(typed, loaded.values.first())
+        val longest = frames.values.maxOf { it.size }
+        val holdout = (longest * holdoutShare).toInt()
+        val report: suspend (Int, Double, Map<String, Double>) -> Unit = { gen, best, _ -> progress = Triple(gen + 1, best, emptyList()) }
+        withContext(Dispatchers.Default) {
+            when {
+                metaTries > 0 -> metaResult = metaSearch(
+                    s, frames, MetaSettings(effort.population, effort.generations, minBeating), metaTries, maxOf(folds, 3),
+                    if (holdout > 0) holdout else (longest * 0.15).toInt(), method, objective, aggregate, fee, slippage, options, anchored, alignDates,
+                    phase = { phase = it },
+                )
+                folds > 0 && frames.size == 1 -> walkResult = walkForward(
+                    s, frames.values.first(), folds, method, objective, effort, fee, slippage, options, anchored, holdout,
+                    phase = { phase = it }, progress = report,
+                )
+                folds > 0 -> walkResult = walkForwardMulti(
+                    s, frames, folds, method, objective, effort.population, effort.generations, fee, slippage, aggregate, minBeating,
+                    options, anchored, holdout, alignDates, phase = { phase = it }, progress = report,
+                ).first
+                else -> {
+                    phase = "Searching ${frames.size} symbols"
+                    val r = MultiSymbolSearch(s, frames, aggregate, minOf(minBeating, frames.size), fee, slippage, objective, effort.population, effort.generations, options, align = alignDates)
+                        .run(method, report)
+                    multiResult = r
+                    optimization = r.lead
+                }
+            }
+        }
+        phase = null
     }
 
     /** Puts the found parameters into the form. */
     fun useOptimized() {
-        val r = optimization ?: return
-        texts = strategy.params.associate { spec -> spec.name to paramDefault(spec, r.params[spec.name] ?: spec.default) }
+        val params = optimization?.params ?: walkResult?.let { (it.holdout ?: it.folds.lastOrNull())?.params }
+            ?: metaResult?.winner?.result?.let { (it.holdout ?: it.folds.lastOrNull())?.params } ?: return
+        texts = strategy.params.associate { spec -> spec.name to paramDefault(spec, params[spec.name] ?: spec.default) }
         optimizeOpen = false
     }
 
