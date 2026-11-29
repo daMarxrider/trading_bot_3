@@ -10,6 +10,12 @@ interface MarketData {
     /** Recent candles of [symbol], oldest first. */
     suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle>
 
+    /**
+     * Up to [bars] candles, oldest first, for long backtests: more than [candles] where the source allows (Binance
+     * pages back; Yahoo's daily and weekly bars go back to the listing). The default is [candles].
+     */
+    suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = candles(symbol, timeframe)
+
     /** Quotes by symbol; symbols no source knows are left out. Throws only if every lookup failed. */
     suspend fun quotes(symbols: List<String>): Map<String, Quote>
 

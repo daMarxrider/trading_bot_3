@@ -275,3 +275,40 @@ class CachedMarketDataTest {
         assertEquals("c", cache.get(3))
     }
 }
+
+class BinanceHistoryTest {
+    private val hour = 3_600_000L
+
+    /** A pair listed at candle 0 with [total] hourly candles; each request returns up to `limit` before `endTime`. */
+    private fun pagedApi(total: Int): Pair<HttpClient, MutableList<String?>> {
+        val ends = mutableListOf<String?>()
+        val client = HttpClient(MockEngine { request ->
+            val end = request.url.parameters["endTime"]
+            ends += end
+            val limit = request.url.parameters["limit"]!!.toInt()
+            val last = end?.let { (it.toLong() / hour).toInt() } ?: (total - 1)
+            val first = maxOf(0, last - limit + 1)
+            val rows = (first..last).joinToString(",") { i -> """[${i * hour},"1","1","1","${i + 1}","1",0,"0",1,"0","0","0"]""" }
+            respond("[$rows]", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        return client to ends
+    }
+
+    @Test
+    fun historyPagesBackUntilEnoughBars() = runTest {
+        val (client, ends) = pagedApi(total = 2_500)
+        val bars = BinanceClient(client).history("BTC/USDT", Timeframe.H1, 2_200)
+        assertEquals(2_200, bars.size)
+        assertEquals((300L until 2_500L).map { it * hour }, bars.map { it.time }, "oldest first, no gaps or duplicates")
+        assertEquals(3, ends.size)
+        assertEquals(null, ends[0])
+    }
+
+    @Test
+    fun historyStopsWhereThePairWasListed() = runTest {
+        val (client, ends) = pagedApi(total = 1_200)
+        val bars = BinanceClient(client).history("BTC/USDT", Timeframe.H1, 5_000)
+        assertEquals(1_200, bars.size)
+        assertTrue(ends.size <= 3)
+    }
+}

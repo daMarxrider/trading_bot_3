@@ -11,9 +11,13 @@ import io.ktor.http.appendPathSegments
  */
 class BinanceClient(private val http: HttpClient, private val baseUrl: String = "https://api.binance.com") {
 
-    /** The last [limit] candles (max 1000), oldest first. */
-    suspend fun candles(symbol: String, timeframe: Timeframe, limit: Int = 1000): List<Candle> {
-        val json = http.getJson(SOURCE, url("klines", "symbol" to market(symbol), "interval" to timeframe.binance, "limit" to "$limit"))
+    /** The last [limit] candles (max 1000) opening before [endTime] (ms; null = up to now), oldest first. */
+    suspend fun candles(symbol: String, timeframe: Timeframe, limit: Int = 1000, endTime: Long? = null): List<Candle> {
+        val params = listOfNotNull(
+            "symbol" to market(symbol), "interval" to timeframe.binance, "limit" to "$limit",
+            endTime?.let { "endTime" to "$it" },
+        )
+        val json = http.getJson(SOURCE, url("klines", *params.toTypedArray()))
         val rows = json.arr ?: throw MarketDataException("$SOURCE: unexpected candle data for $symbol")
         // [openTime, "open", "high", "low", "close", "volume", closeTime, ...]
         val candles = rows.mapNotNull { row ->
@@ -30,6 +34,25 @@ class BinanceClient(private val http: HttpClient, private val baseUrl: String = 
         }
         if (candles.isEmpty()) throw MarketDataException("$SOURCE: no candles for $symbol")
         return candles
+    }
+
+    /**
+     * Up to [bars] candles, oldest first, paged back 1000 at a time (the desktop does the same for long
+     * backtests). Stops early where the pair's history begins.
+     */
+    suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> {
+        var out = candles(symbol, timeframe)
+        while (out.size < bars) {
+            val older = try {
+                candles(symbol, timeframe, minOf(1000, bars - out.size), endTime = out.first().time - 1)
+            } catch (e: MarketDataException) {
+                break // no candles before the listing
+            }
+            val fresh = older.filter { it.time < out.first().time }
+            if (fresh.isEmpty()) break
+            out = fresh + out
+        }
+        return out
     }
 
     /** 24 h change from the rolling ticker (`type=MINI` has open and last price, the smallest payload). */

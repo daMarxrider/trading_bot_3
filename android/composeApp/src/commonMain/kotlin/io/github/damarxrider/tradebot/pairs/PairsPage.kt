@@ -73,6 +73,7 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.LineChart
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
@@ -424,62 +425,3 @@ private fun Kpis(items: List<Pair<String, String>>) {
     }
 }
 
-/**
- * Lines over the same candles (NaN = gap), dashed horizontal [bands], and the range's bounds as labels on the right.
- * [fixed] pins the value range (the chance chart is always 0–100).
- */
-@Composable
-internal fun LineChart(
-    series: List<Pair<DoubleArray, Color>>,
-    modifier: Modifier,
-    bands: List<Pair<Double, Color>> = emptyList(),
-    fixed: Pair<Double, Double>? = null,
-    description: String,
-    labelWidth: Dp = 44.dp,
-) {
-    val colors = LocalTradebotColors.current
-    val measurer = rememberTextMeasurer()
-    val labelStyle = LocalTradebotType.current.label.copy(color = colors.muted)
-    Canvas(modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { contentDescription = description }) {
-        val values = series.flatMap { (s, _) -> s.filter { it.isFinite() } } + bands.map { it.first }
-        if (values.isEmpty()) return@Canvas
-        var (lo, hi) = fixed ?: (values.min() to values.max())
-        if (hi - lo < 1e-12) { lo -= 1; hi += 1 }
-        val pad = if (fixed == null) (hi - lo) * 0.06 else 0.0
-        lo -= pad
-        hi += pad
-        val w = size.width - labelWidth.toPx()
-        val h = size.height
-        fun y(v: Double) = (h * (1 - (v - lo) / (hi - lo))).toFloat()
-        drawLine(colors.grid, Offset(0f, 0f), Offset(w, 0f))
-        drawLine(colors.grid, Offset(0f, h), Offset(w, h))
-        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
-        bands.forEach { (v, c) -> drawLine(c.copy(alpha = 0.8f), Offset(0f, y(v)), Offset(w, y(v)), strokeWidth = 1.5f, pathEffect = dash) }
-        series.forEach { (s, c) ->
-            if (s.isEmpty()) return@forEach
-            val step = if (s.size > 1) w / (s.size - 1) else 0f
-            val path = Path()
-            var pen = false
-            s.forEachIndexed { i, v ->
-                if (!v.isFinite()) { pen = false; return@forEachIndexed }
-                val p = Offset(i * step, y(v))
-                if (pen) path.lineTo(p.x, p.y) else path.moveTo(p.x, p.y)
-                pen = true
-            }
-            drawPath(path, c, style = Stroke(width = 2.dp.toPx()))
-        }
-        fun label(v: Double, top: Boolean) {
-            val text = measurer.measure(formatAxis(v), labelStyle as TextStyle)
-            val ty = if (top) 0f else h - text.size.height
-            drawText(text, topLeft = Offset(w + 6.dp.toPx(), ty))
-        }
-        label(hi, true)
-        label(lo, false)
-    }
-}
-
-private fun formatAxis(v: Double): String = when {
-    abs(v) >= 1000 -> formatFixed(v, 0)
-    abs(v) >= 10 -> formatFixed(v, 0)
-    else -> formatFixed(v, 1)
-}

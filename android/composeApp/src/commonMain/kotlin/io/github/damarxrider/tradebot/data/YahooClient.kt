@@ -17,8 +17,9 @@ class YahooClient(
     private val chartUrl: String = "https://query1.finance.yahoo.com",
     private val searchUrl: String = "https://query2.finance.yahoo.com",
 ) {
-    suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> {
-        val result = chart(symbol, timeframe.yahooInterval, timeframe.yahooRange)
+    /** Candles of [timeframe] over its usual range, or over [range] (e.g. "max" for a long backtest). */
+    suspend fun candles(symbol: String, timeframe: Timeframe, range: String = timeframe.yahooRange): List<Candle> {
+        val result = chart(symbol, timeframe.yahooInterval, range)
         val times = result["timestamp"]?.arr.orEmpty()
         val q = result["indicators"]?.obj?.get("quote")?.arr?.firstOrNull()?.obj
         val open = q?.get("open")?.arr
