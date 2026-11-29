@@ -232,6 +232,15 @@ fun expand(module: Primitive, values: List<Any?>): Node {
     return body
 }
 
+/** [node] with every module written out as its body (modules exist only during the run that evolved them). */
+fun expandModules(node: Node): Node = when {
+    node.isConst -> node
+    node.prim!!.kind == "module" -> expandModules(expand(node.prim, node.args.map { it.value }))
+    else -> node.args.map { expandModules(it) }.let { a -> if (a.zip(node.args).all { (x, y) -> x === y }) node else Node(node.prim, a, node.value, node.spec) }
+}
+
+fun expandModules(p: Program): Program = Program(expandModules(p.entry), expandModules(p.exit))
+
 // -- evaluation ---------------------------------------------------------------------------------------
 /**
  * Positions of a long-only strategy whose exit rule looks at the open trade (desktop `in_trade`): in on an entry,

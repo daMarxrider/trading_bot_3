@@ -60,7 +60,8 @@ class EvolvedStore(private val store: KeyValueStore) {
         }.getOrNull()
     }
 
-    fun save(name: String, program: Program, scratch: Boolean, description: String): EvolvedStrategy {
+    fun save(name: String, evolved: Program, scratch: Boolean, description: String): EvolvedStrategy {
+        val program = expandModules(evolved) // the run's modules are gone once it ends; their bodies stay
         require(Regex("[a-z_][a-z0-9_]*").matches(name)) { "'$name' can't be a name: use lower-case letters, digits and _" }
         require(Strategies.find(name)?.let { it is EvolvedStrategy } ?: (Indicators.find(name) == null)) { "'$name' is already taken by a strategy or indicator" }
         val s = EvolvedStrategy(name, program, scratch, description.ifEmpty { "Evolved: entry ${program.entry}, exit ${program.exit}" })
