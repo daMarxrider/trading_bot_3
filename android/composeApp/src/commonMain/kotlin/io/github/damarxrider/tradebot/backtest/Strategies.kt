@@ -34,10 +34,22 @@ abstract class Strategy internal constructor(
     }
 
     /** Target positions, one per candle, NaN (warm-up) as flat, clipped to 0..1 (long only). */
-    fun positions(o: Ohlc, given: Map<String, Double> = emptyMap()): DoubleArray {
-        val raw = signals(o, resolve(given))
-        return DoubleArray(o.size) { val v = raw[it]; if (v.isNaN()) 0.0 else v.coerceIn(0.0, 1.0) }
+    fun positions(o: Ohlc, given: Map<String, Double> = emptyMap()): DoubleArray = run(o, given).first
+
+    /** Target positions (as [positions]) and the intrabar fills of a strategy that fills inside candles. */
+    fun run(o: Ohlc, given: Map<String, Double> = emptyMap()): Pair<DoubleArray, Fills?> {
+        val (raw, fills) = execute(o, resolve(given))
+        return DoubleArray(o.size) { val v = raw[it]; if (v.isNaN()) 0.0 else v.coerceIn(0.0, 1.0) } to fills
     }
+
+    /** The raw signal and fills; a strategy that fills away from the close (a combo with intrabar fills) overrides it. */
+    protected open fun execute(o: Ohlc, p: Map<String, Double>): Pair<DoubleArray, Fills?> = signals(o, p) to null
+
+    /** For the optimizer: the parameters with constraints applied (a pool's member switches); unchanged by default. */
+    open fun canonical(p: Map<String, Double>): Map<String, Double> = p
+
+    /** For the optimizer: subtracted from the fitness (a pool's cost per active member); 0 by default. */
+    open fun complexity(p: Map<String, Double>): Double = 0.0
 
     protected abstract fun signals(o: Ohlc, p: Map<String, Double>): DoubleArray
 
@@ -197,7 +209,7 @@ object RangeTrader : Strategy(
 }
 
 /** True while [days] is in [start, end); with start > end the window wraps around the halving. */
-private fun inWindow(days: Double, start: Double, end: Double): Boolean =
+internal fun inWindow(days: Double, start: Double, end: Double): Boolean =
     if (start <= end) days >= start && days < end else days >= start || days < end
 
 object HalvingCycle : Strategy(
@@ -238,11 +250,34 @@ object VotingEnsemble : Strategy(
     }
 }
 
+/**
+ * Every strategy: the built-in ones, the pool (#21), and the saved combos ([ComboStore], registered under their
+ * names, so they work everywhere a strategy does, also inside other combos).
+ */
 object Strategies {
-    val all: List<Strategy> = listOf(RsiThreshold, MacdCross, IchimokuCloud, SmaCross, BollingerReversion, HalvingCycle, VotingEnsemble, RangeTrader)
-    private val byId = all.associateBy { it.id }
+    val builtIn: List<Strategy> = listOf(
+        RsiThreshold, MacdCross, IchimokuCloud, SmaCross, BollingerReversion, HalvingCycle, ElliottWaveTrader, VotingEnsemble, RangeTrader,
+    )
 
-    fun find(id: String): Strategy? = byId[id]
+    /** Saved combos and evolved strategies by name, in the order they were saved. */
+    private val saved = LinkedHashMap<String, Strategy>()
 
-    operator fun get(id: String): Strategy = byId[id] ?: throw IllegalArgumentException("unknown strategy $id")
+    val all: List<Strategy> get() = builtIn + PoolEnsemble.default + saved.values
+
+    val savedCombos: List<Combo> get() = saved.values.filterIsInstance<Combo>()
+
+    /** Every saved strategy (combos and evolved ones). */
+    val savedStrategies: List<Strategy> get() = saved.values.toList()
+
+    fun find(id: String): Strategy? = builtIn.firstOrNull { it.id == id } ?: saved[id] ?: if (id == "pool") PoolEnsemble.default else null
+
+    operator fun get(id: String): Strategy = find(id) ?: throw IllegalArgumentException("unknown strategy $id")
+
+    fun register(strategy: Strategy) {
+        saved[strategy.id] = strategy
+    }
+
+    fun unregister(name: String) {
+        saved.remove(name)
+    }
 }

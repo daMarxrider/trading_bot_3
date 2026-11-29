@@ -117,6 +117,8 @@ val SCAN_INTERVALS = listOf(1, 5, 15)
  * What the scanner watches (mockup "Scanner" C): the watchlists that are switched on ([sources], by name), the
  * indicator [columns], the [filters], the candle [timeframe] and the poll interval.
  */
+const val INDEX_PREFIX = "index:"
+
 data class ScanSetup(
     val sources: List<String> = listOf("Main"),
     val columns: List<ScanColumn> = listOf(ScanColumn(1, "rsi"), ScanColumn(2, "macd")),
@@ -129,8 +131,15 @@ data class ScanSetup(
     /** The switched-on watchlists that still exist. */
     fun activeLists(watchlists: Watchlists) = watchlists.lists.filter { it.name in sources }
 
-    /** Every symbol of the switched-on watchlists, once each, in list order. */
-    fun symbols(watchlists: Watchlists): List<String> = activeLists(watchlists).flatMap { it.symbols }.distinct()
+    /** The switched-on market indices (desktop #111's Indices tab), kept in [sources] as "index:<id>". */
+    val activeIndices: List<io.github.damarxrider.tradebot.screener.Universe>
+        get() = io.github.damarxrider.tradebot.screener.IndexUniverses.filter { "$INDEX_PREFIX${it.id}" in sources }
+
+    /** Every symbol of the switched-on watchlists and indices, once each, in order. */
+    fun symbols(watchlists: Watchlists): List<String> = (activeLists(watchlists).flatMap { it.symbols } + activeIndices.flatMap { it.symbols }).distinct()
+
+    /** How many sources are on (watchlists and indices). */
+    fun sourceCount(watchlists: Watchlists): Int = activeLists(watchlists).size + activeIndices.size
 
     fun toggleSource(name: String): ScanSetup = copy(sources = if (name in sources) sources - name else sources + name)
 
@@ -160,7 +169,7 @@ data class ScanSetup(
 
     /** Why the scan can't start, or null when it can. */
     fun problem(watchlists: Watchlists): String? = when {
-        symbols(watchlists).isEmpty() -> "Switch on a watchlist with symbols"
+        symbols(watchlists).isEmpty() -> "Switch on a watchlist or an index"
         columns.isEmpty() -> "Add an indicator column"
         else -> null
     }

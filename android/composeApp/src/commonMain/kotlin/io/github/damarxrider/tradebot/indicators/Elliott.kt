@@ -170,30 +170,40 @@ object ElliottWaveMath {
         return labels.sortedBy { it.first.index }
     }
 
-    private fun classify(confirmed: List<WavePivot>, impulseEnd: Int?): Int {
+    /** (state, the setup's pivots, its score) implied by the confirmed pivots (newest last). */
+    private fun classify(confirmed: List<WavePivot>, impulseEnd: Int?): Triple<Int, List<WavePivot>, Double> {
         val n = confirmed.size
         if (impulseEnd != null && n - 1 - impulseEnd in 1..3) {
             val k = n - 1 - impulseEnd
             val d = direction(confirmed[impulseEnd - 5])
-            if (k < 3) return d * (10 + k)
+            if (k < 3) return Triple(d * (10 + k), confirmed.subList(impulseEnd, n).toList(), 0.0)
             val cs = correctionScore(confirmed.subList(impulseEnd, n).map { it.price }, d)
-            if (cs != null) return d * STATE_CORRECTION_DONE
+            if (cs != null) return Triple(d * STATE_CORRECTION_DONE, confirmed.subList(impulseEnd, n).toList(), cs)
         }
         for ((size, state) in listOf(6 to STATE_IMPULSE_DONE, 5 to STATE_WAVE5, 4 to STATE_WAVE4, 3 to STATE_WAVE3)) {
             if (n < size) continue
-            val seq = confirmed.subList(n - size, n)
+            val seq = confirmed.subList(n - size, n).toList()
             val d = direction(seq[0])
-            if (impulseScore(seq.map { it.price }, d) != null) return d * state
+            val s = impulseScore(seq.map { it.price }, d)
+            if (s != null) return Triple(d * state, seq, s)
         }
-        return STATE_NONE
+        return Triple(STATE_NONE, emptyList(), 0.0)
     }
 
+    /** Causal wave state per bar, and per bar where the pivots changed the setup's pivots and score. */
+    class WaveStates(val state: IntArray, val score: DoubleArray, val setups: Map<Int, Pair<List<WavePivot>, Double>>)
+
     /** Per-bar causal wave state: the state at bar t uses only pivots confirmed at or before t. */
-    fun waveStates(pivots: List<WavePivot>, bars: Int): IntArray {
+    fun waveStates(pivots: List<WavePivot>, bars: Int): IntArray = waveStatesFull(pivots, bars).state
+
+    fun waveStatesFull(pivots: List<WavePivot>, bars: Int): WaveStates {
         val state = IntArray(bars)
+        val score = DoubleArray(bars)
+        val setups = HashMap<Int, Pair<List<WavePivot>, Double>>()
         val confirmed = mutableListOf<WavePivot>()
         var impulseEnd: Int? = null
         var current = STATE_NONE
+        var currentScore = 0.0
         val order = pivots.sortedBy { it.confirmed }
         var j = 0
         for (t in 0 until bars) {
@@ -204,16 +214,20 @@ object ElliottWaveMath {
                 changed = true
             }
             if (changed) {
-                current = classify(confirmed, impulseEnd)
+                val (st, seq, sc) = classify(confirmed, impulseEnd)
+                current = st
+                currentScore = sc
                 if (abs(current) == STATE_IMPULSE_DONE) {
                     impulseEnd = confirmed.size - 1
                 } else if (impulseEnd != null && confirmed.size - 1 - impulseEnd > 3) {
                     impulseEnd = null
                 }
+                setups[t] = seq to sc
             }
             state[t] = current
+            score[t] = currentScore
         }
-        return state
+        return WaveStates(state, score, setups)
     }
 }
 

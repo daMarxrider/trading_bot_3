@@ -292,6 +292,12 @@ val AlertRunLock = kotlinx.coroutines.sync.Mutex()
 interface AlertDelivery {
     fun notify(fired: Fired)
 
+    /** A plain notification that opens the app (e.g. a finished evolve run); [id] replaces an earlier one. */
+    fun notifyText(id: String, title: String, text: String) {}
+
+    /** The system's notification settings for this app (its channels: alerts, evolve runs). */
+    fun openSettings() {}
+
     /** Turns the background checks (about every 15 minutes) on while any alert is enabled, off otherwise. */
     fun schedule(anyEnabled: Boolean)
 
