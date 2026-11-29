@@ -75,6 +75,31 @@ def result(res, df) -> dict:
     }
 
 
+FITNESS = {
+    "sma_cross": [{"fast": 10, "slow": 30}, {"fast": 20, "slow": 50}, {"fast": 95, "slow": 100}],
+    "rsi_threshold": [{"period": 14, "lower": 33.0, "upper": 66.0}, {"period": 5, "lower": 20.5, "upper": 80.25}],
+    "bollinger_reversion": [{"period": 20, "width": 2.0}, {"period": 7, "width": 1.25}],
+}
+
+
+def fitness_cases(df: pd.DataFrame) -> list[dict]:
+    """The optimizer's in-sample fitness (``PopulationOptimizer.evaluate``) per objective for fixed parameter
+    sets: 70 % training split, at least 2 trades, -1e9 for a rejected set. Its search is random (NumPy's RNG),
+    so the phone checks the search by its properties and the fitness against these values."""
+    from tradebot.optimize.genetic import GeneticOptimizer
+
+    out = []
+    for objective in ("sharpe", "return", "calmar"):
+        for name, sets in FITNESS.items():
+            opt = GeneticOptimizer(ALGORITHMS.get(name)(), df, fee=FEE, slippage=SLIPPAGE, objective=objective,
+                                   population=4, generations=1, backend="numpy", seed=1)
+            values = opt.evaluate(np.array([opt.encode(p) for p in sets]))
+            decoded = [opt.decode(opt.encode(p)) for p in sets]
+            out.append({"name": name, "objective": objective, "params": decoded,
+                        "fitness": [num(v) for v in values]})
+    return out
+
+
 def main():
     df = candles()
     out = {
@@ -94,6 +119,7 @@ def main():
     out["buy_hold"] = {**result(bh, df), "xirr": num(bh.metrics["xirr"])}
     out["monthly"] = {**result(mi, df), "xirr": num(mi.metrics["xirr"]), "amount": mi.params["amount"]}
     out["month_starts"] = [bool(x) for x in bl.month_starts(df.index)]
+    out["fitness"] = fitness_cases(df)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(out) + "\n", encoding="utf-8")
     print(f"wrote {OUT}")

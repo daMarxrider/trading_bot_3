@@ -73,6 +73,10 @@ import kotlinx.coroutines.launch
 /** The Backtest page: mockup A's setup form, then B's report (with C's Monte Carlo as a tab). */
 @Composable
 fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier) {
+    if (state.optimizeOpen) {
+        OptimizeView(state, modifier)
+        return
+    }
     val report = state.report
     if (state.reportOpen && report != null) {
         ReportView(state, report, modifier)
@@ -142,7 +146,10 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
         }
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.report != null) {
-                OutlinedButton(onClick = { state.reportOpen = true }, modifier = Modifier.height(48.dp)) { Text("Last report") }
+                OutlinedButton(onClick = { state.reportOpen = true }, modifier = Modifier.height(48.dp)) { Text("Report") }
+            }
+            if (state.strategy.searchable) {
+                OutlinedButton(onClick = { state.optimizeOpen = true }, enabled = costs != null, modifier = Modifier.height(48.dp)) { Text("Optimize") }
             }
             Button(
                 onClick = { scope.launch { state.run() } },
@@ -395,5 +402,112 @@ private fun MonthlyTab(r: BacktestReport) {
                 }
             }
         }
+    }
+}
+
+/**
+ * The desktop's Optimize: a genetic or particle-swarm search of the strategy's parameters on the first 70 % of the
+ * candles, then the winner on the remaining 30 % it never saw. Leaving the screen stops a running search.
+ */
+@Composable
+private fun OptimizeView(state: BacktestState, modifier: Modifier) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val scope = rememberCoroutineScope()
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    PlatformBackHandler(enabled = true) { job?.cancel(); state.optimizeOpen = false }
+    Column(modifier) {
+        ScreenBar(
+            "Optimize ${state.strategy.displayName}",
+            lead = { IconButton(onClick = { job?.cancel(); state.optimizeOpen = false }) { Icon(TbIcons.Back, "Back to the setup", tint = colors.text) } },
+            actions = {},
+        )
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text(
+                "${state.symbol} · ${state.timeframe.label} · ${state.range.label}. Searched on the first 70 % of the candles, " +
+                    "tested on the last 30 % it never saw.",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.muted,
+                style = type.secondary,
+            )
+            SubHeader("Method")
+            ChipRow(SearchMethod.entries.map { it.label }, state.method.ordinal) { state.method = SearchMethod.entries[it] }
+            SubHeader("Score")
+            ChipRow(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            SubHeader("Effort")
+            ChipRow(Effort.entries.map { "${it.label} · ${it.population}×${it.generations}" }, state.effort.ordinal) { state.effort = Effort.entries[it] }
+            state.progress?.let { (gen, best, history) ->
+                val total = state.effort.generations
+                Text(
+                    if (state.optimizing) "Generation $gen of $total · best ${state.objective.label} ${formatFixed(best, 3)}" else "Best ${state.objective.label} per generation",
+                    Modifier.padding(start = 16.dp, top = 12.dp),
+                    color = colors.muted,
+                    style = type.label,
+                )
+                if (state.optimizing) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { gen.toFloat() / total },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+                if (history.size > 1) {
+                    LineChart(listOf(history.toDoubleArray() to colors.accent), Modifier.fillMaxWidth().height(120.dp), description = "Best score per generation")
+                }
+            }
+            state.optimizeError?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
+            state.optimization?.let { r -> OptimizationCard(state, r) }
+        }
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.optimizing) {
+                OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Stop") }
+            } else if (state.optimization == null) {
+                Button(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.weight(1f).height(48.dp)) {
+                    Icon(TbIcons.Play, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Search", style = type.tab)
+                }
+            } else {
+                // the result's "Use these parameters" is the main action now
+                OutlinedButton(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.weight(1f).height(48.dp)) {
+                    Text("Search again", style = type.tab)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptimizationCard(state: BacktestState, r: OptimizationResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Found")
+    Text(
+        state.strategy.params.joinToString(" · ") { "${paramLabel(it)} ${io.github.damarxrider.tradebot.studies.paramText(it, r.params[it.name] ?: it.default)}" },
+        Modifier.padding(horizontal = 16.dp),
+        color = colors.text,
+        style = type.title,
+    )
+    val inSample = objectiveValue(r.train.metrics, r.objective)
+    val outSample = r.test?.let { objectiveValue(it.metrics, r.objective) }
+    KpiGrid(
+        listOf(
+            "${r.objective.label} in-sample" to { Big(formatFixed(inSample, 2)) },
+            "${r.objective.label} out-of-sample" to { Big(outSample?.let { formatFixed(it, 2) } ?: "—") },
+            "Return out-of-sample" to { r.test?.let { BigChange(it.metrics.totalReturn) } ?: Big("—") },
+            "Buy & hold out-of-sample" to { r.testBuyHold?.let { BigChange(it.metrics.totalReturn) } ?: Big("—") },
+        ),
+    )
+    Text(
+        when {
+            outSample == null -> "Too few candles left to test out-of-sample."
+            outSample < inSample / 2 -> "Much worse on the candles it never saw: likely fitted to noise. Try fewer generations or a longer range."
+            else -> "Held up on the candles it never saw. That is evidence, not a guarantee."
+        } + " ${r.evaluations} parameter sets tried.",
+        Modifier.padding(horizontal = 16.dp),
+        color = colors.muted,
+        style = type.label,
+    )
+    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { state.useOptimized() }) { Text("Use these parameters") }
     }
 }

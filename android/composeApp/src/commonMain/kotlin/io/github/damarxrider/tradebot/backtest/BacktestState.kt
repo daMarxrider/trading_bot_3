@@ -21,6 +21,11 @@ enum class Range(val label: String, val days: Int?) {
     All("All", null), Y5("5Y", 5 * 365), Y2("2Y", 2 * 365), Y1("1Y", 365), M6("6M", 182),
 }
 
+/** How long a search runs: population x generations. */
+enum class Effort(val label: String, val population: Int, val generations: Int) {
+    Fast("Fast", 32, 10), Good("Good", 64, 20), Thorough("Thorough", 128, 40),
+}
+
 /** A finished backtest with its baselines, and the candles it ran on. */
 class BacktestReport(
     val symbol: String,
@@ -90,6 +95,68 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     /** The report is shown over the setup. */
     var reportOpen by mutableStateOf(false)
 
+    // -- parameter search (the desktop's Optimize) -------------------------------------------------------------
+    var optimizeOpen by mutableStateOf(false)
+    var method by mutableStateOf(SearchMethod.Genetic)
+    var objective by mutableStateOf(Objective.Sharpe)
+    var effort by mutableStateOf(Effort.Good)
+    var optimizing by mutableStateOf(false)
+        private set
+
+    /** Generation, best fitness so far, and the best so far per generation. */
+    var progress by mutableStateOf<Triple<Int, Double, List<Double>>?>(null)
+        private set
+    var optimization by mutableStateOf<OptimizationResult?>(null)
+        private set
+    var optimizeError by mutableStateOf<String?>(null)
+        private set
+
+    /** Searches the strategy's parameters on the first 70 % of the candles and tests the winner on the rest. */
+    suspend fun optimize() {
+        val (fee, slippage) = costs() ?: return
+        optimizing = true
+        optimizeError = null
+        optimization = null
+        progress = null
+        try {
+            val candles = load()
+            val s = strategy
+            require(s.searchable) { "${s.displayName} has no range to search: its parameters are absolute prices or a fixed vote." }
+            val start = checked().second.orEmpty()
+            val history = ArrayList<Double>()
+            optimization = withContext(Dispatchers.Default) {
+                val opt = Optimizer(s, toOhlc(candles), fee, slippage, objective, effort.population, effort.generations, start = start)
+                val report: suspend (Int, Double, Map<String, Double>) -> Unit = { gen, best, _ ->
+                    history += best
+                    progress = Triple(gen + 1, best, history.toList())
+                }
+                if (method == SearchMethod.Genetic) opt.genetic(progress = report) else opt.swarm(progress = report)
+            }
+        } catch (e: MarketDataException) {
+            optimizeError = e.message ?: "No data for $symbol"
+        } catch (e: IllegalArgumentException) {
+            optimizeError = e.message
+        } finally {
+            optimizing = false
+        }
+    }
+
+    /** Puts the found parameters into the form. */
+    fun useOptimized() {
+        val r = optimization ?: return
+        texts = strategy.params.associate { spec -> spec.name to paramDefault(spec, r.params[spec.name] ?: spec.default) }
+        optimizeOpen = false
+    }
+
+    private suspend fun load(): List<Candle> {
+        val all = market.history(symbol, timeframe, HISTORY_BARS)
+        require(all.isNotEmpty()) { "No data for $symbol" }
+        val cut = range.days?.let { all.last().time - it * 86_400_000L } ?: Long.MIN_VALUE
+        val candles = all.filter { it.time >= cut }
+        require(candles.size >= 30) { "Only ${candles.size} candles in that range; pick a longer one or another timeframe." }
+        return candles
+    }
+
     fun chooseStrategy(s: Strategy) {
         strategy = s
         texts = defaultTexts(s)
@@ -131,10 +198,7 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         running = true
         error = null
         try {
-            val all = market.history(symbol, timeframe, HISTORY_BARS)
-            val cut = range.days?.let { all.last().time - it * 86_400_000L } ?: Long.MIN_VALUE
-            val candles = all.filter { it.time >= cut }
-            require(candles.size >= 30) { "Only ${candles.size} candles in that range; pick a longer one or another timeframe." }
+            val candles = load()
             val s = strategy
             report = withContext(Dispatchers.Default) {
                 val o = toOhlc(candles)
@@ -150,8 +214,6 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
             error = e.message ?: "No data for $symbol"
         } catch (e: IllegalArgumentException) {
             error = e.message
-        } catch (e: NoSuchElementException) {
-            error = "No data for $symbol"
         } finally {
             running = false
         }
@@ -166,8 +228,8 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
         private const val KEY_SYMBOL = "backtest.symbol"
         private const val KEY_TIMEFRAME = "backtest.timeframe"
 
-        fun defaultTexts(s: Strategy): Map<String, String> = s.params.associate { it.name to paramDefault(it) }
+        fun defaultTexts(s: Strategy): Map<String, String> = s.params.associate { it.name to paramDefault(it, it.default) }
 
-        private fun paramDefault(spec: ParamSpec): String = io.github.damarxrider.tradebot.studies.paramText(spec, spec.default)
+        private fun paramDefault(spec: ParamSpec, value: Double): String = io.github.damarxrider.tradebot.studies.paramText(spec, value)
     }
 }
