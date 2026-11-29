@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.evolve
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.backtest.Objective
+import io.github.damarxrider.tradebot.data.MarketData
+import io.github.damarxrider.tradebot.data.MarketDataException
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.studies.toOhlc
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** How hard the search tries: Fast for a first look, Good and Best as the desktop's "Best result" preset (#101). */
+enum class EvolveEffort(val label: String) { Fast("Fast"), Good("Good"), Best("Best") }
+
+/** The Evolve page (desktop #83): setup (A), the running search (B), its result (C). */
+class EvolveState(private val market: MarketData, store: KeyValueStore) {
+    val saved = EvolvedStore(store)
+
+    var symbol by mutableStateOf("BTC/USDT")
+    var timeframe by mutableStateOf(Timeframe.D1)
+    /** The watchlist to evolve on (its symbols), or null for [symbol] alone. */
+    var list by mutableStateOf<String?>(null)
+    var listSymbols by mutableStateOf<List<String>>(emptyList())
+    var fromScratch by mutableStateOf(false)
+    var effort by mutableStateOf(EvolveEffort.Fast)
+    var objective by mutableStateOf(Objective.Sharpe)
+    /** Run the search again on shuffled prices to tell an edge from luck. */
+    var shuffled by mutableStateOf(false)
+
+    var running by mutableStateOf(false)
+        private set
+    var phase by mutableStateOf<String?>(null)
+        private set
+    var generation by mutableStateOf(0)
+        private set
+    var generations by mutableStateOf(0)
+        private set
+    var bestFitness by mutableStateOf(Double.NaN)
+        private set
+    var bestRule by mutableStateOf<String?>(null)
+        private set
+    var result by mutableStateOf<EvolutionResult?>(null)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    private var stopRequested = false
+
+    /**
+     * Runs outlive the page: the search keeps going while the user looks at other pages (or the app is in the
+     * background), and a notification says when it is done.
+     */
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
+
+    fun start(notify: (String, String) -> Unit) {
+        if (running) return
+        running = true // at once, so a second tap can't start another run
+        scope.launch { run(notify) }
+    }
+
+    fun stop() {
+        stopRequested = true
+    }
+
+    fun newRun() {
+        result = null
+        error = null
+    }
+
+    /** The settings for [candles] candles of [symbols] symbols at the chosen effort. */
+    fun settings(candles: Int, symbols: Int): EvolveSettings {
+        val base = when (effort) {
+            EvolveEffort.Fast -> EvolveSettings(population = if (fromScratch) 200 else 120, generations = if (fromScratch) 25 else 15, fromScratch = fromScratch)
+            EvolveEffort.Good -> EvolveSettings.bestResult(candles, symbols, fromScratch, "good")
+            EvolveEffort.Best -> EvolveSettings.bestResult(candles, symbols, fromScratch, "best")
+        }
+        return base.copy(objective = objective, permutations = if (shuffled) maxOf(base.permutations, 5) else 0, fromScratch = fromScratch)
+    }
+
+    /** Runs the search; [notify] gets a title and text when it is done (a notification while the app is in the background). */
+    suspend fun run(notify: (String, String) -> Unit) {
+        running = true
+        error = null
+        result = null
+        stopRequested = false
+        generation = 0
+        bestRule = null
+        try {
+            val names = if (list != null) listSymbols.ifEmpty { throw IllegalArgumentException("The watchlist has no symbols.") } else listOf(symbol)
+            phase = "Loading ${names.joinToString()}…"
+            val problems = LinkedHashMap<String, String>()
+            val loaded = names.associateWith { n ->
+                try {
+                    market.history(n, timeframe, 3_000).also { if (it.size < 100) problems[n] = "only ${it.size} candles" }
+                } catch (e: MarketDataException) {
+                    problems[n] = e.message ?: "couldn't load"
+                    emptyList()
+                }
+            }
+            val frames = loaded.filterValues { it.size >= 100 }.mapValues { toOhlc(it.value) }
+            require(frames.isNotEmpty()) {
+                "Evolving needs at least 100 candles per symbol: " + problems.entries.joinToString("; ") { "${it.key}: ${it.value}" }
+            }
+            val s = settings(frames.values.maxOf { it.size }, frames.size)
+            generations = s.generations
+            val r = withContext(Dispatchers.Default) {
+                evolve(frames, s, phase = { phase = it }) { gen, best, program ->
+                    generation = gen + 1
+                    bestFitness = best
+                    bestRule = "entry: ${program.entry}\nexit: ${program.exit}"
+                    !stopRequested
+                }
+            }
+            result = r
+            val test = r.objectives("test").values.takeIf { it.isNotEmpty() }?.average()
+            notify("Evolve finished", "${names.joinToString()}: test ${objective.label} ${test?.let { io.github.damarxrider.tradebot.ui.formatFixed(it, 2) } ?: "—"}. Open the app to see the rule.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: MarketDataException) {
+            error = e.message
+        } catch (e: IllegalArgumentException) {
+            error = e.message
+        } finally {
+            running = false
+            phase = null
+        }
+    }
+
+    /** Saves the result as a strategy (usable in Backtest); the error, or null. */
+    fun save(name: String, description: String): String? = runCatching {
+        val r = result ?: throw IllegalArgumentException("Nothing to save yet.")
+        saved.save(name.trim(), r.program, fromScratch, description.trim())
+    }.exceptionOrNull()?.message
+}

@@ -75,6 +75,25 @@ internal fun showNotification(context: Context, fired: Fired) {
     context.getSystemService(NotificationManager::class.java).notify(fired.alert.id.hashCode(), n)
 }
 
+/** A notification that just opens the app. */
+internal fun showTextNotification(context: Context, id: String, title: String, text: String) {
+    if (!notificationsAllowed(context)) return
+    ensureChannel(context)
+    val open = context.packageManager.getLaunchIntentForPackage(context.packageName)!!.apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pending = PendingIntent.getActivity(context, id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val n = NotificationCompat.Builder(context, CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_popup_reminder)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setContentIntent(pending)
+        .setAutoCancel(true)
+        .build()
+    context.getSystemService(NotificationManager::class.java).notify(id.hashCode(), n)
+}
+
 /** Background pass: runs the due alerts with the app closed. Android runs periodic work at most every 15 minutes. */
 class AlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -114,6 +133,7 @@ actual fun rememberAlertDelivery(): AlertDelivery {
     return remember(context, launcher) {
         object : AlertDelivery {
             override fun notify(fired: Fired) = showNotification(context, fired)
+            override fun notifyText(id: String, title: String, text: String) = showTextNotification(context, id, title, text)
             override fun schedule(anyEnabled: Boolean) = scheduleAlerts(context, anyEnabled)
             override val allowed: Boolean get() = notificationsAllowed(context)
             override fun requestPermission(onResult: (Boolean) -> Unit) {

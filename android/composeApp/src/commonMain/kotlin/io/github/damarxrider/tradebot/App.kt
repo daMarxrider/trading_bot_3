@@ -20,6 +20,8 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.evolve.EvolvePage
+import io.github.damarxrider.tradebot.evolve.EvolveState
 import io.github.damarxrider.tradebot.chart.ChartSettings
 import io.github.damarxrider.tradebot.chart.DrawingStore
 import io.github.damarxrider.tradebot.chart.DrawingsState
@@ -84,6 +86,7 @@ fun App(
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
+    val evolveState = remember(markets, store) { EvolveState(markets.market, store).also { it.saved.loadAll() } }
     val backtest = remember(markets, store) { BacktestState(markets.market, store) }
     SideEffect {
         backtest.fundamentals = eventSources.fundamentals
@@ -148,6 +151,7 @@ fun App(
                         watchlist = markets.watchedSymbols,
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
+                    Page.Evolve -> EvolvePage(evolveState, markets, delivery, modifier)
                     Page.Backtest -> BacktestPage(backtest, markets, modifier, onShowChart = { openPage(Page.Chart) })
                     else -> PagePlaceholder(page, modifier)
                 }
