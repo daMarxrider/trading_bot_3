@@ -15,6 +15,8 @@ object Regime : Indicator(
     ),
     listOf("trend", "volatility", "bull", "bear", "sideways", "high_vol", "low_vol"), overlay = true,
     levels = listOf(-1.0, 1.0),
+    // as the desktop's SHADES: bull teal and bear red at 13 %, high volatility amber at 10 %
+    shades = mapOf("trend" to mapOf(1 to "up", -1 to "down"), "volatility" to mapOf(1 to "warn")),
     alerts = mapOf(
         "bull" to "bull regime (the close is up more than the threshold over the period)",
         "bear" to "bear regime (the close is down more than the threshold over the period)",

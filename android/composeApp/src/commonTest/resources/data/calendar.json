@@ -1,0 +1,446 @@
+{
+ "classify": {
+  "FOMC Statement": "rates",
+  "Federal Funds Rate": "rates",
+  "Main Refinancing Rate": "rates",
+  "Cash Rate": "rates",
+  "Official Bank Rate": "rates",
+  "CPI m/m": "cpi",
+  "Core CPI y/y": "cpi",
+  "Consumer Price Index": "cpi",
+  "Inflation Rate": "cpi",
+  "Non-Farm Employment Change": "jobs",
+  "Unemployment Rate": "jobs",
+  "ADP Non-Farm Employment Change": "jobs",
+  "Employment Change": "jobs",
+  "Retail Sales m/m": "other",
+  "GDP q/q": "other",
+  "Monetary Policy Report": "rates",
+  "OPEC Meetings": "other",
+  "ISM Manufacturing PMI": "other"
+ },
+ "jobs": {
+  "2024-01": "2024-02-02",
+  "2024-02": "2024-03-08",
+  "2024-03": "2024-04-05",
+  "2024-04": "2024-05-03",
+  "2024-05": "2024-06-07",
+  "2024-06": "2024-07-05",
+  "2024-07": "2024-08-02",
+  "2024-08": "2024-09-06",
+  "2024-09": "2024-10-04",
+  "2024-10": "2024-11-01",
+  "2024-11": "2024-12-06",
+  "2024-12": "2025-01-03",
+  "2025-01": "2025-02-07",
+  "2025-02": "2025-03-07",
+  "2025-03": "2025-04-04",
+  "2025-04": "2025-05-02",
+  "2025-05": "2025-06-06",
+  "2025-06": "2025-07-04",
+  "2025-07": "2025-08-01",
+  "2025-08": "2025-09-05",
+  "2025-09": "2025-10-03",
+  "2025-10": "2025-11-07",
+  "2025-11": "2025-12-05",
+  "2025-12": "2026-01-02",
+  "2026-01": "2026-02-06",
+  "2026-02": "2026-03-06",
+  "2026-03": "2026-04-03",
+  "2026-04": "2026-05-08",
+  "2026-05": "2026-06-05",
+  "2026-06": "2026-07-03",
+  "2026-07": "2026-08-07",
+  "2026-08": "2026-09-04",
+  "2026-09": "2026-10-02",
+  "2026-10": "2026-11-06",
+  "2026-11": "2026-12-04",
+  "2026-12": "2027-01-08",
+  "2027-01": "2027-02-05",
+  "2027-02": "2027-03-05",
+  "2027-03": "2027-04-02",
+  "2027-04": "2027-05-07",
+  "2027-05": "2027-06-04",
+  "2027-06": "2027-07-02",
+  "2027-07": "2027-08-06",
+  "2027-08": "2027-09-03",
+  "2027-09": "2027-10-08",
+  "2027-10": "2027-11-05",
+  "2027-11": "2027-12-03",
+  "2027-12": "2028-01-07"
+ },
+ "scheduled_2026": [
+  {
+   "time": 1769626800000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1773856800000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1777485600000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1781719200000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1785348000000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1789581600000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1793210400000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1796842800000,
+   "title": "FOMC Federal Funds Rate decision",
+   "country": "USD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD FOMC Federal Funds Rate decision"
+  },
+  {
+   "time": 1767360600000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1770384600000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1772803800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1775219400000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1778243400000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1780662600000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1783081800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1786105800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1788525000000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1790944200000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1793971800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  },
+  {
+   "time": 1796391000000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "impact": "high",
+   "kind": "jobs",
+   "forecast": "",
+   "previous": "",
+   "approx": true,
+   "describe": "USD Non-Farm Employment Change"
+  }
+ ],
+ "feed": [
+  {
+   "title": "CPI m/m",
+   "country": "USD",
+   "date": "2026-11-12T08:30:00-05:00",
+   "impact": "High",
+   "forecast": "0.3%",
+   "previous": "0.2%"
+  },
+  {
+   "title": "Bank Holiday",
+   "country": "JPY",
+   "date": "2026-11-23T00:00:00-05:00",
+   "impact": "Holiday"
+  },
+  {
+   "title": "Cash Rate",
+   "country": "AUD",
+   "date": "2026-12-01T03:30:00Z",
+   "impact": "High",
+   "forecast": "3.60%"
+  },
+  {
+   "title": "German Ifo",
+   "country": "EUR",
+   "date": "2026-11-24T09:00:00+01:00",
+   "impact": "Medium"
+  },
+  {
+   "title": "Retail Sales",
+   "country": "GBP",
+   "date": "2026-11-21T07:00:00",
+   "impact": "Low",
+   "previous": null
+  },
+  {
+   "title": "",
+   "country": "USD",
+   "date": "2026-11-21T07:00:00Z",
+   "impact": "High"
+  },
+  {
+   "title": "No date",
+   "country": "USD",
+   "impact": "High"
+  }
+ ],
+ "parsed": [
+  {
+   "time": 1794490200000,
+   "title": "CPI m/m",
+   "country": "USD",
+   "impact": "high",
+   "kind": "cpi",
+   "forecast": "0.3%",
+   "previous": "0.2%",
+   "approx": false,
+   "describe": "USD CPI m/m (forecast 0.3% \u00b7 previous 0.2%)"
+  },
+  {
+   "time": 1796095800000,
+   "title": "Cash Rate",
+   "country": "AUD",
+   "impact": "high",
+   "kind": "rates",
+   "forecast": "3.60%",
+   "previous": "",
+   "approx": false,
+   "describe": "AUD Cash Rate (forecast 3.60%)"
+  },
+  {
+   "time": 1795507200000,
+   "title": "German Ifo",
+   "country": "EUR",
+   "impact": "medium",
+   "kind": "other",
+   "forecast": "",
+   "previous": "",
+   "approx": false,
+   "describe": "EUR German Ifo"
+  },
+  {
+   "time": 1795244400000,
+   "title": "Retail Sales",
+   "country": "GBP",
+   "impact": "low",
+   "kind": "other",
+   "forecast": "",
+   "previous": "",
+   "approx": false,
+   "describe": "GBP Retail Sales"
+  }
+ ],
+ "g": {
+  "4.0": "4",
+  "0.25": "0.25",
+  "0.2405": "0.2405",
+  "1.5": "1.5",
+  "0.6666666666666666": "0.666667",
+  "10.0": "10",
+  "0.000123456": "0.000123456",
+  "12345.678": "12345.7",
+  "0.5": "0.5"
+ },
+ "g4": {
+  "4.0": "4",
+  "0.25": "0.25",
+  "0.2405": "0.2405",
+  "1.5": "1.5",
+  "0.6666666666666666": "0.6667",
+  "10.0": "10",
+  "0.000123456": "0.0001235",
+  "12345.678": "1.235e+04",
+  "0.5": "0.5"
+ },
+ "values": [
+  [
+   "pe",
+   21.43,
+   "21.4"
+  ],
+  [
+   "profit_margin",
+   0.2531,
+   "25.3%"
+  ],
+  [
+   "revenue_growth",
+   -0.042,
+   "-4.2%"
+  ],
+  [
+   "market_cap",
+   2950000000000.0,
+   "2,950.0B"
+  ],
+  [
+   "market_cap",
+   55000000.0,
+   "55.0M"
+  ],
+  [
+   "dividend_yield",
+   0.0049,
+   "0.5%"
+  ],
+  [
+   "pe",
+   null,
+   "\u2013"
+  ]
+ ]
+}

@@ -16,6 +16,12 @@ interface MarketData {
      */
     suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = candles(symbol, timeframe)
 
+    /**
+     * The newest few candles, the forming one last, never cached: the chart's Live mode merges them into what it
+     * shows ([mergeLatest]). Binance answers with three candles; the default (Yahoo) is [candles].
+     */
+    suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = candles(symbol, timeframe)
+
     /** Quotes by symbol; symbols no source knows are left out. Throws only if every lookup failed. */
     suspend fun quotes(symbols: List<String>): Map<String, Quote>
 
@@ -41,3 +47,21 @@ fun createHttpClient(): HttpClient = HttpClient {
 /** The app's market data: the public sources behind an in-memory cache. */
 fun createMarketData(http: HttpClient): MarketData =
     CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)))
+
+/**
+ * [shown] with [latest] merged in (desktop `merge_candle`, for whole candles): a candle at a time already shown
+ * replaces it, a newer one is appended; older ones (from before the last full load) change nothing.
+ */
+fun mergeLatest(shown: List<Candle>, latest: List<Candle>): List<Candle> {
+    if (shown.isEmpty()) return latest
+    val out = shown.toMutableList()
+    for (c in latest.sortedBy { it.time }) {
+        val last = out.last().time
+        when {
+            c.time > last -> out += c
+            c.time == last -> out[out.lastIndex] = c
+            out.size >= 2 && c.time == out[out.lastIndex - 1].time -> out[out.lastIndex - 1] = c // the candle that just closed
+        }
+    }
+    return out
+}

@@ -36,7 +36,8 @@ private const val PARALLEL = 8
  */
 class NewsRepository(
     private val client: HttpClient,
-    private val sources: List<NewsSource> = NEWS_SOURCES.filter { it.default },
+    /** The sources fetched; Settings → News feeds replaces them (the next refresh uses the new list). */
+    var sources: List<NewsSource> = NEWS_SOURCES.filter { it.default },
     private val clock: () -> Instant = { Clock.System.now() },
 ) {
     suspend fun fetch(symbols: List<String>, limit: Int = 150): NewsReport = coroutineScope {
