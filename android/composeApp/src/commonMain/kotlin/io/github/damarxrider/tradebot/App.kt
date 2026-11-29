@@ -5,12 +5,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import io.github.damarxrider.tradebot.alerts.AlertTicker
+import io.github.damarxrider.tradebot.alerts.AlertsScreen
+import io.github.damarxrider.tradebot.alerts.AlertsState
+import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
@@ -42,7 +47,11 @@ import io.github.damarxrider.tradebot.theme.TradebotTheme
 
 /** Root of the shared UI; each platform's entry point (Android: MainActivity) only calls this. */
 @Composable
-fun App() {
+fun App(
+    /** A symbol to open on the chart at once (a tapped alert notification); [onLaunchSymbolHandled] clears it. */
+    launchSymbol: String? = null,
+    onLaunchSymbolHandled: () -> Unit = {},
+) {
     // Not persisted yet: the Settings page (later step of #234) will store it.
     var theme by rememberSaveable { mutableStateOf(ThemeChoice.System) }
     val http = remember { createHttpClient() }
@@ -54,9 +63,27 @@ fun App() {
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
+    val alerts = remember(markets, store) { AlertsState(store, markets.market) }
+    val delivery = rememberAlertDelivery()
+    AlertTicker(alerts, delivery)
+    var pageRequest by remember { mutableStateOf<Page?>(null) }
+    LaunchedEffect(launchSymbol) {
+        if (launchSymbol != null) {
+            markets.chart(markets.infoFor(launchSymbol))
+            alerts.open = false
+            pageRequest = Page.Chart
+            onLaunchSymbolHandled()
+        }
+    }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
-            AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
+            AppShell(
+                themeChoice = theme,
+                onThemeChoice = { theme = it },
+                onAlerts = { alerts.open = true },
+                pageRequest = pageRequest,
+                onPageRequestHandled = { pageRequest = null },
+            ) { page, modifier, openPage ->
                 when (page) {
                     Page.Chart -> ChartPage(markets, studies, modifier)
                     Page.Screener -> ScreenerPage(
@@ -99,6 +126,7 @@ fun App() {
                 }
             }
             // Full screens cover the whole shell, as in the mockups (no app bar or navigation bar).
+            if (alerts.open) AlertsScreen(alerts, markets, delivery)
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
             if (screener.builderOpen) ScreenBuilderScreen(screener, universes)
             if (scanner.setupOpen) ScanSetupScreen(scanner, markets.watchlists)

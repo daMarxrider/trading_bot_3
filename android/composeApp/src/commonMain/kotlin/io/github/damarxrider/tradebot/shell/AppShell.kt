@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
@@ -71,12 +72,21 @@ private val NavSelectionSaver = listSaver<NavSelection, Int>(
 fun AppShell(
     themeChoice: ThemeChoice,
     onThemeChoice: (ThemeChoice) -> Unit,
+    /** The bell in the app bar. */
+    onAlerts: () -> Unit = {},
+    /** A page to switch to from outside the shell (a tapped notification); [onPageRequestHandled] clears it. */
+    pageRequest: Page? = null,
+    onPageRequestHandled: () -> Unit = {},
     /** Draws [page]; `openPage` switches to another page (e.g. News → Chart). */
     pageContent: @Composable (page: Page, modifier: Modifier, openPage: (Page) -> Unit) -> Unit =
         { page, modifier, _ -> PagePlaceholder(page, modifier) },
 ) {
     val colors = LocalTradebotColors.current
     var selection by rememberSaveable(stateSaver = NavSelectionSaver) { mutableStateOf(NavSelection()) }
+    LaunchedEffect(pageRequest) {
+        pageRequest?.let { selection = selection.selectPage(it) }
+        if (pageRequest != null) onPageRequestHandled()
+    }
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.bg)) {
         val content = @Composable { modifier: Modifier ->
             Column(modifier) {
@@ -85,6 +95,7 @@ fun AppShell(
                     mode = TradingMode.Research,
                     themeChoice = themeChoice,
                     onThemeChoice = onThemeChoice,
+                    onAlerts = onAlerts,
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
                 )
                 PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
@@ -116,6 +127,7 @@ private fun TopAppBar(
     mode: TradingMode,
     themeChoice: ThemeChoice,
     onThemeChoice: (ThemeChoice) -> Unit,
+    onAlerts: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalTradebotColors.current
@@ -143,8 +155,7 @@ private fun TopAppBar(
                 overflow = TextOverflow.Ellipsis,
             )
             ModeChip(label)
-            // Alerts arrive with milestone 1's last step; the button is here so the bar has its final layout.
-            IconButton(onClick = {}) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.text) }
+            IconButton(onClick = onAlerts) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.text) }
             SettingsButton(themeChoice, onThemeChoice)
         }
     }

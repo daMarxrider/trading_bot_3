@@ -11,7 +11,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private class PreferencesStore(context: Context) : KeyValueStore {
+/** The app's settings file; the background alert worker reads the same one. */
+internal class PreferencesStore(context: Context) : KeyValueStore {
     private val prefs = context.applicationContext.getSharedPreferences("tradebot", Context.MODE_PRIVATE)
     override fun get(key: String): String? = prefs.getString(key, null)
     override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
