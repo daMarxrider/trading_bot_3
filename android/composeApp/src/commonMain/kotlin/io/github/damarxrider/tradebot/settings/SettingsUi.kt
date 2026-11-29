@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.PlatformBackHandler
+import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.alerts.AlertDelivery
+import io.github.damarxrider.tradebot.brokers.BrokerClient
+import io.github.damarxrider.tradebot.brokers.BrokerException
+import io.github.damarxrider.tradebot.brokers.BrokerKeys
+import io.github.damarxrider.tradebot.brokers.BrokerKind
+import io.github.damarxrider.tradebot.brokers.Permission
+import io.github.damarxrider.tradebot.brokers.maskKey
+import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.news.NewsRepository
+import io.github.damarxrider.tradebot.news.NewsService
+import io.github.damarxrider.tradebot.news.SourceScope
+import io.github.damarxrider.tradebot.news.createNewsHttpClient
+import io.github.damarxrider.tradebot.rememberAppVersion
+import io.github.damarxrider.tradebot.studies.ScreenBar
+import io.github.damarxrider.tradebot.theme.GraphiteColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.LocalTradebotType
+import io.github.damarxrider.tradebot.theme.PaperColors
+import io.github.damarxrider.tradebot.theme.ThemeChoice
+import io.github.damarxrider.tradebot.theme.TradebotColors
+import io.github.damarxrider.tradebot.theme.dynamicAccent
+import io.github.damarxrider.tradebot.ui.SubHeader
+import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.Triangle
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+const val SOURCE_URL = "https://github.com/daMarxrider/trading_bot_3"
+
+/** What the settings screens act on, besides [AppSettings]. */
+class SettingsDeps(
+    val keys: BrokerKeys,
+    val http: HttpClient,
+    val delivery: AlertDelivery,
+    val clearMemoryCache: suspend () -> Unit,
+    val now: () -> Long,
+)
+
+/** Settings as a full screen over the shell (mockup "Settings" A), each row opening its sub-screen. */
+@Composable
+fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
+    val screen = settings.screen ?: return
+    val colors = LocalTradebotColors.current
+    val back = { settings.screen = if (screen == SettingsPage.Main) null else SettingsPage.Main }
+    PlatformBackHandler(enabled = true) { back() }
+    val title = when (screen) {
+        SettingsPage.Main -> "Settings"
+        SettingsPage.Theme -> "Theme"
+        SettingsPage.Keys -> "Broker API keys"
+        SettingsPage.News -> "News feeds"
+        SettingsPage.Cache -> "Cached data"
+        SettingsPage.Notifications -> "Notifications"
+        SettingsPage.LiveTrading -> "Live trading"
+        SettingsPage.About -> "About"
+    }
+    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+        Column(Modifier.fillMaxSize()) {
+            ScreenBar(title, lead = { IconButton(onClick = back) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {})
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                when (screen) {
+                    SettingsPage.Main -> MainList(settings, deps)
+                    SettingsPage.Theme -> ThemeScreen(settings)
+                    SettingsPage.Keys -> KeysScreen(deps)
+                    SettingsPage.News -> NewsScreen(settings)
+                    SettingsPage.Cache -> CacheScreen(settings, deps)
+                    SettingsPage.Notifications -> NotificationsScreen(deps.delivery)
+                    SettingsPage.LiveTrading -> LiveTradingScreen(settings)
+                    SettingsPage.About -> AboutScreen()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row(icon: ImageVector?, title: String, summary: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).let { if (onClick != null) it.clickable(onClick = onClick) else it }.padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(24.dp), tint = colors.muted)
+            Spacer(Modifier.width(16.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+            if (summary != null) Text(summary, color = colors.muted, style = type.secondary)
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, summary: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
+    Row(null, title, summary, onClick = if (enabled) ({ onChange(!checked) }) else null) {
+        Switch(checked = checked, onCheckedChange = if (enabled) onChange else null, enabled = enabled)
+    }
+
+@Composable
+private fun Note(text: String, color: Color = LocalTradebotColors.current.muted) =
+    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = color, style = LocalTradebotType.current.secondary)
+
+@Composable
+private fun MainList(settings: AppSettings, deps: SettingsDeps) {
+    val version = rememberAppVersion()
+    val themeName = when (settings.theme) {
+        ThemeChoice.System -> "Follows the system"
+        ThemeChoice.Graphite -> "Graphite"
+        ThemeChoice.Paper -> "Paper"
+    } + if (settings.materialYou) " · Material You" else ""
+    val brokers = deps.keys.connected
+    val custom = settings.customFeeds.size
+    val cacheBytes = settings.cacheUsage().sumOf { it.third }
+    Row(TbIcons.Palette, "Theme", themeName, { settings.screen = SettingsPage.Theme }, { Chevron() })
+    Row(TbIcons.Key, "Broker API keys", if (brokers.isEmpty()) "None yet · stored in the Android Keystore" else brokers.joinToString { it.title } + " · stored in the Android Keystore", { settings.screen = SettingsPage.Keys }, { Chevron() })
+    Row(TbIcons.News, "News feeds", "${settings.newsSources.size} on" + if (custom > 0) " · $custom of your own" else "", { settings.screen = SettingsPage.News }, { Chevron() })
+    Row(TbIcons.Database, "Cached data", formatBytes(cacheBytes) + " on this device", { settings.screen = SettingsPage.Cache }, { Chevron() })
+    Row(TbIcons.Bell, "Notifications", if (deps.delivery.allowed) "Alerts and evolve runs" else "Off: alerts can't reach you", { settings.screen = SettingsPage.Notifications }, { Chevron() })
+    Row(
+        TbIcons.Lock, "Live trading",
+        settings.riskAccepted?.let { "Risk notice accepted ${formatTime(it, TimeStyle.Date)}" } ?: "Risk notice not accepted yet",
+        { settings.screen = SettingsPage.LiveTrading }, { Chevron() },
+    )
+    Row(TbIcons.Info, "About", "v$version · GPL-3.0-or-later · not financial advice", { settings.screen = SettingsPage.About }, { Chevron() })
+}
+
+@Composable
+private fun Chevron() = Icon(TbIcons.ChevronRight, null, Modifier.size(20.dp), tint = LocalTradebotColors.current.muted)
+
+fun formatBytes(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> io.github.damarxrider.tradebot.ui.formatFixed(bytes / 1048576.0, 1) + " MB"
+}
+
+/** Mockup C: Graphite and Paper as previews, follow system, Material You (accent only), the fixed up / down colours. */
+@Composable
+private fun ThemeScreen(settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val follow = settings.theme == ThemeChoice.System
+    val shown = if (follow) (if (colors.isDark) ThemeChoice.Graphite else ThemeChoice.Paper) else settings.theme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors).forEach { (choice, palette) ->
+            val on = shown == choice
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                    .border(if (on) 2.dp else 1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(14.dp))
+                    .clickable { settings.chooseTheme(choice) }.padding(8.dp),
+            ) {
+                ThemePreview(palette)
+                Row(Modifier.padding(top = 8.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (on) Icon(TbIcons.Check, null, Modifier.size(18.dp).padding(end = 4.dp), tint = colors.accent)
+                    Text(if (choice == ThemeChoice.Graphite) "Graphite" else "Paper", color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+                }
+            }
+        }
+    }
+    SwitchRow("Follow system", "Graphite at night, Paper by day", follow) { settings.chooseTheme(if (it) ThemeChoice.System else shown) }
+    val supported = dynamicAccent(colors.isDark) != null
+    SwitchRow(
+        "Material You colours",
+        if (supported) "Accent from your wallpaper; up / down stay fixed" else "Needs Android 12 or newer",
+        settings.materialYou && supported, enabled = supported,
+    ) { settings.chooseMaterialYou(it) }
+    Row(null, "Up / down colours", "Blue-teal up, vermilion down, always with a triangle") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Triangle(true, colors.up)
+            Triangle(false, colors.down)
+        }
+    }
+    Row(null, "Text size", "Follows the system font size")
+}
+
+@Composable
+private fun ThemePreview(p: TradebotColors) {
+    Column(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(8.dp)).background(p.bg).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth(0.5f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.accent))
+        Row(
+            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(p.surface).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom,
+        ) {
+            listOf(0.3f, 0.5f, 0.4f, 0.7f, 0.55f, 0.8f, 0.65f).forEachIndexed { i, h ->
+                Box(Modifier.weight(1f).fillMaxHeight(h).background(if (i % 3 == 2) p.down else p.up))
+            }
+        }
+    }
+}
+
+/** Mockup B: each broker with its state; a form with masked keys, testnet, remove and save (which checks the keys). */
+@Composable
+private fun KeysScreen(deps: SettingsDeps) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    var open by remember { mutableStateOf<BrokerKind?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
+    revision.let { _ ->
+        BrokerKind.entries.forEach { kind ->
+            val c = deps.keys.credentials(kind)
+            val summary = if (c == null) "Not set up" else "${deps.keys.permission(kind).label} · added ${formatTime(c.added, TimeStyle.Date)}" + if (c.testnet) " · testnet" else ""
+            Row(null, kind.title, summary, { open = if (open == kind) null else kind }) {
+                val check = c?.let { deps.keys.checked(kind) }
+                val (label, bg, fg) = when {
+                    c == null -> Triple("Add", colors.surfaceHi, colors.text)
+                    check == true -> Triple("Connected", colors.accentContainer, colors.onAccentContainer)
+                    check == false -> Triple("Check failed", colors.surfaceHi, colors.warn)
+                    else -> Triple("Saved", colors.surfaceHi, colors.text)
+                }
+                Text(label, Modifier.clip(RoundedCornerShape(6.dp)).background(bg).padding(horizontal = 8.dp, vertical = 3.dp), color = fg, style = type.label)
+            }
+            if (open == kind) KeyForm(kind, deps) { revision++ }
+        }
+    }
+    Note("Keys stay on this device, encrypted with the Android Keystore. tradebot never sends them anywhere except to the broker they belong to.")
+    Note("Scalable Capital and Trade Republic have no trading API: add their holdings in Portfolio instead.")
+}
+
+@Composable
+private fun KeyForm(kind: BrokerKind, deps: SettingsDeps, changed: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val scope = rememberCoroutineScope()
+    val saved = deps.keys.credentials(kind)
+    var values by remember(kind) { mutableStateOf(kind.fields.associate { it.key to "" }) }
+    var testnet by remember(kind) { mutableStateOf(saved?.testnet ?: false) }
+    var status by remember(kind) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    SubHeader(kind.title)
+    kind.fields.forEach { f ->
+        OutlinedTextField(
+            value = values.getValue(f.key),
+            onValueChange = { v -> values = values + (f.key to v.trim()) },
+            label = { Text(f.label) },
+            supportingText = saved?.let { c -> { Text("Saved: " + if (f.secret) "hidden" else maskKey(c[f.key])) } },
+            singleLine = true,
+            visualTransformation = if (f.secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
+    if (kind.hasTestnet) SwitchRow("Use testnet", "Orders go to the ${kind.title} sandbox", testnet) { testnet = it }
+    if (saved != null) Note("Leave a field empty to keep the saved value.")
+    status?.let { (text, ok) -> Note(text, if (ok) colors.text else colors.warn) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        if (saved != null) {
+            TextButton(onClick = { deps.keys.remove(kind); status = null; changed() }) { Text("Remove", color = colors.down) }
+        }
+        Button(
+            enabled = !busy,
+            onClick = {
+                val merged = kind.fields.associate { f -> f.key to values.getValue(f.key).ifEmpty { saved?.get(f.key).orEmpty() } }
+                try {
+                    deps.keys.save(kind, merged, testnet, saved?.added ?: deps.now())
+                } catch (e: IllegalArgumentException) {
+                    status = (e.message ?: "Missing a value") to false
+                    return@Button
+                }
+                values = kind.fields.associate { it.key to "" }
+                changed()
+                busy = true
+                status = "Saved. Checking the keys with ${kind.title}…" to true
+                scope.launch {
+                    status = try {
+                        val a = BrokerClient(deps.http, deps.keys.credentials(kind)!!, deps.now).account()
+                        if (a.permission != Permission.Unknown) deps.keys.setPermission(kind, a.permission)
+                        deps.keys.setChecked(kind, true)
+                        changed()
+                        "Connected: ${a.balances.size} asset${if (a.balances.size == 1) "" else "s"} with a balance" +
+                            (if (a.permission != Permission.Unknown) " · ${a.permission.label.lowercase()}" else "") to true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: BrokerException) {
+                        deps.keys.setChecked(kind, false)
+                        changed()
+                        "Saved, but the check failed: ${e.message}" to false
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        ) { Text(if (busy) "Checking…" else "Save") }
+    }
+}
+
+/** The desktop's news settings (#194): built-in sources by group, the user's feeds, add one (checked first). */
+@Composable
+private fun NewsScreen(settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    val scope = rememberCoroutineScope()
+    val errors = NewsService.feed.report?.errors.orEmpty()
+    fun apply() {
+        NewsService.repository.sources = settings.newsSources
+    }
+    Note("The News page and the chart's News tab only fetch the sources switched on here. A change applies at the next refresh; a source that fails is marked and the others still count.")
+    listOf(SourceScope.Stocks to "Stocks", SourceScope.Crypto to "Crypto", SourceScope.Any to "General").forEach { (scope2, title) ->
+        val group = io.github.damarxrider.tradebot.news.NEWS_SOURCES.filter { it.scope == scope2 }
+        if (group.isEmpty()) return@forEach
+        SubHeader(title)
+        group.forEach { src ->
+            val cover = if (src.perSymbol) "Asked once per symbol" else "One feed, tagged with the symbols it mentions"
+            SwitchRow(src.name, errors[src.name]?.let { "Failed at the last refresh: ${it.take(120)}" } ?: cover, src.id in settings.enabledSources) {
+                settings.setEnabled(src.id, it)
+                apply()
+            }
+        }
+    }
+    SubHeader("Your feeds")
+    if (settings.customFeeds.isEmpty()) Note("None yet. Add one below.")
+    settings.customFeeds.forEach { src ->
+        Row(null, src.name, errors[src.name]?.let { "Failed at the last refresh: ${it.take(120)}" } ?: src.url) {
+            Switch(checked = src.id in settings.enabledSources, onCheckedChange = { settings.setEnabled(src.id, it); apply() })
+            IconButton(onClick = { settings.removeCustom(src.id); apply() }) { Icon(TbIcons.Trash, "Remove ${src.name}", tint = colors.muted) }
+        }
+    }
+    SubHeader("Add your own feed")
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var result by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    OutlinedTextField(name, { name = it.take(60) }, label = { Text("Name") }, placeholder = { Text("e.g. SEC filings") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+    OutlinedTextField(url, { url = it.trim() }, label = { Text("Address") }, placeholder = { Text("https://example.com/feed.xml") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+    result?.let { (text, ok) -> Note(text, if (ok) colors.text else colors.warn) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) {
+        Button(
+            enabled = !checking && url.isNotEmpty(),
+            onClick = {
+                if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                    result = "Enter the feed's full address, starting with https://" to false
+                    return@Button
+                }
+                checking = true
+                result = "Fetching the feed once to check it…" to true
+                scope.launch {
+                    val src = AppSettings.customSource(name.trim(), url)
+                    val client = createNewsHttpClient()
+                    try {
+                        val r = NewsRepository(client, listOf(src)).fetch(emptyList())
+                        val err = r.errors.values.firstOrNull()
+                        result = when {
+                            err != null -> "Not added: $err" to false
+                            r.items.isEmpty() -> "Not added: the feed has no items." to false
+                            else -> {
+                                settings.addCustom(name.trim(), url)
+                                apply()
+                                name = ""
+                                url = ""
+                                "Added: ${r.items.size} headlines." to true
+                            }
+                        }
+                    } finally {
+                        client.close()
+                        checking = false
+                    }
+                }
+            },
+        ) { Text(if (checking) "Checking…" else "Add feed") }
+    }
+}
+
+@Composable
+private fun CacheScreen(settings: AppSettings, deps: SettingsDeps) {
+    val scope = rememberCoroutineScope()
+    var revision by remember { mutableIntStateOf(0) }
+    var done by remember { mutableStateOf(false) }
+    revision.let { _ ->
+        Note("Fundamentals and the economic calendar are kept on the device, so the chart's Info tab and event markers open without waiting. Candles and quotes are only kept in memory for a few minutes.")
+        val usage = settings.cacheUsage()
+        usage.forEach { (label, n, bytes) -> Row(null, label, if (n == 0) "Nothing cached" else "$n entr${if (n == 1) "y" else "ies"} · ${formatBytes(bytes)}") }
+        Row(null, "Total", formatBytes(usage.sumOf { it.third }))
+    }
+    if (done) Note("Cleared. It is fetched again when needed.")
+    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+        OutlinedButton(onClick = {
+            settings.clearCache()
+            scope.launch { deps.clearMemoryCache() }
+            revision++
+            done = true
+        }) { Text("Clear cached data") }
+    }
+    Note("Clearing never touches your settings, watchlists, alerts, drawings, strategies or keys.")
+}
+
+@Composable
+private fun NotificationsScreen(delivery: AlertDelivery) {
+    var allowed by remember { mutableStateOf(delivery.allowed) }
+    Row(null, "Notifications", if (allowed) "Allowed" else "Off: alerts and finished runs can't reach you") {
+        if (!allowed) TextButton(onClick = { delivery.requestPermission { allowed = it } }) { Text("Allow") }
+    }
+    Row(null, "Price and indicator alerts", "When an alert you set fires; checked about every 15 minutes, also with the app closed")
+    Row(null, "Evolve runs", "When a search you started has finished")
+    Note("Sound, vibration and which of these may interrupt are set per channel in the system settings.")
+    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+        OutlinedButton(onClick = { delivery.openSettings() }) { Text("Open system settings") }
+    }
+}
+
+@Composable
+private fun LiveTradingScreen(settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    Note("Before the first order that uses real money, tradebot shows the risk notice once and asks you to accept it. Every order you place from the phone also asks for your fingerprint, face or screen lock; the kill switch never does.")
+    Row(null, "Risk notice", settings.riskAccepted?.let { "Accepted ${formatTime(it, TimeStyle.DayClock)}" } ?: "Not accepted yet")
+    if (settings.riskAccepted != null) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
+            OutlinedButton(onClick = { settings.revokeRisk() }) { Text("Withdraw acceptance", color = colors.down) }
+        }
+        Note("The notice is shown again before the next real order.")
+    }
+    Note("Bots don't run on the phone; create and run them in the desktop app.")
+}
+
+/** Mockup "About" A: version, licence, the not-financial-advice line and links. */
+@Composable
+private fun AboutScreen() {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val uri = LocalUriHandler.current
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)) {
+        Text("tradebot", color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+        Text("Version ${rememberAppVersion()} · GPL-3.0-or-later", color = colors.muted, style = type.secondary)
+    }
+    Text(
+        DISCLAIMER,
+        Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(16.dp),
+        color = colors.text, style = type.body,
+    )
+    Row(null, "Source code", SOURCE_URL.removePrefix("https://"), { uri.openUri(SOURCE_URL) }, { Chevron() })
+    var licence by remember { mutableStateOf(false) }
+    Row(null, "Licences", "tradebot and the bundled fonts", { licence = !licence }, { Chevron() })
+    if (licence) Note(LICENCES, colors.text)
+    Row(null, "Works with", "Binance, KuCoin, Pionex, Scalable Capital, Trade Republic, Yahoo. Not affiliated.")
+    Row(null, "Report a problem", "Opens an issue on GitHub", { uri.openUri("$SOURCE_URL/issues/new") }, { Chevron() })
+}
+
+const val DISCLAIMER =
+    "Not financial advice. No warranty. Backtest and optimizer results describe the past and do not predict future returns. " +
+        "You are responsible for every order you place."
+
+private const val LICENCES =
+    "tradebot is free software: you can redistribute it and modify it under the terms of the GNU General Public License, " +
+        "version 3 or (at your option) any later version. It comes with NO WARRANTY.\n\n" +
+        "IBM Plex Sans and IBM Plex Mono: SIL Open Font License 1.1, © IBM Corp.\n\n" +
+        "Kotlin, Jetpack Compose, Ktor and kotlinx: Apache License 2.0."

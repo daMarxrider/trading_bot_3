@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.settings
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.news.NEWS_SOURCES
+import io.github.damarxrider.tradebot.news.NewsSource
+import io.github.damarxrider.tradebot.news.SourceScope
+import io.github.damarxrider.tradebot.theme.ThemeChoice
+
+/** The settings sub-screens (mockup A's rows). */
+enum class SettingsPage { Main, Theme, Keys, News, Cache, Notifications, LiveTrading, About }
+
+/** App-wide settings kept in the [KeyValueStore] (the desktop keeps the same choices in config.toml). */
+class AppSettings(private val store: KeyValueStore) {
+    var screen by mutableStateOf<SettingsPage?>(null)
+
+    var theme by mutableStateOf(ThemeChoice.entries.firstOrNull { it.name == store.get(KEY_THEME) } ?: ThemeChoice.System)
+        private set
+    var materialYou by mutableStateOf(store.get(KEY_DYNAMIC) == "true")
+        private set
+
+    fun chooseTheme(t: ThemeChoice) {
+        theme = t
+        store.put(KEY_THEME, t.name)
+    }
+
+    fun chooseMaterialYou(on: Boolean) {
+        materialYou = on
+        store.put(KEY_DYNAMIC, on.toString())
+    }
+
+    // -- news sources (desktop #194: `[news] sources` and `custom = ["Name | url"]`) -----------------------------
+    var customFeeds by mutableStateOf(parseCustom(store.get(KEY_CUSTOM)))
+        private set
+    var enabledSources by mutableStateOf(store.get(KEY_SOURCES)?.split('\n')?.filter { it.isNotBlank() }?.toSet() ?: NEWS_SOURCES.filter { it.default }.map { it.id }.toSet())
+        private set
+
+    val allSources: List<NewsSource> get() = NEWS_SOURCES + customFeeds
+
+    /** The sources the News page fetches. */
+    val newsSources: List<NewsSource> get() = allSources.filter { it.id in enabledSources }
+
+    fun setEnabled(id: String, on: Boolean) {
+        enabledSources = if (on) enabledSources + id else enabledSources - id
+        store.put(KEY_SOURCES, enabledSources.joinToString("\n"))
+    }
+
+    /** Adds a feed (enabled); one with the same address replaces it. */
+    fun addCustom(name: String, url: String) {
+        val src = customSource(name, url)
+        customFeeds = customFeeds.filter { it.url != src.url } + src
+        store.put(KEY_CUSTOM, customFeeds.joinToString("\n") { "${it.name} | ${it.url}" })
+        setEnabled(src.id, true)
+    }
+
+    fun removeCustom(id: String) {
+        customFeeds = customFeeds.filter { it.id != id }
+        store.put(KEY_CUSTOM, customFeeds.joinToString("\n") { "${it.name} | ${it.url}" })
+        setEnabled(id, false)
+    }
+
+    // -- the risk notice, accepted once before the first real order (mockup "About & first live run" B) ----------
+    var riskAccepted by mutableStateOf(store.get(KEY_RISK)?.toLongOrNull())
+        private set
+
+    fun acceptRisk(now: Long) {
+        riskAccepted = now
+        store.put(KEY_RISK, now.toString())
+    }
+
+    fun revokeRisk() {
+        riskAccepted = null
+        store.remove(KEY_RISK)
+    }
+
+    // -- cached data ----------------------------------------------------------------------------------------
+    /** Cached entries on the device: (what, entries, bytes). */
+    fun cacheUsage(): List<Triple<String, Int, Long>> {
+        val keys = store.keys()
+        fun usage(label: String, pick: (String) -> Boolean): Triple<String, Int, Long> {
+            val ks = keys.filter(pick)
+            return Triple(label, ks.size, ks.sumOf { (store.get(it)?.length ?: 0).toLong() * 2 })
+        }
+        return listOf(
+            usage("Fundamentals and earnings") { it.startsWith("fund.") },
+            usage("Economic calendar") { it.startsWith("econ.") },
+        )
+    }
+
+    /** Removes the cached data (never settings, watchlists, alerts, strategies or keys). */
+    fun clearCache() {
+        store.keys().filter { it.startsWith("fund.") || it.startsWith("econ.") }.forEach { store.remove(it) }
+    }
+
+    companion object {
+        const val KEY_THEME = "settings.theme"
+        const val KEY_DYNAMIC = "settings.material_you"
+        const val KEY_SOURCES = "news.sources"
+        const val KEY_CUSTOM = "news.custom"
+        const val KEY_RISK = "risk.accepted"
+        const val CUSTOM_PREFIX = "custom:"
+
+        fun customSource(name: String, url: String): NewsSource =
+            NewsSource(CUSTOM_PREFIX + url, name.ifBlank { url }, SourceScope.Any, url, perSymbol = false, default = false)
+
+        internal fun parseCustom(text: String?): List<NewsSource> = text.orEmpty().split('\n').mapNotNull { line ->
+            val (name, url) = line.split(" | ", limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+            customSource(name.trim(), url.trim())
+        }
+    }
+}

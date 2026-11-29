@@ -7,7 +7,31 @@ import androidx.compose.runtime.Composable
 interface KeyValueStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
+
+    /** Every key (the cache screen counts and clears cached entries). */
+    fun keys(): Set<String> = emptySet()
+    fun remove(key: String) {}
 }
+
+/**
+ * Secrets (broker API keys), kept apart from [KeyValueStore]: on Android each value is encrypted with an AES key that
+ * lives in the Android Keystore and never leaves it.
+ */
+interface SecretStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+    fun remove(key: String)
+}
+
+@Composable
+expect fun rememberSecretStore(): SecretStore
+
+/** HMAC-SHA256 of [data] with [key] (broker request signing). */
+expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
+
+/** The app's version name ("2.21.0"). */
+@Composable
+expect fun rememberAppVersion(): String
 
 /** The app's [KeyValueStore]. */
 @Composable

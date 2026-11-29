@@ -16,6 +16,70 @@ internal class PreferencesStore(context: Context) : KeyValueStore {
     private val prefs = context.applicationContext.getSharedPreferences("tradebot", Context.MODE_PRIVATE)
     override fun get(key: String): String? = prefs.getString(key, null)
     override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
+    override fun keys(): Set<String> = prefs.all.keys.toSet()
+    override fun remove(key: String) = prefs.edit().remove(key).apply()
+}
+
+/** Values encrypted with AES-GCM under a Keystore key (alias [ALIAS]); the IV is stored in front of each value. */
+internal class KeystoreSecretStore(context: Context) : SecretStore {
+    private val prefs = context.applicationContext.getSharedPreferences("tradebot.secrets", Context.MODE_PRIVATE)
+
+    private fun key(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? java.security.KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+            ).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256).build(),
+        )
+        return gen.generateKey()
+    }
+
+    override fun get(key: String): String? {
+        val stored = prefs.getString(key, null) ?: return null
+        return try {
+            val bytes = android.util.Base64.decode(stored, android.util.Base64.NO_WRAP)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(128, bytes, 0, 12))
+            String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+        } catch (e: java.security.GeneralSecurityException) {
+            null // the Keystore key is gone (e.g. restored onto another phone): the value can't be read, so ask again
+        }
+    }
+
+    override fun put(key: String, value: String) {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+        val out = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString(key, android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP)).apply()
+    }
+
+    override fun remove(key: String) = prefs.edit().remove(key).apply()
+
+    private companion object {
+        const val ALIAS = "tradebot.secrets"
+    }
+}
+
+@Composable
+actual fun rememberSecretStore(): SecretStore {
+    val context = LocalContext.current
+    return remember(context) { KeystoreSecretStore(context) }
+}
+
+actual fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
+    javax.crypto.Mac.getInstance("HmacSHA256").run {
+        init(javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"))
+        doFinal(data)
+    }
+
+@Composable
+actual fun rememberAppVersion(): String {
+    val context = LocalContext.current
+    return remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }
 }
 
 @Composable

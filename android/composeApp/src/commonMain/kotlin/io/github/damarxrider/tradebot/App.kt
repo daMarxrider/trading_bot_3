@@ -10,7 +10,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.github.damarxrider.tradebot.alerts.AlertTicker
@@ -20,6 +19,12 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.brokers.BrokerKeys
+import io.github.damarxrider.tradebot.data.CachedMarketData
+import io.github.damarxrider.tradebot.settings.AppSettings
+import io.github.damarxrider.tradebot.settings.SettingsDeps
+import io.github.damarxrider.tradebot.settings.SettingsPage
+import io.github.damarxrider.tradebot.settings.SettingsScreen
 import io.github.damarxrider.tradebot.backtest.BasketPage
 import io.github.damarxrider.tradebot.backtest.BasketState
 import io.github.damarxrider.tradebot.evolve.EvolvePage
@@ -57,7 +62,6 @@ import io.github.damarxrider.tradebot.symbols.SymbolSearchScreen
 import io.github.damarxrider.tradebot.symbols.infoFor
 import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.watchedSymbols
-import io.github.damarxrider.tradebot.theme.ThemeChoice
 import io.github.damarxrider.tradebot.theme.TradebotTheme
 
 /** Root of the shared UI; each platform's entry point (Android: MainActivity) only calls this. */
@@ -67,11 +71,12 @@ fun App(
     launchSymbol: String? = null,
     onLaunchSymbolHandled: () -> Unit = {},
 ) {
-    // Not persisted yet: the Settings page (later step of #234) will store it.
-    var theme by rememberSaveable { mutableStateOf(ThemeChoice.System) }
     val http = remember { createHttpClient() }
     DisposableEffect(http) { onDispose { http.close() } }
     val store = rememberKeyValueStore()
+    val secrets = rememberSecretStore()
+    val settings = remember(store) { AppSettings(store).also { NewsService.repository.sources = it.newsSources } }
+    val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
     val chartSettings = remember(store) { ChartSettings(store) }
@@ -107,11 +112,10 @@ fun App(
             onLaunchSymbolHandled()
         }
     }
-    TradebotTheme(theme) {
+    TradebotTheme(settings.theme, settings.materialYou) {
         Box(Modifier.fillMaxSize()) {
             AppShell(
-                themeChoice = theme,
-                onThemeChoice = { theme = it },
+                onSettings = { settings.screen = SettingsPage.Main },
                 onAlerts = { alerts.open = true },
                 pageRequest = pageRequest,
                 onPageRequestHandled = { pageRequest = null },
@@ -168,6 +172,16 @@ fun App(
             if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
+            SettingsScreen(
+                settings,
+                remember(brokerKeys, http, delivery, markets) {
+                    SettingsDeps(
+                        brokerKeys, http, delivery,
+                        clearMemoryCache = { (markets.market as? CachedMarketData)?.clear() },
+                        now = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+                    )
+                },
+            )
         }
     }
 }
