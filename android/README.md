@@ -20,54 +20,35 @@ cd android
 The APK lands in `androidApp/build/outputs/apk/debug/androidApp-debug.apk`. CI (`.github/workflows/android.yml`)
 runs both tasks when `android/` changes and uploads the APK as an artifact.
 
-## Indicators
+### Release APK
 
-`composeApp/src/commonMain/.../indicators/` is a pure-Kotlin port of the desktop indicators (no UI): each has the
-desktop's id, parameters (defaults and ranges), outputs and NaN warm-up, and `Indicators.all` lists them for the
-chart. `Pairs` and `Reversion` port the pairs page: rolling / Kalman z-score, half-life, and the Feynman–Kac chance
-that the gap closes before the stop.
-
-The tests compare every indicator with values the desktop code computes. After changing an indicator on either
-side, regenerate them from the repository root with the desktop venv:
+Release APKs are signed on your machine, never in CI. After `release.yml` has created the GitHub Release for a tag:
 
 ```sh
-PYTHONPATH=$PWD/src .venv/bin/python android/tools/indicator_goldens.py
+scripts/release-apk.sh v2.24.0   # default: the newest v* tag
 ```
 
-This rewrites `composeApp/src/commonTest/resources/indicators/golden.json` (deterministic: same code, same file).
-Not ported: the market-data indicators (funding, open interest, Fear & Greed, MVRV, active addresses, exchange
-netflow, news sentiment; they need a data feed the app doesn't have yet), Elliott waves, chart patterns, support /
-resistance and volume levels.
+It builds the tag's `android/` (not the working tree) with `versionName` 2.24.0 and `versionCode` 2024000, signs it
+with `~/keystores/release.jks` (alias `release`; override with `TRADEBOT_KEYSTORE` / `TRADEBOT_KEY_ALIAS`), asks for
+the keystore password unless `TRADEBOT_KS_PASS` is set, and attaches `tradebot-2.24.0.apk` to the release.
+`NO_UPLOAD=1` only builds and signs (into `android/build/release/`). Run it in a real terminal: the password prompt
+needs one. Keep a backup of the keystore: updates to installed apps must be signed with the same key.
 
-## Screener
-
-`composeApp/src/commonMain/.../screener/` ports the desktop screener: the same columns per symbol from daily candles,
-the desktop's filter text (`rsi < 30`, `close > sma50`) and its presets, minus market cap and fundamentals (no data
-source on the phone). The index universes are bundled lists of each index's largest members. The tests compare rows
-and preset matches with the desktop; regenerate them with
+To sign every release automatically, install the watcher once, from a checkout on `main`, in a real terminal:
 
 ```sh
-PYTHONPATH=$PWD/src .venv/bin/python android/tools/screener_goldens.py
+scripts/release-apk-watch.sh install     # asks for the keystore password once
 ```
 
-## Install
+This installs a git hook (`reference-transaction`) and a systemd user timer that is off by default. When a fetch or
+pull brings a new `origin/main` or `v*` tag, the hook arms the timer. While armed it checks every 5 minutes, runs
+`release-apk.sh` for each GitHub Release without `tradebot-<version>.apk`, and disarms itself once the commit at
+`origin/main` is tagged and its release has the APK. It also disarms after a failure, or after 6 hours without that
+release (for example when `release.yml` failed), with a desktop notification. Armed, it survives a reboot.
 
-With USB debugging on and the phone connected:
-
-```sh
-./gradlew :androidApp:installDebug
-# or: adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
-```
-
-## Market data
-
-The phone fetches public market data itself, no API keys, from the same sources as the desktop app
-(`composeApp/.../data/`): crypto from Binance spot (`api.binance.com`, with Yahoo as the fallback), stocks, ETFs,
-indices and forex from Yahoo's chart and search endpoints. Answers are kept in memory for a few seconds
-(`CachedMarketData`); watchlists and the last chart symbol live in SharedPreferences. Tests use Ktor's `MockEngine`,
-so they never touch the network.
-
-## Fonts
-
-IBM Plex Sans and Mono are bundled under `composeApp/src/commonMain/composeResources/font/`, licensed under the SIL
-Open Font License 1.1 (`composeResources/files/OFL.txt`, shipped inside the app).
+So the APK follows within about 5 minutes of the release once you pull `main` after a merge (`gh pr merge` from
+the checkout pulls it for you); `scripts/release-apk-watch.sh arm` starts it by hand, and running the script with no
+argument checks once. The password is checked against the keystore, then stored encrypted with `systemd-creds`
+(`~/.config/tradebot/keystore-pass.cred`, readable only on this machine by this user); the keystore never leaves the
+machine. Logs: `journalctl --user -u tradebot-apk-sign`. `uninstall` removes the timer, the hook and the stored
+password. After changing the keystore password, run `install` again.

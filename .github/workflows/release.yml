@@ -84,7 +84,7 @@ jobs:
           find "$GITHUB_WORKSPACE/dist" -path '*/plotext/_kernel/cpp/kernel.*' | grep .  # the terminal charts need plotext's C++ kernel
           find "$GITHUB_WORKSPACE/dist" -name THIRD_PARTY_NOTICES.txt | grep .  # licences of the bundled libraries (#58)
           find "$GITHUB_WORKSPACE/dist" -name LICENSE | grep -E '/(_internal|Resources)/LICENSE$'  # tradebot's own GPL text
-          ! find "$GITHUB_WORKSPACE/dist" -iname 'pytr*' | grep .  # integrated third-party tools are never bundled
+          if find "$GITHUB_WORKSPACE/dist" -iname 'pytr*' | grep .; then exit 1; fi  # integrated third-party tools are never bundled
           ./tradebot --version | grep -q "not affiliated"
           version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/src/tradebot/__init__.py")
           ./tradebot --version | grep -qxF "tradebot $version"
@@ -108,7 +108,9 @@ jobs:
             desktop-file-validate "$xdg/applications/tradebot-dev.desktop"
             XDG_DATA_HOME=$xdg ./tradebot desktop uninstall
             XDG_DATA_HOME=$xdg ./tradebot desktop uninstall --dev
-            test -z "$(find "$xdg" -type f)"  # uninstall removes exactly what install wrote
+            # uninstall removes exactly what install wrote; the shared caches update-desktop-database and
+            # gtk-update-icon-cache rebuild (mimeinfo.cache, intent.cache, icon-theme.cache) index every app and stay
+            if find "$xdg" -type f ! -name '*.cache' | grep .; then exit 1; fi
           fi
           if [[ "$RUNNER_OS" == Windows ]]; then  # the Start Menu shortcut (#213), into a temporary folder
             ./tradebot desktop install --dry-run
