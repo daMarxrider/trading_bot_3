@@ -5,6 +5,7 @@ package io.github.damarxrider.tradebot.backtest
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -203,12 +204,32 @@ internal fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
     }
 }
 
+/** The glossary's explanation of the chosen option, under its chips (the desktop shows it as a tooltip). */
+@Composable
+internal fun GlossaryNote(key: String) {
+    io.github.damarxrider.tradebot.glossary.Glossary.explain(key)?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label)
+    }
+}
+
 /** "+84.2 %" style KPI with the triangle and colour of [ChangeText]. */
 @Composable
 private fun Kpi(label: String, modifier: Modifier, content: @Composable () -> Unit) {
     val colors = LocalTradebotColors.current
+    // a tile whose label the glossary knows explains itself when tapped (the desktop shows it as a tooltip)
+    val help = io.github.damarxrider.tradebot.glossary.Glossary.explainLabel(label)
+    var open by remember { mutableStateOf(false) }
+    if (open && help != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(label) },
+            text = { Text(help) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text("OK") } },
+        )
+    }
     Column(
-        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(12.dp),
+        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            .let { if (help != null) it.clickable(onClickLabel = "Explain $label") { open = true } else it }.padding(12.dp),
     ) {
         Text(label, color = colors.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
         content()
@@ -448,8 +469,10 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
             )
             SubHeader("Method")
             ChipRow(SearchMethod.entries.map { it.label }, state.method.ordinal) { state.method = SearchMethod.entries[it] }
+            GlossaryNote(state.method.key)
             SubHeader("Score")
             ChipRow(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            GlossaryNote(state.objective.key)
             SubHeader("Effort")
             ChipRow(Effort.entries.map { "${it.label} · ${it.population}×${it.generations}" }, state.effort.ordinal) { state.effort = Effort.entries[it] }
             MoreSearchOptions(state, markets)
@@ -666,6 +689,7 @@ private fun MoreSearchOptions(state: BacktestState, markets: MarketsState) {
     if (state.optimizeList != null) {
         Text("One parameter set for all ${state.listSymbols.size} symbols, scored by:", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
         ChipRow(Aggregate.entries.map { it.label }, state.aggregate.ordinal) { state.aggregate = Aggregate.entries[it] }
+        GlossaryNote(state.aggregate.key)
         val most = minOf(state.listSymbols.size, 5)
         ChipRow((0..most).map { if (it == 0) "Any may lose to buy & hold" else "≥ $it beat buy & hold" }, state.minBeating.coerceAtMost(most)) { state.minBeating = it }
         ChipRow(listOf("Each symbol's own range", "Common date range only"), if (state.alignDates) 1 else 0) { state.alignDates = it == 1 }

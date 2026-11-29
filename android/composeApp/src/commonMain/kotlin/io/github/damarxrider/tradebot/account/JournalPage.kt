@@ -30,6 +30,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -155,7 +156,7 @@ fun TradeDetail(state: JournalState) {
     PlatformBackHandler(enabled = true) { close() }
     val lots = state.journal.lots().filter { it.closeId == id }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(f.symbol, lead = { IconButton(onClick = close) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {
                 IconButton(onClick = { state.journal.delete(id); state.changed(); close() }) { Icon(TbIcons.Trash, "Delete this fill", tint = colors.muted) }
             })

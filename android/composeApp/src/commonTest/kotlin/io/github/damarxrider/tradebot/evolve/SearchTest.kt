@@ -88,5 +88,7 @@ class SearchTest {
         assertEquals(io.github.damarxrider.tradebot.backtest.Aggregate.MeanStd, b.aggregate)
         val g = EvolveSettings.bestResult(500, 2, fromScratch = true, level = "good")
         assertEquals(listOf(1000, 120, 10, 70, 50, 3, 4, 10), listOf(g.population, g.generations, g.maxDepth, g.maxSize, g.hallOfFame, g.segments, g.minTrades, g.permutations))
+        // desktop folds: good 0 below 1500 candles, else 3; best 0 below 600, else min(5, max(3, n / 1000))
+        assertEquals(listOf(3, 0, 3, 5, 0), listOf(b.folds, g.folds, EvolveSettings.bestResult(2000, level = "good").folds, EvolveSettings.bestResult(9000).folds, EvolveSettings.bestResult(500).folds))
     }
 }
