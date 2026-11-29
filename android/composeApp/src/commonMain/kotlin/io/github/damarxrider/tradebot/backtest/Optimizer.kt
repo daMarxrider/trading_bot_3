@@ -14,9 +14,14 @@ import kotlin.random.Random
 // and reported out-of-sample on the rest. The first candidate is the strategy's current parameters, so a search
 // never ends worse than them in-sample.
 
-enum class Objective(val label: String) { Sharpe("Sharpe"), Return("Return"), Calmar("Calmar") }
+enum class Objective(val label: String) {
+    Sharpe("Sharpe"), Return("Return"), Calmar("Calmar");
 
-enum class SearchMethod(val label: String) { Genetic("Genetic algorithm"), Swarm("Particle swarm") }
+    /** The glossary key (desktop OBJECTIVES). */
+    val key: String get() = name.lowercase()
+}
+
+enum class SearchMethod(val label: String, val key: String) { Genetic("Genetic algorithm", "ga"), Swarm("Particle swarm", "pso") }
 
 /** The desktop's `batch_fitness` for one series of per-candle returns; higher is better. */
 fun fitness(returns: DoubleArray, ppy: Double, objective: Objective): Double {
