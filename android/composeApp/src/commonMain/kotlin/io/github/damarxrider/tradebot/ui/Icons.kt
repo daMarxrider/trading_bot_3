@@ -53,6 +53,18 @@ object TbIcons {
     /** Not in the mockup set: [Eye] struck through, for a hidden study. */
     val EyeOff = icon("eye-off", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M4 4l16 16")
     val Filter = icon("filter", "M4 6h16M7 12h10M10 18h4")
+
+    // drawing tools (mockup "chart" B's rail)
+    val Cursor = icon("cursor", "M5 3l14 8-6 2-2 6z")
+    val Trend = icon("trend", "M4 19L20 5M4 19m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M20 5m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0")
+    val HLine = icon("hline", "M3 12h18")
+    val VLine = icon("vline", "M12 3v18M9 6l3-3 3 3")
+    val Fib = icon("fib", "M4 5h16M4 10h16M4 15h16M4 20h16")
+    val Rect = icon("rect", "M4 7h16v10H4z")
+    val Text = icon("text", "M5 6h14M12 6v13M9 19h6")
+    val Ruler = icon("ruler", "M3 17L17 3l4 4L7 21zM8 12l2 2M11 9l2 2M14 6l2 2")
+    val Magnet = icon("magnet", "M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3zM6 7h4M14 7h4")
+    val Palette = icon("palette", "M12 3.5c-3.2 4-6 7-6 10.3a6 6 0 0 0 12 0c0-3.3-2.8-6.3-6-10.3zM9.2 14.2a2.8 2.8 0 0 0 2.6 2.6")
 }
 
 /** Builds a line icon from mockup path data; pages with their own icon sets (e.g. news) use it too. */

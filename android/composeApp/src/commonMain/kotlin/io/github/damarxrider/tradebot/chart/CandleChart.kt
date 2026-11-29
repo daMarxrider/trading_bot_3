@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.damarxrider.tradebot.TimeStyle
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.platform.LocalViewConfiguration
 import io.github.damarxrider.tradebot.data.Candle
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.formatTime
@@ -97,6 +99,7 @@ fun CandleChart(
     log: Boolean = false,
     autoFit: Boolean = true,
     onManualScale: () -> Unit = {},
+    drawings: DrawingsState? = null,
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -115,6 +118,9 @@ fun CandleChart(
     // the price range the user set by dragging (auto-fit off); starts from the last auto-fitted one
     var manual by remember(resetKey, log, style::class) { mutableStateOf<PriceScale?>(null) }
     val drawn = remember { arrayOfNulls<PriceScale>(1) } // the scale of the last frame, not state: read by gestures only
+    val axis = remember(candles, timeframe) { TimeAxis.of(candles, timeframe.millis) }
+    val touchRadius = with(density) { 24.dp.toPx() } // the desktop's finger snap radius
+    val viewConfig = LocalViewConfiguration.current
     LaunchedEffect(autoFit) { if (autoFit) manual = null }
 
     LaunchedEffect(resetKey, candles.size) {
@@ -126,6 +132,16 @@ fun CandleChart(
     val axisStyle = TextStyle(fontFamily = type.sans, fontSize = 10.sp, color = colors.muted, fontFeatureSettings = "tnum")
     val tagStyle = axisStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = colors.bg)
     val crossStyle = axisStyle.copy(color = colors.text)
+    val noteStyle = axisStyle.copy(fontSize = 12.sp)
+    val notePad = with(density) { 4.dp.toPx() }
+    val noteSize: (Drawing.Note) -> Offset = { n -> noteBoxSize(n, measurer, noteStyle, notePad) }
+
+    /** The projection of the last frame, for gestures; null before the first frame. */
+    fun projection(width: Float): Projection? {
+        val vp = viewport ?: return null
+        val scale = drawn[0] ?: return null
+        return chartProjection(vp, scale, axis, width - axisPx)
+    }
 
     Canvas(
         modifier
@@ -137,6 +153,52 @@ fun CandleChart(
                     val plotW = size.width - axisPx
                     viewport = vp.zoomBy(zoom, centroid.x, plotW, data.size, limits).panBy(pan.x, plotW, data.size, limits)
                     if (!fitting) (manual ?: drawn[0])?.let { manual = it.panned(pan.y) }
+                }
+            }
+            .pointerInput(resetKey, drawings) {
+                // drawings: with a tool a drag (or tap) draws; without, a tap selects and a drag on a handle moves it
+                val d = drawings ?: return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val plotW = size.width - axisPx
+                    if (down.position.x >= plotW) return@awaitEachGesture
+                    val proj = projection(size.width.toFloat()) ?: return@awaitEachGesture
+                    fun point(at: Offset): DPoint {
+                        val raw = proj.toPoint(at)
+                        if (!d.magnet) return raw
+                        val vp = viewport ?: return raw
+                        val hit = snapToCandle(
+                            at, data, { x -> vp.candleAt(x, plotW, data.size) }, { i -> vp.xOf(i + 0.5f, plotW) },
+                            proj.priceY, touchRadius,
+                        ) ?: return raw
+                        return DPoint(data[hit.first].time, hit.second)
+                    }
+                    if (d.claims(down.position, proj, touchRadius)) {
+                        down.consume()
+                        d.press(down.position, point(down.position), proj, touchRadius)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.size > 1) { // a second finger: zoom instead
+                                d.cancel()
+                                break
+                            }
+                            val change = event.changes.first()
+                            if (!change.pressed) {
+                                d.release(proj, touchRadius)
+                                break
+                            }
+                            if (change.positionChange() != Offset.Zero) {
+                                change.consume()
+                                d.drag(point(change.position))
+                            }
+                        }
+                    } else {
+                        val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                        val moved = (up.position - down.position).getDistance() > viewConfig.touchSlop
+                        if (!moved && up.uptimeMillis - down.uptimeMillis < viewConfig.longPressTimeoutMillis) {
+                            d.tap(up.position, proj, touchRadius, noteSize)
+                        }
+                    }
                 }
             }
             .pointerInput(resetKey) {
@@ -181,6 +243,14 @@ fun CandleChart(
             candles, timeframe, vp, overlays, panes, paneShare, cross, colors, measurer, axisStyle, tagStyle, crossStyle,
             style, log, if (autoFit) null else manual,
         )
+        val scale = drawn[0]
+        if (drawings != null && scale != null && style !is PriceStyle.Percent) {
+            val proj = chartProjection(vp, scale, axis, size.width - axisPx)
+            drawDrawings(
+                drawings.items, drawings.draft, drawings.selected, proj, size.width - axisPx, scale.top, scale.bottom,
+                colors, measurer, noteStyle, tagStyle,
+            )
+        }
     }
 }
 
@@ -449,4 +519,17 @@ private fun DrawScope.drawCrosshair(
     val left = (x - tw / 2).coerceIn(0f, maxOf(0f, plotW - tw))
     drawRoundRect(colors.surfaceTop, Offset(left, bottom), Size(tw, size.height - bottom), CornerRadius(3.dp.toPx()))
     drawText(timeLabel, topLeft = Offset(left + pad, bottom + 1.dp.toPx()))
+}
+
+/** Pixels of a drawing point for the frame drawn with [vp] and [scale] ([axis] maps times to candle positions). */
+private fun chartProjection(vp: ChartViewport, scale: PriceScale, axis: TimeAxis, plotW: Float): Projection {
+    val timeX: (Long) -> Float = { t -> vp.xOf(axis.position(t), plotW) }
+    val toPx: (DPoint) -> Offset = { p -> Offset(timeX(p.time), scale.y(p.price)) }
+    return Projection(
+        toPx = toPx,
+        toPoint = { o -> DPoint(axis.time(vp.rightIndex - (plotW - o.x) / vp.candleWidth), scale.price(o.y)) },
+        priceY = scale::y,
+        timeX = timeX,
+        handle = { d, i -> handlePx(d, i, d.handles[i], toPx, timeX, scale::y, plotW, scale.top, scale.bottom) },
+    )
 }

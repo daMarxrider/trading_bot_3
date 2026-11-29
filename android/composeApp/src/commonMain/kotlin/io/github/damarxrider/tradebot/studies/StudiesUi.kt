@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.studies
 
+import io.github.damarxrider.tradebot.chart.ClearDrawingsDialog
+import io.github.damarxrider.tradebot.chart.DrawingsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -398,7 +400,7 @@ fun studySubtitle(studies: List<Study>, study: Study, error: String?): String = 
  * this order, panes stack in it), the eye hides one without losing its settings, tapping opens its form.
  */
 @Composable
-fun ActiveStudiesScreen(state: StudiesState) {
+fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
     val colors = LocalTradebotColors.current
     PlatformBackHandler(enabled = true) { state.listOpen = false }
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -410,13 +412,14 @@ fun ActiveStudiesScreen(state: StudiesState) {
             },
         )
         val studies = state.active.studies
-        if (studies.isEmpty()) {
-            SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
-            return@Column
-        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            SubHeader("Indicators")
-            ReorderableStudies(state, studies)
+            if (studies.isEmpty()) {
+                SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
+            } else {
+                SubHeader("Indicators")
+                ReorderableStudies(state, studies)
+            }
+            if (drawings != null && drawings.items.isNotEmpty()) DrawingsRow(drawings)
         }
     }
 }
@@ -525,4 +528,28 @@ private fun ActiveStudyRow(
 @Composable
 private fun Swatch(color: Color, width: Dp) {
     Box(Modifier.width(width).height(28.dp).clip(RoundedCornerShape(2.dp)).background(color))
+}
+
+/** Mockup "Active studies" C: the drawings of this symbol in one row, with Clear. */
+@Composable
+private fun DrawingsRow(drawings: DrawingsState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    var confirm by remember { mutableStateOf(false) }
+    SubHeader("Drawings")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = ROW_HEIGHT).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(TbIcons.Trend, contentDescription = null, tint = colors.muted, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(drawings.summary(), color = colors.text, style = type.title)
+            Text("Saved with this symbol", color = colors.muted, style = type.secondary)
+        }
+        TextButton(onClick = { confirm = true }) { Text("Clear", color = colors.accent, style = type.tab) }
+    }
+    if (confirm) {
+        ClearDrawingsDialog(drawings.key, drawings.items.size, onConfirm = { drawings.clear(); confirm = false }, onDismiss = { confirm = false })
+    }
 }

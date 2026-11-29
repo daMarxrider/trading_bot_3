@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +85,7 @@ fun ChartPage(
     state: MarketsState,
     studies: StudiesState,
     settings: ChartSettings,
+    drawings: DrawingsState,
     modifier: Modifier = Modifier,
 ) {
     val symbol = state.symbol.symbol
@@ -163,6 +165,13 @@ fun ChartPage(
     val hideStudies = chartType == ChartType.Renko
     val overlays = if (chartType.hidesOverlays) emptyList() else layers.overlays
     val logBlocked = chartType != ChartType.Compare && shown.any { !PriceScale.logPossible(it.low) }
+    // drawings belong to what is charted: the symbol, or "A:B" for a ratio as on desktop; Compare draws percent
+    val drawingKey = divisor?.let { "$symbol:$it" } ?: symbol
+    val canDraw = chartType != ChartType.Compare
+    val accentHex = LocalTradebotColors.current.accent.toHex()
+    SideEffect { drawings.defaultColor = accentHex }
+    LaunchedEffect(drawingKey) { drawings.show(drawingKey) }
+
     SideEffect {
         studies.candles = candles
         studies.timeframe = timeframe
@@ -186,8 +195,12 @@ fun ChartPage(
                 onAdd = { studies.sheetOpen = true },
                 onLayers = { studies.listOpen = true },
                 onOptions = { settings.sheetOpen = true },
+                drawing = drawings.railOpen && canDraw,
+                onDraw = if (canDraw) ({ drawings.railOpen = !drawings.railOpen; drawings.chooseTool(null) }) else null,
             )
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+            if (drawings.railOpen && canDraw && shown.isNotEmpty()) DrawingRail(drawings)
+            Box(Modifier.weight(1f).fillMaxHeight()) {
                 when {
                     shown.isNotEmpty() -> CandleChart(
                         candles = shown,
@@ -201,10 +214,15 @@ fun ChartPage(
                         log = settings.log,
                         autoFit = settings.autoFit,
                         onManualScale = { settings.chooseAutoFit(false) },
+                        drawings = if (canDraw) drawings else null,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)
                     else -> Problem("Loading ${divisor?.let { "$symbol / $it" } ?: symbol}…", onRetry = null)
+                }
+                if (canDraw) {
+                    drawings.tool?.let { ToolHint(it, Modifier.align(Alignment.TopStart).padding(8.dp)) }
+                    SelectionBar(drawings, Modifier.align(Alignment.BottomCenter).padding(bottom = 60.dp, start = 8.dp, end = 8.dp))
                 }
                 if (shown.isNotEmpty()) {
                     ScaleToggles(
@@ -225,6 +243,7 @@ fun ChartPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
             }
             Spacer(Modifier.height(SHEET_PEEK))
         }
@@ -252,6 +271,10 @@ fun ChartPage(
         }
     }
     if (state.pickerOpen) SymbolPickerSheet(state)
+    if (drawings.notePending != null || drawings.editing != null) {
+        val initial = drawings.editing?.let { (drawings.items.getOrNull(it) as? Drawing.Note)?.text }.orEmpty()
+        NoteDialog(initial) { drawings.finishNote(it) }
+    }
     if (settings.sheetOpen) {
         ChartOptionsSheet(settings, symbol, logBlocked) {
             val title = if (settings.type == ChartType.Ratio) "Divide by" else "Compare with"
@@ -346,6 +369,8 @@ private fun Legend(
     onAdd: () -> Unit,
     onLayers: () -> Unit,
     onOptions: () -> Unit,
+    drawing: Boolean,
+    onDraw: (() -> Unit)?,
 ) {
     val colors = LocalTradebotColors.current
     Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -356,6 +381,11 @@ private fun Legend(
             if (note != null) Text(note, color = colors.text, style = LocalTradebotType.current.label, maxLines = 1)
             series.filter { it.name.isNotEmpty() }.forEach { LegendItem(it.name, it.color) }
             if (volume) LegendItem("Volume", colors.up.copy(alpha = 0.4f))
+        }
+        if (onDraw != null) {
+            IconButton(onClick = onDraw) {
+                Icon(TbIcons.Trend, contentDescription = if (drawing) "Hide drawing tools" else "Drawing tools", tint = if (drawing) colors.accent else colors.muted)
+            }
         }
         IconButton(onClick = onOptions) { Icon(TbIcons.Chart, contentDescription = "Chart type and scale", tint = colors.muted) }
         IconButton(onClick = onAdd) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.muted) }
