@@ -103,9 +103,14 @@ object Cointegration {
     /** The test on two close-price series over the candles both have (positive, not NaN); needs 30 of them. */
     fun test(a: DoubleArray, b: DoubleArray): Result {
         val l = Pairs.logs(a, b)
-        require(l.a.size >= 30) { "need at least 30 common candles" }
-        val (beta, alpha) = Pairs.fit(l.b, l.a)
-        val stat = adfStat(DoubleArray(l.a.size) { l.a[it] - alpha - beta * l.b[it] })
+        return testLogs(l.a, l.b)
+    }
+
+    /** [test] on log prices that are already clean (both legs there and positive). */
+    fun testLogs(la: DoubleArray, lb: DoubleArray): Result {
+        require(la.size >= 30) { "need at least 30 common candles" }
+        val (beta, alpha) = Pairs.fit(lb, la)
+        val stat = adfStat(DoubleArray(la.size) { la[it] - alpha - beta * lb[it] })
         return Result(stat, level(stat), beta)
     }
 
