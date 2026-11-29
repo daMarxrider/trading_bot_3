@@ -147,7 +147,22 @@ def pairs_cases(f: dict) -> list[dict]:
     kappa = np.array([0.1, 0.1, 0.05, 0.02, 1.0, 0.3, 0.1, 0.1, 0.02, 0.0, 10.0, 0.1])
     probs = {"z": clean(z), "kappa": clean(kappa), "horizon": 30, "exit": 0.5, "stop": 4.0,
              "probability": clean(rv.probability(z, kappa, 30, 0.5, 4.0))}
-    return {"a": clean(f["close"]), "b": clean(f["other"]), "cases": cases, "stats": stats, "probabilities": probs}
+    return {"a": clean(f["close"]), "b": clean(f["other"]), "cases": cases, "stats": stats, "probabilities": probs,
+            "cointegration": cointegration_cases(a, b)}
+
+
+def cointegration_cases(a: pd.Series, b: pd.Series) -> dict:
+    """The Engle-Granger test of the pairs list: the fixture pair both ways, a leg against a random walk it has
+    nothing to do with, a short history (fewest lags), and the p-value interpolation on its own."""
+    walk = pd.Series(100 * np.exp(np.cumsum(np.random.default_rng(235).normal(0, 0.012, len(a)))), index=a.index)
+    tests = []
+    for name, x, y in (("a~b", a, b), ("b~a", b, a), ("a~walk", a, walk), ("short", a.iloc[:40], b.iloc[:40])):
+        co = pa.cointegration(x, y)
+        tests.append({"name": name, "a": clean(x), "b": clean(y), "stat": co.stat, "beta": co.beta, "p": co.p,
+                      "level": co.level})
+    stats = np.array([-6.0, -3.95, -3.9, -3.6, -3.34, -3.2, -3.04, -3.0, -1.0, np.nan])
+    return {"tests": tests, "p_value": {"stat": clean(stats), "p": [pa.p_value(float(s)) for s in stats]},
+            "lags": {str(n): pa._lags(n) for n in (30, 40, 60, 100, 299, 750, 1250)}}
 
 
 def main():
