@@ -31,7 +31,13 @@ install() {
     [[ -d $sdk/build-tools ]] || { echo "Android SDK not found at $sdk (set ANDROID_HOME)" >&2; exit 1; }
     gh auth status >/dev/null || { echo "gh is not logged in" >&2; exit 1; }
 
-    pass=${TRADEBOT_KS_PASS:-$(systemd-ask-password --no-output-on-failure "Password of $keystore:")}
+    pass=${TRADEBOT_KS_PASS:-}
+    if [[ -z $pass ]]; then
+        [[ -t 0 ]] || { echo "no terminal to ask for the keystore password: run this in one, or set TRADEBOT_KS_PASS" >&2; exit 1; }
+        read -rs -p "Password of $keystore: " pass || { echo; echo "no password entered" >&2; exit 1; }
+        echo
+    fi
+    [[ -n $pass ]] || { echo "empty password" >&2; exit 1; }
     # check it against the keystore before storing it, so a typo fails here and not at the next release
     TRADEBOT_KS_PASS=$pass keytool -list -keystore "$keystore" -storepass:env TRADEBOT_KS_PASS -alias "$alias" >/dev/null \
         || { echo "wrong password, or no key '$alias' in $keystore" >&2; exit 1; }
