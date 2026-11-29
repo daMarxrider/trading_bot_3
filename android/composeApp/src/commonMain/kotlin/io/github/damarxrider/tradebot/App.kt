@@ -15,6 +15,8 @@ import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
+import io.github.damarxrider.tradebot.pairs.PairsPage
+import io.github.damarxrider.tradebot.pairs.PairsState
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
@@ -40,11 +42,21 @@ fun App() {
     val store = rememberKeyValueStore()
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
+    val pairs = remember(markets) { PairsState(markets.market) }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
             AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
                 when (page) {
                     Page.Chart -> ChartPage(markets, studies, modifier)
+                    Page.Pairs -> PairsPage(
+                        pairs,
+                        markets,
+                        onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        },
+                        modifier = modifier,
+                    )
                     Page.News -> NewsPage(
                         onOpenSymbol = { symbol ->
                             markets.chart(markets.infoFor(symbol))

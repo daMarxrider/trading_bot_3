@@ -209,7 +209,7 @@ private fun SheetNote(text: String) {
 
 /** Mockup `.tab.small`: 64 dp bar with a leading icon button, the title, and actions on the right. */
 @Composable
-private fun ScreenBar(title: String, lead: @Composable () -> Unit, actions: @Composable () -> Unit) {
+internal fun ScreenBar(title: String, lead: @Composable () -> Unit, actions: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         lead()
         Text(
