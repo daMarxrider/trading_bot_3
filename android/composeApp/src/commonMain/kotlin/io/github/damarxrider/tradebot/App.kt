@@ -19,6 +19,10 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.scripts.ScriptEditor
+import io.github.damarxrider.tradebot.scripts.ScriptStore
+import io.github.damarxrider.tradebot.scripts.ScriptsPage
+import io.github.damarxrider.tradebot.scripts.ScriptsState
 import io.github.damarxrider.tradebot.account.Journal
 import io.github.damarxrider.tradebot.account.JournalPage
 import io.github.damarxrider.tradebot.account.JournalState
@@ -83,6 +87,8 @@ fun App(
     DisposableEffect(http) { onDispose { http.close() } }
     val store = rememberKeyValueStore()
     val secrets = rememberSecretStore()
+    // first: saved studies, alerts and strategies may use the scripts' indicators
+    val scripts = remember(store) { ScriptsState(ScriptStore(store).also { it.loadAll() }) }
     val settings = remember(store) { AppSettings(store).also { NewsService.repository.sources = it.newsSources } }
     val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
@@ -178,6 +184,7 @@ fun App(
                         openPage(Page.Chart)
                     }, modifier = modifier)
                     Page.Journal -> JournalPage(journal, modifier)
+                    Page.Scripts -> ScriptsPage(scripts, modifier)
                     Page.Evolve -> EvolvePage(evolveState, markets, delivery, modifier)
                     Page.Backtest -> BacktestPage(backtest, markets, modifier, onShowChart = { openPage(Page.Chart) })
                     else -> PagePlaceholder(page, modifier)
@@ -192,6 +199,7 @@ fun App(
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)
+            ScriptEditor(scripts)
             OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(
                 settings,
