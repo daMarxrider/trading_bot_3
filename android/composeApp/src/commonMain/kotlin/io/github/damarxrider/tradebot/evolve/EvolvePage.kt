@@ -102,12 +102,29 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
                 style = type.secondary,
             )
             SubHeader("Effort")
-            Chips(EvolveEffort.entries.map { it.label }, state.effort.ordinal) { state.effort = EvolveEffort.entries[it] }
+            Chips(EvolveEffort.entries.map { it.label }, state.effort.ordinal) {
+                state.effort = EvolveEffort.entries[it]
+                // the desktop's Good / Best presets check against shuffled prices, and from scratch also walk forward
+                if (state.effort != EvolveEffort.Fast) { state.shuffled = true; state.walkForward = true }
+            }
             val s = state.settings(2000, 1)
-            Text("${s.population} rules × ${s.generations} generations" + if (state.effort != EvolveEffort.Fast) " · the desktop's \"best result\" preset" else "", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+            Text(
+                when (state.effort) {
+                    EvolveEffort.Fast -> "${s.population} rules × ${s.generations} generations"
+                    EvolveEffort.Good, EvolveEffort.Best -> "${s.population} rules × ${s.generations} generations · the desktop's \"best result\" preset"
+                    else -> "A search over the settings first (8 or 16 candidates, the weaker half dropped each round), judged on unseen data; then the run with the winner. Takes several times longer."
+                },
+                Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary,
+            )
             SubHeader("Score")
             Chips(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            io.github.damarxrider.tradebot.backtest.GlossaryNote(state.objective.key)
             Chips(listOf("No luck check", "Also on shuffled prices"), if (state.shuffled) 1 else 0) { state.shuffled = it == 1 }
+            Chips(listOf("No walk-forward", "Walk-forward, $SCRATCH_FOLDS folds"), if (state.walkForward) 1 else 0) { state.walkForward = it == 1 }
+            Text(
+                "Each check runs the whole search again (${SCRATCH_PERMUTATIONS} times on shuffled prices, once per fold), so it takes that much longer.",
+                Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label,
+            )
             state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             Text("Runs on the phone; Best can take a long time. You get a notification when it's done.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
         }
@@ -169,7 +186,29 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
                 }
             }
             r.permutation?.let { p ->
-                Text("Shuffled prices: ${p.shuffled.size} runs, p = ${formatFixed(p.p, 2)} (small is good: the rule found more than noise does).", Modifier.padding(16.dp), color = colors.text, style = type.secondary)
+                Text("Shuffled prices: ${p.shuffled.size} runs, p = ${formatFixed(p.p, 2)} on the ${p.part} part (small is good: the rule found more than noise does).", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.secondary)
+            }
+            r.deflated?.let { d ->
+                if (d.probability.isFinite()) Text(
+                    "Deflated Sharpe ratio ${formatFixed(d.probability, 2)} over ${d.trials} distinct strategies tried" + if (d.significant) " (significant)." else " (needs $SIGNIFICANT).",
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.secondary,
+                )
+            }
+            r.walkForward?.let { wf ->
+                Text(
+                    "Walk-forward, unseen stretch per fold: " + wf.scores().joinToString(", ") { it?.let { v -> formatFixed(v, 2) } ?: "–" },
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.secondary,
+                )
+            }
+            if (r.modules.isNotEmpty()) {
+                SubHeader("Evolved building blocks")
+                r.modules.forEach { m ->
+                    Text("${m.name} = ${m.body}", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.text, style = type.label.copy(fontFamily = FontFamily.Monospace))
+                }
+            }
+            if (state.autoReport.isNotEmpty()) {
+                SubHeader("Auto-configure")
+                state.autoReport.forEach { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.muted, style = type.label) }
             }
             r.warnings().forEach { Text("Warning: $it", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.warn, style = type.secondary) }
             Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)

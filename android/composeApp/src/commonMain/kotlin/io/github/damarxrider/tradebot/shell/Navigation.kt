@@ -11,6 +11,7 @@ enum class Page(val label: String, val icon: ImageVector) {
     Scanner("Scanner", TbIcons.Scanner),
     Pairs("Pairs", TbIcons.Pairs),
     News("News", TbIcons.News),
+    Calendar("Calendar", TbIcons.Calendar),
     Backtest("Backtest", TbIcons.Flask),
     Evolve("Evolve", TbIcons.Dna),
     Basket("Basket", TbIcons.Basket),
@@ -22,7 +23,7 @@ enum class Page(val label: String, val icon: ImageVector) {
 
 /** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet). */
 enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Page>) {
-    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Screener, Page.Scanner, Page.Pairs, Page.News)),
+    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
     Account("Account", TbIcons.Wallet, listOf(Page.Bots, Page.Portfolio, Page.Journal)),
 }

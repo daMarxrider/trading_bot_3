@@ -73,7 +73,13 @@ class YahooClient(
         val url: Url = URLBuilder(chartUrl).apply {
             appendPathSegments("v8", "finance", "chart", yahooSymbol(symbol))
             parameters.append("interval", interval)
-            parameters.append("range", range)
+            if (range == "max") {
+                // range=max makes Yahoo coarsen daily and weekly bars to 3 months; an explicit span keeps the interval
+                parameters.append("period1", "0")
+                parameters.append("period2", "9999999999")
+            } else {
+                parameters.append("range", range)
+            }
             parameters.append("includePrePost", "false")
         }.build()
         val chart = http.getJson(SOURCE, url).obj?.get("chart")?.obj
