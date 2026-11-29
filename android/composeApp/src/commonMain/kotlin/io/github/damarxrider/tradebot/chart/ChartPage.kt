@@ -47,6 +47,7 @@ import io.github.damarxrider.tradebot.data.FundamentalsParser
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.EconCalendar
 import io.github.damarxrider.tradebot.data.EconEvent
+import io.github.damarxrider.tradebot.data.MarketExtras
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.PlatformBackHandler
@@ -153,8 +154,29 @@ fun ChartPage(
         }
     }
     LaunchedEffect(symbol) { studies.show(symbol) }
-    val palette = LocalTradebotColors.current.series
-    val layers = remember(candles, studies.active, palette) { renderStudies(studies.active.studies, candles, palette) }
+    val themeColors = LocalTradebotColors.current
+    val palette = themeColors.series
+    // market data for the indicators that read it (funding, open interest, Fear & Greed, on-chain, news tone)
+    val wanted = remember(studies.active) {
+        studies.active.studies.filter { it.visible }.flatMap { it.indicator.marketData }.toSet()
+    }
+    var market by remember(symbol, timeframe, divisor) { mutableStateOf<Map<String, DoubleArray>>(emptyMap()) }
+    var marketErrors by remember(symbol, timeframe, divisor) { mutableStateOf<Map<String, String>?>(null) }
+    val marketSpan = candles.firstOrNull()?.time to candles.size
+    LaunchedEffect(wanted, marketSpan, divisor) {
+        if (wanted.isEmpty() || candles.isEmpty()) return@LaunchedEffect
+        if (divisor != null) {
+            market = emptyMap()
+            marketErrors = wanted.associateWith { "no market data for a ratio" }
+            return@LaunchedEffect
+        }
+        val (got, errors) = sources.extras.attach(symbol, candles, wanted)
+        market = got
+        marketErrors = errors
+    }
+    val layers = remember(candles, studies.active, themeColors, market, marketErrors) {
+        renderStudies(studies.active.studies, candles, themeColors, market.filterValues { it.size == candles.size }, marketErrors)
+    }
     // what the price pane draws: Heikin-Ashi and Renko replace the candles, Compare draws percent lines
     val shown = remember(candles, chartType) {
         when (chartType) {
@@ -197,6 +219,27 @@ fun ChartPage(
         if (showEvents && from != null && to != null) econ = sources.economic.load(from, to + timeframe.millis, "high")
     }
     val colorsNow = LocalTradebotColors.current
+    // a backtest's trades (Backtest → Show on chart): in under the candle, out over it with the trade's return
+    val marks = state.backtestTrades?.takeIf { it.symbol == symbol && it.timeframe == timeframe && divisor == null }
+    val tradeLabels = remember(shown, marks, colorsNow) {
+        if (marks == null || chartType == ChartType.Renko) emptyList() else marks.trades.flatMap { t ->
+            listOfNotNull(
+                nearestCandle(shown, t.entry)?.let { i ->
+                    io.github.damarxrider.tradebot.studies.ChartLabel(
+                        i, if (t.long) shown[i].low else shown[i].high, if (t.long) "▲ In" else "▼ Short",
+                        if (t.long) colorsNow.up else colorsNow.down, above = !t.long, chip = true,
+                    )
+                },
+                nearestCandle(shown, t.exit)?.let { i ->
+                    io.github.damarxrider.tradebot.studies.ChartLabel(
+                        i, if (t.long) shown[i].high else shown[i].low,
+                        (if (t.ret >= 0) "▲ " else "▼ ") + io.github.damarxrider.tradebot.ui.formatChange(t.ret * 100, 1).text,
+                        if (t.ret >= 0) colorsNow.up else colorsNow.down, above = t.long, chip = true,
+                    )
+                },
+            )
+        }
+    }
     val markers = remember(shown, snapshot, econ, showEvents, colorsNow) {
         if (!showEvents) emptyList() else chartMarkers(shown, snapshot?.events.orEmpty(), econ, colorsNow)
     }
@@ -228,6 +271,12 @@ fun ChartPage(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            marks?.let { m ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Backtest: ${m.strategy} · ${m.trades.size} trades", Modifier.weight(1f), color = LocalTradebotColors.current.text, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { state.backtestTrades = null }) { Text("Clear", color = LocalTradebotColors.current.accent, style = LocalTradebotType.current.label) }
+                }
+            }
             Legend(
                 legendSeries(priceStyle, overlays),
                 note = legendNote(chartType, settings.versus, symbol),
@@ -256,6 +305,9 @@ fun ChartPage(
                         onManualScale = { settings.chooseAutoFit(false) },
                         drawings = if (canDraw) drawings else null,
                         markers = markers,
+                        labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels,
+                        zones = if (chartType.hidesOverlays) emptyList() else layers.zones,
+                        shades = if (chartType.hidesOverlays) emptyList() else layers.shades,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)
@@ -330,7 +382,7 @@ fun ChartPage(
 private fun liveInterval(symbol: String): Long = if (isCrypto(symbol)) 3_000L else 15_000L
 
 /** The two sources of event marks and the Info tab, made once per app. */
-class EventSources(val fundamentals: FundamentalsClient, val economic: EconCalendar)
+class EventSources(val fundamentals: FundamentalsClient, val economic: EconCalendar, val extras: MarketExtras)
 
 /** A failed load as null; the caller says which symbols failed. */
 private suspend fun <T> runCatchingMarket(load: suspend () -> T): T? =

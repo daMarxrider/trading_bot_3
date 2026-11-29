@@ -320,7 +320,7 @@ private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<S
     val colors = LocalTradebotColors.current
     val candles = state.candles
     val layers = remember(candles, indicatorId, params, color, colors.series) {
-        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors.series)
+        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors)
     }
     Box(Modifier.fillMaxWidth().height(200.dp).background(colors.surface), contentAlignment = Alignment.Center) {
         if (candles.isEmpty()) {

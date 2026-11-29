@@ -100,6 +100,67 @@ def fitness_cases(df: pd.DataFrame) -> list[dict]:
     return out
 
 
+def option_cases(df: pd.DataFrame) -> list[dict]:
+    """Direction (#149), sizing (#147), margin (leverage, liquidation, borrow, funding; #149), the earnings blackout
+    (#165) and staying flat around events (#167), each on its own and some combined."""
+    from tradebot.algorithms.direction import directed
+    from tradebot.algorithms.sizing import sized
+    from tradebot.backtest.margin import Margin
+    from tradebot import economic, fundamentals
+
+    earnings = [df.index[200].date(), df.index[420].date(), df.index[650].date()]
+    events = [df.index[100] + pd.Timedelta(hours=14), df.index[500] + pd.Timedelta(hours=8, minutes=30)]
+    blackout = fundamentals.blackout_mask(df.index, earnings, 5)
+    flat = economic.flat_mask(df.index, [economic.EconEvent(e.tz_localize("UTC").to_pydatetime(), "x") for e in events], 30)
+    specs = [
+        ("rsi_threshold", {}, "short", None, {}, None, False, False),
+        ("rsi_threshold", {}, "long_short", None, {}, None, False, False),
+        ("bollinger_reversion", {}, "long_short", None, {}, None, False, False),
+        ("ichimoku_cloud", {}, "short", None, {}, None, False, False),
+        ("sma_cross", {}, "long", "fixed", {"size.fraction": 0.3}, None, False, False),
+        ("sma_cross", {}, "long", "vol", {}, None, False, False),
+        ("rsi_threshold", {}, "long", "risk", {"size.risk": 0.02, "size.stop_atr": 1.5}, None, False, False),
+        ("macd_cross", {}, "long", "kelly", {"size.window": 60}, None, False, False),
+        ("sma_cross", {}, "long", None, {}, {"leverage": 3.0}, False, False),
+        ("sma_cross", {}, "long_short", None, {}, {"leverage": 20.0, "maintenance": 0.01}, False, False),
+        ("rsi_threshold", {}, "short", None, {}, {"leverage": 1.0, "borrow": 0.05}, False, False),
+        ("sma_cross", {}, "long_short", "fixed", {"size.fraction": 0.5}, {"leverage": 2.0, "funding": 0.0002}, False, False),
+        ("sma_cross", {"fast": 5, "slow": 15}, "long", None, {}, None, True, False),
+        ("sma_cross", {"fast": 5, "slow": 15}, "long_short", None, {}, None, True, True),
+    ]
+    out = []
+    for name, params, direction, sizing, size_params, margin, use_blackout, use_flat in specs:
+        algo = sized(directed(ALGORITHMS.get(name)(**params), direction), sizing, **size_params)
+        res = backtest(df, algo, fee=FEE, initial_capital=CAPITAL, slippage=SLIPPAGE,
+                       margin=Margin(**margin) if margin else None,
+                       blackout=blackout if use_blackout else None, flat=flat if use_flat else None)
+        out.append({"name": name, "params": params, "direction": direction, "sizing": sizing,
+                    "sizing_params": {k.removeprefix("size."): v for k, v in size_params.items()},
+                    "margin": margin, "blackout": use_blackout, "flat": use_flat, **result(res, df),
+                    "liquidations": None if res.liquidations is None else [bool(x) for x in res.liquidations]})
+    masks = {"earnings": [d.isoformat() for d in earnings], "days": 5, "blackout": [bool(x) for x in blackout],
+             "events": [int(e.tz_localize("UTC").timestamp() * 1000) for e in events], "hours": 30,
+             "flat": [bool(x) for x in flat]}
+    return out, masks
+
+
+def report_cases(df: pd.DataFrame) -> list[dict]:
+    """The report's extra numbers (report.py): drawdown, report_stats, regime_table and the trades CSV."""
+    from tradebot.algorithms.direction import directed
+    from tradebot.backtest import report as rp
+
+    out = []
+    for name, direction in (("sma_cross", "long"), ("rsi_threshold", "long_short")):
+        res = backtest(df, directed(ALGORITHMS.get(name)(), direction), fee=FEE, initial_capital=CAPITAL, slippage=SLIPPAGE)
+        table = rp.regime_table(res, df)
+        csv = rp.trades_frame(res).to_csv(index=False)
+        out.append({"name": name, "direction": direction, "drawdown": [num(x) for x in rp.drawdown_series(res.equity)],
+                    "stats": {k: num(v) for k, v in rp.report_stats(res.equity, res.trades).items()},
+                    "regimes": [{"regime": str(k), **{c: num(v) for c, v in row.items()}} for k, row in table.iterrows()],
+                    "csv_lines": csv.splitlines()[:3], "csv_rows": len(csv.splitlines())})
+    return out
+
+
 def main():
     df = candles()
     out = {
@@ -120,6 +181,8 @@ def main():
     out["monthly"] = {**result(mi, df), "xirr": num(mi.metrics["xirr"]), "amount": mi.params["amount"]}
     out["month_starts"] = [bool(x) for x in bl.month_starts(df.index)]
     out["fitness"] = fitness_cases(df)
+    out["options"], out["masks"] = option_cases(df)
+    out["report"] = report_cases(df)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(out) + "\n", encoding="utf-8")
     print(f"wrote {OUT}")

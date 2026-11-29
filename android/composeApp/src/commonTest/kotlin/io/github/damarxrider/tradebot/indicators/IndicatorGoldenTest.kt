@@ -11,6 +11,7 @@ class IndicatorGoldenTest {
     private val full = Ohlc(
         fixture["open"].doubles(), fixture["high"].doubles(), fixture["low"].doubles(), fixture["close"].doubles(),
         time = fixture["time"].doubles(), volume = fixture["volume"].doubles(),
+        extra = fixture["market"].obj().mapValues { it.value.doubles() },
     )
     private val bare = Ohlc(fixture["open"].doubles(), fixture["high"].doubles(), fixture["low"].doubles(), fixture["close"].doubles())
     private val indicators = golden["indicators"].obj()
@@ -71,14 +72,7 @@ class IndicatorGoldenTest {
     }
 
     @Test
-    fun theDesktopIndicatorsNotPortedAreTheKnownOnes() {
-        // market data (needs a data feed), Elliott waves and the swing-point patterns: see the README
-        assertEquals(
-            listOf(
-                "active_addresses", "chart_patterns", "elliott", "exchange_netflow", "fear_greed", "funding", "mvrv",
-                "news_sentiment", "oi_change", "open_interest", "support_resistance", "volume_levels",
-            ),
-            golden["skipped"],
-        )
+    fun everyDesktopIndicatorIsPorted() {
+        assertEquals(emptyList<Any?>(), golden["skipped"])
     }
 }

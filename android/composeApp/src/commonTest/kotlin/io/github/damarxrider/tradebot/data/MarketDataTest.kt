@@ -103,6 +103,19 @@ class YahooClientTest {
     }
 
     @Test
+    fun theWholeHistoryAsksForASpanSoBarsStayDaily() = runTest {
+        // range=max makes Yahoo coarsen daily bars to 3 months (seen 2026-11-29), which broke stock backtests and the portfolio
+        val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
+        YahooClient(api.client).candles("AAPL", Timeframe.D1, "max")
+        val p = api.requests.single().url.parameters
+        assertEquals(null, p["range"])
+        assertEquals("0", p["period1"])
+        assertEquals("1d", p["interval"])
+        YahooClient(api.client).candles("AAPL", Timeframe.D1, "5y")
+        assertEquals("5y", api.requests.last().url.parameters["range"])
+    }
+
+    @Test
     fun cryptoPairsUseYahoosSpelling() = runTest {
         val api = FakeApi("chart" to (HttpStatusCode.OK to YAHOO_CHART))
         YahooClient(api.client).candles("BTC/USDT", Timeframe.D1)

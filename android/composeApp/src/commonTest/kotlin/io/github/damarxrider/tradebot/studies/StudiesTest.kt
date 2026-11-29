@@ -81,8 +81,9 @@ class StudiesTest {
             {"id":"ema"}
         ]"""
         val read = ChartStudies.fromJson(text).studies
-        assertEquals(listOf(1L), read.map { it.key })
-        assertEquals(mapOf("period" to 21.0), read.single().params)
+        // candlestick patterns are drawn as labels now, so a saved one stays
+        assertEquals(listOf(1L, 5L), read.map { it.key })
+        assertEquals(mapOf("period" to 21.0), read.first().params)
     }
 
     @Test
@@ -113,8 +114,10 @@ class StudiesTest {
     }
 
     @Test
-    fun theSheetHidesMarkerOnlyIndicatorsAndFiltersBySearchAndCategory() {
-        assertTrue(chartIndicators.none { it.id in MARKER_ONLY_INDICATORS })
+    fun theSheetOffersEveryIndicatorAndFiltersBySearchAndCategory() {
+        // the chart draws pattern labels, bands and shades now, so nothing is left out of the sheet
+        assertEquals(io.github.damarxrider.tradebot.indicators.Indicators.all.map { it.id }.sorted(), chartIndicators.map { it.id }.sorted())
+        assertTrue("support_resistance" in filterIndicators("Support", StudyFilter.All).map { it.id })
         assertEquals(listOf("rsi"), filterIndicators("relative strength", StudyFilter.All).map { it.id })
         val oscillators = filterIndicators("", StudyFilter.In(Category.Oscillator))
         assertTrue(oscillators.isNotEmpty() && oscillators.all { it.category == Category.Oscillator })
