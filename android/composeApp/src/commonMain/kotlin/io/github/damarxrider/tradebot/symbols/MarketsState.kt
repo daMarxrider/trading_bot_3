@@ -20,6 +20,9 @@ sealed interface SearchTarget {
 
     /** Add it to watchlist [list]. */
     data class Watchlist(val list: Int) : SearchTarget
+
+    /** Hand it to another page, e.g. a leg of a pair; [title] is the search field's placeholder. */
+    class Pick(val title: String, val onPick: (SymbolInfo) -> Unit) : SearchTarget
 }
 
 /**
@@ -75,6 +78,7 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
         when (target) {
             SearchTarget.Chart -> chart(info)
             is SearchTarget.Watchlist -> editWatchlists { it.add(target.list, info) }
+            is SearchTarget.Pick -> target.onPick(info)
         }
         closeSearch()
     }

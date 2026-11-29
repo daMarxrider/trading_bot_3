@@ -147,7 +147,64 @@ def pairs_cases(f: dict) -> list[dict]:
     kappa = np.array([0.1, 0.1, 0.05, 0.02, 1.0, 0.3, 0.1, 0.1, 0.02, 0.0, 10.0, 0.1])
     probs = {"z": clean(z), "kappa": clean(kappa), "horizon": 30, "exit": 0.5, "stop": 4.0,
              "probability": clean(rv.probability(z, kappa, 30, 0.5, 4.0))}
-    return {"a": clean(f["close"]), "b": clean(f["other"]), "cases": cases, "stats": stats, "probabilities": probs}
+    return {"a": clean(f["close"]), "b": clean(f["other"]), "cases": cases, "stats": stats, "probabilities": probs,
+            "cointegration": cointegration_cases(a, b), "search": search_cases()}
+
+
+def search_cases() -> dict:
+    """The pairs list's search (``find_pairs``) over a small seeded universe: two cointegrated pairs, a strongly
+    correlated pair that drifts apart, and unrelated walks; with each correction, and FDR / Bonferroni on their
+    own."""
+    rng = np.random.default_rng(4242)
+    n = 800
+    common = np.cumsum(rng.normal(0, 0.012, n))
+    other = np.cumsum(rng.normal(0, 0.012, n))
+
+    def ou(theta: float, sigma: float) -> np.ndarray:
+        x = np.zeros(n)
+        for t in range(1, n):
+            x[t] = x[t - 1] * (1 - theta) + rng.normal(0, sigma)
+        return x
+
+    logs = {
+        "KO": 4.0 + common,
+        "PEP": 4.2 + 0.9 * common + ou(0.12, 0.004),
+        "V": 5.0 + other,
+        "MA": 5.3 + 1.1 * other + ou(0.08, 0.005),
+        "DRIFT": 4.0 + common + np.cumsum(rng.normal(0.002, 0.006, n)),
+        "WALK1": 3.0 + np.cumsum(rng.normal(0, 0.015, n)),
+        "WALK2": 3.5 + np.cumsum(rng.normal(0, 0.015, n)),
+    }
+    index = pd.to_datetime(1_640_995_200 + 86_400 * np.arange(n), unit="s")
+    closes = {k: pd.Series(np.exp(v), index=index) for k, v in logs.items()}
+    closes["PEP"].iloc[50] = np.nan  # a candle one symbol lacks: the search drops it for everyone
+    runs = []
+    for correction, min_corr in (("fdr", 0.7), ("bonferroni", 0.7), ("none", 0.0)):
+        sc = pa.find_pairs(closes, min_correlation=min_corr, correction=correction, backend="numpy")
+        runs.append({
+            "correction": correction, "min_correlation": min_corr, "tested": sc.tested, "skipped": sc.skipped,
+            "passed_train": sc.passed_train, "expected_by_chance": sc.expected_by_chance,
+            "found": [{"a": c.a, "b": c.b, "correlation": c.correlation, "train_stat": c.train.stat,
+                       "test_stat": c.test.stat, "beta": c.beta, "half_life": c.half_life, "zscore": c.zscore}
+                      for c in sc.found],
+        })
+    pv = [0.001, 0.04, 0.03, 0.2, 0.011, 0.5, 0.012]
+    return {"closes": {k: clean(v.to_numpy()) for k, v in closes.items()}, "runs": runs,
+            "significant": {"p": pv, **{c: pa.significant(pv, c, 0.05) for c in ("fdr", "bonferroni", "none")}}}
+
+
+def cointegration_cases(a: pd.Series, b: pd.Series) -> dict:
+    """The Engle-Granger test of the pairs list: the fixture pair both ways, a leg against a random walk it has
+    nothing to do with, a short history (fewest lags), and the p-value interpolation on its own."""
+    walk = pd.Series(100 * np.exp(np.cumsum(np.random.default_rng(235).normal(0, 0.012, len(a)))), index=a.index)
+    tests = []
+    for name, x, y in (("a~b", a, b), ("b~a", b, a), ("a~walk", a, walk), ("short", a.iloc[:40], b.iloc[:40])):
+        co = pa.cointegration(x, y)
+        tests.append({"name": name, "a": clean(x), "b": clean(y), "stat": co.stat, "beta": co.beta, "p": co.p,
+                      "level": co.level})
+    stats = np.array([-6.0, -3.95, -3.9, -3.6, -3.34, -3.2, -3.04, -3.0, -1.0, np.nan])
+    return {"tests": tests, "p_value": {"stat": clean(stats), "p": [pa.p_value(float(s)) for s in stats]},
+            "lags": {str(n): pa._lags(n) for n in (30, 40, 60, 100, 299, 750, 1250)}}
 
 
 def main():

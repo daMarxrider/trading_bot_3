@@ -23,6 +23,8 @@ import io.github.damarxrider.tradebot.screener.Universe
 import io.github.damarxrider.tradebot.scanner.ScanSetupScreen
 import io.github.damarxrider.tradebot.scanner.ScannerPage
 import io.github.damarxrider.tradebot.scanner.ScannerState
+import io.github.damarxrider.tradebot.pairs.PairsPage
+import io.github.damarxrider.tradebot.pairs.PairsState
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
@@ -51,6 +53,7 @@ fun App() {
     val screener = remember(markets) { ScreenerState(markets.market) }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
+    val pairs = remember(markets) { PairsState(markets.market) }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
             AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
@@ -67,6 +70,15 @@ fun App() {
                     )
                     Page.Scanner -> ScannerPage(
                         scanner,
+                        markets,
+                        onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        },
+                        modifier = modifier,
+                    )
+                    Page.Pairs -> PairsPage(
+                        pairs,
                         markets,
                         onOpenSymbol = { symbol ->
                             markets.chart(markets.infoFor(symbol))

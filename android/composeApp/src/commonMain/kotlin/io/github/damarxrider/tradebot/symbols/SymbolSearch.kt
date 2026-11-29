@@ -152,7 +152,11 @@ fun SymbolSearchScreen(state: MarketsState, target: SearchTarget, initialQuery: 
         SearchField(
             query,
             { query = it },
-            placeholder = if (target is SearchTarget.Watchlist) "Add to ${state.watchlists.lists.getOrNull(target.list)?.name ?: "watchlist"}" else "Search symbol",
+            placeholder = when (target) {
+                is SearchTarget.Watchlist -> "Add to ${state.watchlists.lists.getOrNull(target.list)?.name ?: "watchlist"}"
+                is SearchTarget.Pick -> target.title
+                SearchTarget.Chart -> "Search symbol"
+            },
             modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             autoFocus = true,
             leading = { IconButton(onClick = { state.closeSearch() }) { Icon(TbIcons.Back, contentDescription = "Back", tint = colors.text) } },
