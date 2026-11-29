@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +87,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
         }
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar("New order", lead = { IconButton(onClick = close) { Icon(TbIcons.Close, "Close", tint = colors.text) } }, actions = {})
             val placed = state.placed
             if (placed != null) {
