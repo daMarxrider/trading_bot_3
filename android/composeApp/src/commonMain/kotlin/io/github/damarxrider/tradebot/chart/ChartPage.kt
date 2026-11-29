@@ -40,6 +40,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.mergeLatest
+import io.github.damarxrider.tradebot.data.isCrypto
+import io.github.damarxrider.tradebot.data.Snapshot
+import io.github.damarxrider.tradebot.data.FundamentalsParser
+import io.github.damarxrider.tradebot.data.FundamentalsClient
+import io.github.damarxrider.tradebot.data.EconCalendar
+import io.github.damarxrider.tradebot.data.EconEvent
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.PlatformBackHandler
@@ -86,6 +93,7 @@ fun ChartPage(
     studies: StudiesState,
     settings: ChartSettings,
     drawings: DrawingsState,
+    sources: EventSources,
     modifier: Modifier = Modifier,
 ) {
     val symbol = state.symbol.symbol
@@ -94,29 +102,33 @@ fun ChartPage(
     // Ratio charts symbol / the first "vs" symbol: indicators then run on the ratio candles, as on desktop
     val divisor = settings.versus.firstOrNull()?.takeIf { chartType == ChartType.Ratio }
     val compared = if (chartType == ChartType.Compare) settings.versus else emptyList()
-    var candles by remember(symbol, timeframe, divisor) { mutableStateOf<List<Candle>>(emptyList()) }
+    val bars = settings.bars
+    val live = settings.live
+    var candles by remember(symbol, timeframe, divisor, bars) { mutableStateOf<List<Candle>>(emptyList()) }
     var others by remember(symbol, timeframe) { mutableStateOf<Map<String, List<Candle>>>(emptyMap()) }
-    var error by remember(symbol, timeframe, divisor) { mutableStateOf<String?>(null) }
+    var error by remember(symbol, timeframe, divisor, bars) { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var crosshair by remember(symbol, timeframe, chartType) { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(symbol, timeframe, attempt, divisor) {
+    LaunchedEffect(symbol, timeframe, attempt, divisor, bars, live) {
+        suspend fun full(s: String) = if (bars == null) state.market.candles(s, timeframe) else state.market.history(s, timeframe, bars)
         while (true) {
             awaitForeground()
             try {
-                candles = if (divisor == null) {
-                    state.market.candles(symbol, timeframe)
-                } else {
-                    coroutineScope {
-                        val (a, b) = listOf(symbol, divisor).map { async { state.market.candles(it, timeframe) } }.awaitAll()
+                candles = when {
+                    divisor != null -> coroutineScope {
+                        val (a, b) = listOf(symbol, divisor).map { async { full(it) } }.awaitAll()
                         ratioCandles(a, b).also { if (it.isEmpty()) throw MarketDataException("$symbol and $divisor have no candle times in common") }
                     }
+                    // after the first load only the newest candles are fetched and merged: a long history isn't reloaded
+                    candles.isNotEmpty() && (live || bars != null) -> mergeLatest(candles, state.market.latest(symbol, timeframe))
+                    else -> full(symbol)
                 }
                 error = null
             } catch (e: MarketDataException) {
                 error = e.message ?: "Couldn't load $symbol"
             }
-            delay(CANDLE_REFRESH_MS)
+            delay(if (live && divisor == null) liveInterval(symbol) else CANDLE_REFRESH_MS)
         }
     }
     LaunchedEffect(symbol, timeframe, compared, attempt) {
@@ -172,6 +184,23 @@ fun ChartPage(
     SideEffect { drawings.defaultColor = accentHex }
     LaunchedEffect(drawingKey) { drawings.show(drawingKey) }
 
+    // event marks (desktop #165 / #167): the stock's own dates, and high-impact releases over the candles' range
+    var snapshot by remember(symbol) { mutableStateOf<Snapshot?>(null) }
+    var econ by remember(symbol, timeframe) { mutableStateOf<List<EconEvent>>(emptyList()) }
+    val showEvents = settings.events && chartType != ChartType.Compare
+    LaunchedEffect(symbol, showEvents) {
+        if (showEvents && snapshot == null && FundamentalsParser.supported(symbol)) snapshot = sources.fundamentals.load(symbol)
+    }
+    val span = candles.firstOrNull()?.time to candles.lastOrNull()?.time
+    LaunchedEffect(showEvents, span) {
+        val (from, to) = span
+        if (showEvents && from != null && to != null) econ = sources.economic.load(from, to + timeframe.millis, "high")
+    }
+    val colorsNow = LocalTradebotColors.current
+    val markers = remember(shown, snapshot, econ, showEvents, colorsNow) {
+        if (!showEvents) emptyList() else chartMarkers(shown, snapshot?.events.orEmpty(), econ, colorsNow)
+    }
+
     SideEffect {
         studies.candles = candles
         studies.timeframe = timeframe
@@ -188,6 +217,17 @@ fun ChartPage(
                 crosshair,
                 state.quotes[symbol]?.changePercent.takeIf { chartType != ChartType.Ratio && chartType != ChartType.Renko },
             )
+            val eventText = crosshair?.let { i -> markers.filter { it.index == i }.flatMap { it.details } }.orEmpty()
+            if (eventText.isNotEmpty()) {
+                Text(
+                    eventText.joinToString(" · "),
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    color = LocalTradebotColors.current.text,
+                    style = LocalTradebotType.current.label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Legend(
                 legendSeries(priceStyle, overlays),
                 note = legendNote(chartType, settings.versus, symbol),
@@ -215,6 +255,7 @@ fun ChartPage(
                         autoFit = settings.autoFit,
                         onManualScale = { settings.chooseAutoFit(false) },
                         drawings = if (canDraw) drawings else null,
+                        markers = markers,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)
@@ -249,6 +290,7 @@ fun ChartPage(
         }
         InfoSheet(
             state,
+            sources.fundamentals,
             peek = SHEET_PEEK,
             maxHeight = sheetMax,
             onOpenNews = { reading = it },
@@ -283,6 +325,12 @@ fun ChartPage(
         }
     }
 }
+
+/** How often Live mode asks for the newest candles: Binance answers cheaply, Yahoo sends the whole range. */
+private fun liveInterval(symbol: String): Long = if (isCrypto(symbol)) 3_000L else 15_000L
+
+/** The two sources of event marks and the Info tab, made once per app. */
+class EventSources(val fundamentals: FundamentalsClient, val economic: EconCalendar)
 
 /** A failed load as null; the caller says which symbols failed. */
 private suspend fun <T> runCatchingMarket(load: suspend () -> T): T? =

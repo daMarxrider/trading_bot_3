@@ -20,6 +20,33 @@ class ChartSettings(private val store: KeyValueStore) {
     var versus by mutableStateOf(store.get(KEY_VERSUS)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty())
         private set
 
+    /** E / S / D marks under the candles and R / C / J / ! economic events above them. */
+    var events by mutableStateOf(store.get(KEY_EVENTS) == "1")
+        private set
+
+    /** The last candle follows the market (polled every few seconds). */
+    var live by mutableStateOf(store.get(KEY_LIVE) == "1")
+        private set
+
+    /** Candles to load: null for the source's recent range, else a longer history (desktop's bar count). */
+    var bars by mutableStateOf(store.get(KEY_BARS)?.toIntOrNull()?.takeIf { it in BAR_CHOICES })
+        private set
+
+    fun chooseEvents(on: Boolean) {
+        events = on
+        store.put(KEY_EVENTS, if (on) "1" else "0")
+    }
+
+    fun chooseLive(on: Boolean) {
+        live = on
+        store.put(KEY_LIVE, if (on) "1" else "0")
+    }
+
+    fun chooseBars(value: Int?) {
+        bars = value
+        store.put(KEY_BARS, value?.toString() ?: "")
+    }
+
     /** The options sheet is open. */
     var sheetOpen by mutableStateOf(false)
 
@@ -57,5 +84,11 @@ class ChartSettings(private val store: KeyValueStore) {
         const val KEY_LOG = "chart.log"
         const val KEY_AUTOFIT = "chart.autofit"
         const val KEY_VERSUS = "chart.versus"
+        const val KEY_EVENTS = "chart.events"
+        const val KEY_LIVE = "chart.live"
+        const val KEY_BARS = "chart.bars"
+
+        /** History lengths on offer besides the recent range (the desktop offers 200 to 5,000). */
+        val BAR_CHOICES = listOf(2_000, 5_000, 10_000)
     }
 }

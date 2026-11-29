@@ -100,6 +100,7 @@ fun CandleChart(
     autoFit: Boolean = true,
     onManualScale: () -> Unit = {},
     drawings: DrawingsState? = null,
+    markers: List<ChartMarker> = emptyList(),
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -241,7 +242,7 @@ fun CandleChart(
         if (candles.isEmpty()) return@Canvas
         drawn[0] = drawChart(
             candles, timeframe, vp, overlays, panes, paneShare, cross, colors, measurer, axisStyle, tagStyle, crossStyle,
-            style, log, if (autoFit) null else manual,
+            style, log, if (autoFit) null else manual, markers,
         )
         val scale = drawn[0]
         if (drawings != null && scale != null && style !is PriceStyle.Percent) {
@@ -270,6 +271,7 @@ private fun DrawScope.drawChart(
     style: PriceStyle,
     log: Boolean,
     manual: PriceScale?,
+    markers: List<ChartMarker>,
 ): PriceScale? {
     val plotW = size.width - AXIS_WIDTH.toPx()
     val timeAxis = size.height - TIME_AXIS_HEIGHT.toPx()
@@ -329,6 +331,9 @@ private fun DrawScope.drawChart(
                 }
             }
             drawOverlays(shownOverlays, vp, range, plotW, y)
+            if (percent == null) {
+                drawMarkers(markers, candles, range, { i -> vp.xOf(i + 0.5f, plotW) }, y, colors, measurer, axisStyle.copy(fontWeight = FontWeight.SemiBold))
+            }
         }
         if (maxVolume > 0) for (i in range) {
             val c = candles[i]

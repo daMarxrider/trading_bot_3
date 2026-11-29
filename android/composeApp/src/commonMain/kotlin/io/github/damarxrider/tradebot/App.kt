@@ -22,6 +22,9 @@ import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.chart.ChartSettings
 import io.github.damarxrider.tradebot.chart.DrawingStore
 import io.github.damarxrider.tradebot.chart.DrawingsState
+import io.github.damarxrider.tradebot.chart.EventSources
+import io.github.damarxrider.tradebot.data.EconCalendar
+import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
@@ -66,6 +69,10 @@ fun App(
     val studies = remember(store) { StudiesState(store) }
     val chartSettings = remember(store) { ChartSettings(store) }
     val drawings = remember(store) { DrawingsState(DrawingStore(store)) }
+    val eventSources = remember(http, store) {
+        val wallClock = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+        EventSources(FundamentalsClient(http, store, wallClock), EconCalendar(http, store, wallClock))
+    }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
@@ -93,7 +100,7 @@ fun App(
                 onPageRequestHandled = { pageRequest = null },
             ) { page, modifier, openPage ->
                 when (page) {
-                    Page.Chart -> ChartPage(markets, studies, chartSettings, drawings, modifier)
+                    Page.Chart -> ChartPage(markets, studies, chartSettings, drawings, eventSources, modifier)
                     Page.Screener -> ScreenerPage(
                         screener,
                         universes,

@@ -42,6 +42,7 @@ import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.keepSheetInPlace
+import io.github.damarxrider.tradebot.ui.formatFixed
 
 /**
  * Chart options as a bottom sheet (the desktop toolbar's type box, "vs" field, Line toggle and the log / auto-fit
@@ -104,6 +105,35 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
                     }
                 }
             }
+            SubHeader("Data")
+            SwitchRow(
+                "Live candle",
+                "The last candle follows the market: every 3 s for crypto, every 15 s for stocks. Off: every 20 s.",
+                settings.live,
+            ) { settings.chooseLive(it) }
+            SwitchRow(
+                "Events",
+                "E, S and D under the candles for a stock's earnings, splits and ex-dividend dates; R, C, J and ! above them for " +
+                    "high-impact rate decisions, CPI, jobs data and other releases. Long-press a candle to read them.",
+                settings.events,
+            ) { settings.chooseEvents(it) }
+            Text("History", Modifier.padding(start = 16.dp, top = 8.dp), color = colors.text, style = type.title)
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip("Recent", settings.bars == null, onClick = { settings.chooseBars(null) })
+                ChartSettings.BAR_CHOICES.forEach { n ->
+                    FilterChip("${formatFixed(n.toDouble(), 0)} candles", settings.bars == n, onClick = { settings.chooseBars(n) })
+                }
+            }
+            Text(
+                "Longer histories load page by page from Binance; Yahoo goes back to the listing for 1D and 1W only.",
+                Modifier.padding(horizontal = 16.dp),
+                color = colors.muted,
+                style = type.secondary,
+            )
             SubHeader("Price scale")
             SwitchRow(
                 "Logarithmic",
