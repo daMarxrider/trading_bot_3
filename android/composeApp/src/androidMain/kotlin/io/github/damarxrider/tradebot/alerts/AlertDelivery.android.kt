@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit
 
 private const val CHANNEL = "alerts"
 private const val WORK = "tradebot-alerts"
+private const val EVOLVE_CHANNEL = "evolve"
 
 /** The intent extra MainActivity reads to open a symbol on the chart (a tapped notification). */
 const val EXTRA_SYMBOL = "io.github.damarxrider.tradebot.SYMBOL"
@@ -75,13 +76,41 @@ internal fun showNotification(context: Context, fired: Fired) {
     context.getSystemService(NotificationManager::class.java).notify(fired.alert.id.hashCode(), n)
 }
 
+/** A notification that just opens the app. */
+internal fun showTextNotification(context: Context, id: String, title: String, text: String) {
+    if (!notificationsAllowed(context)) return
+    val nm = context.getSystemService(NotificationManager::class.java)
+    if (nm.getNotificationChannel(EVOLVE_CHANNEL) == null) {
+        nm.createNotificationChannel(
+            NotificationChannel(EVOLVE_CHANNEL, "Evolve runs", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "A search you started has finished"
+            },
+        )
+    }
+    val open = context.packageManager.getLaunchIntentForPackage(context.packageName)!!.apply {
+        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pending = PendingIntent.getActivity(context, id.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    val n = NotificationCompat.Builder(context, EVOLVE_CHANNEL)
+        .setSmallIcon(android.R.drawable.ic_popup_reminder)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setContentIntent(pending)
+        .setAutoCancel(true)
+        .build()
+    context.getSystemService(NotificationManager::class.java).notify(id.hashCode(), n)
+}
+
 /** Background pass: runs the due alerts with the app closed. Android runs periodic work at most every 15 minutes. */
 class AlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         if (!notificationsAllowed(applicationContext)) return Result.success() // keep alerts armed until allowed
         val http = createHttpClient()
         try {
-            val store = AlertStore(PreferencesStore(applicationContext))
+            val prefs = PreferencesStore(applicationContext)
+            io.github.damarxrider.tradebot.scripts.ScriptStore.ensureLoaded(prefs) // alerts may use script indicators
+            val store = AlertStore(prefs)
             val fired = AlertRunLock.withLock { store.runDue(createMarketData(http), System.currentTimeMillis()) }
             fired.forEach { showNotification(applicationContext, it) }
             if (store.load().none { it.enabled }) scheduleAlerts(applicationContext, false)
@@ -114,6 +143,14 @@ actual fun rememberAlertDelivery(): AlertDelivery {
     return remember(context, launcher) {
         object : AlertDelivery {
             override fun notify(fired: Fired) = showNotification(context, fired)
+            override fun notifyText(id: String, title: String, text: String) = showTextNotification(context, id, title, text)
+            override fun openSettings() {
+                context.startActivity(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
             override fun schedule(anyEnabled: Boolean) = scheduleAlerts(context, anyEnabled)
             override val allowed: Boolean get() = notificationsAllowed(context)
             override fun requestPermission(onResult: (Boolean) -> Unit) {

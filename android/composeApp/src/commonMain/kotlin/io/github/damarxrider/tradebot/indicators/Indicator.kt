@@ -173,7 +173,8 @@ abstract class Indicator internal constructor(
 
 /** Every ported indicator, for the chart's indicator list. */
 object Indicators {
-    val all: List<Indicator> = listOf(
+    /** The ported indicators. */
+    val builtIn: List<Indicator> = listOf(
         Sma, Ema, Rsi, Macd, Bollinger, MaCross, Atr, Stochastic, StochasticShortWaves, Donchian, Ichimoku, Halving,
         Volume, Obv, Vwap, Mfi, VolumeRatio,
         Adx, Supertrend, ParabolicSar, Keltner, Cci, WilliamsR, Roc, Momentum, Pivots, VolumeProfile, AnchoredVwap,
@@ -182,15 +183,33 @@ object Indicators {
         Funding, OpenInterest, OpenInterestChange, FearGreed, Mvrv, ActiveAddresses, NewsSentiment, ExchangeNetFlow,
     )
 
-    private val byId = all.associateBy { it.id }
+    private val byId = builtIn.associateBy { it.id }
+
+    /** Indicators from the user's scripts (Strategies → Scripts), by id. */
+    private val scripts = LinkedHashMap<String, Indicator>()
+
+    /** Built-in ones first, then the scripts'. */
+    val all: List<Indicator> get() = builtIn + scripts.values
 
     init {
-        check(byId.size == all.size) { "duplicate indicator ids" }
+        check(byId.size == builtIn.size) { "duplicate indicator ids" }
     }
 
-    operator fun get(id: String): Indicator = byId[id] ?: throw IllegalArgumentException("unknown indicator $id")
+    operator fun get(id: String): Indicator = find(id) ?: throw IllegalArgumentException("unknown indicator $id")
 
-    fun find(id: String): Indicator? = byId[id]
+    fun find(id: String): Indicator? = byId[id] ?: scripts[id]
+
+    fun isBuiltIn(id: String): Boolean = id in byId
+
+    /** Adds or replaces a script's indicator; built-in names can't be taken. */
+    fun register(indicator: Indicator) {
+        require(indicator.id !in byId) { "'${indicator.id}' is a built-in indicator; choose another name" }
+        scripts[indicator.id] = indicator
+    }
+
+    fun unregister(id: String) {
+        scripts.remove(id)
+    }
 
     fun inCategory(category: Category): List<Indicator> = all.filter { it.category == category }.sortedBy { it.id }
 }

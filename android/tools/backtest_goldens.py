@@ -144,6 +144,23 @@ def option_cases(df: pd.DataFrame) -> list[dict]:
     return out, masks
 
 
+def report_cases(df: pd.DataFrame) -> list[dict]:
+    """The report's extra numbers (report.py): drawdown, report_stats, regime_table and the trades CSV."""
+    from tradebot.algorithms.direction import directed
+    from tradebot.backtest import report as rp
+
+    out = []
+    for name, direction in (("sma_cross", "long"), ("rsi_threshold", "long_short")):
+        res = backtest(df, directed(ALGORITHMS.get(name)(), direction), fee=FEE, initial_capital=CAPITAL, slippage=SLIPPAGE)
+        table = rp.regime_table(res, df)
+        csv = rp.trades_frame(res).to_csv(index=False)
+        out.append({"name": name, "direction": direction, "drawdown": [num(x) for x in rp.drawdown_series(res.equity)],
+                    "stats": {k: num(v) for k, v in rp.report_stats(res.equity, res.trades).items()},
+                    "regimes": [{"regime": str(k), **{c: num(v) for c, v in row.items()}} for k, row in table.iterrows()],
+                    "csv_lines": csv.splitlines()[:3], "csv_rows": len(csv.splitlines())})
+    return out
+
+
 def main():
     df = candles()
     out = {
@@ -165,6 +182,7 @@ def main():
     out["month_starts"] = [bool(x) for x in bl.month_starts(df.index)]
     out["fitness"] = fitness_cases(df)
     out["options"], out["masks"] = option_cases(df)
+    out["report"] = report_cases(df)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(out) + "\n", encoding="utf-8")
     print(f"wrote {OUT}")

@@ -46,6 +46,23 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
     var quoteError by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * A backtest's trades shown on the chart (the desktop's "Show on chart"): the symbol and timeframe they belong
+     * to, and per trade its entry and exit time (epoch ms), side and return.
+     */
+    var backtestTrades by mutableStateOf<BacktestMarks?>(null)
+
+    /** Charts [report]'s symbol and timeframe with its trades marked. */
+    fun showTrades(report: io.github.damarxrider.tradebot.backtest.BacktestReport) {
+        val c = report.candles
+        backtestTrades = BacktestMarks(
+            report.symbol, report.timeframe, report.strategy.displayName,
+            report.result.trades.map { t -> TradeMark(c[t.entry].time, c[t.exit].time, t.long, t.ret) },
+        )
+        chart(infoFor(report.symbol))
+        chooseTimeframe(report.timeframe)
+    }
+
     /** The compact picker sheet (variant C) is open. */
     var pickerOpen by mutableStateOf(false)
 
@@ -108,3 +125,9 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
         const val KEY_TIMEFRAME = "chart.timeframe"
     }
 }
+
+/** One backtest trade on the chart. */
+data class TradeMark(val entry: Long, val exit: Long, val long: Boolean, val ret: Double)
+
+/** A backtest's trades for the chart of [symbol] on [timeframe], from [strategy]. */
+data class BacktestMarks(val symbol: String, val timeframe: Timeframe, val strategy: String, val trades: List<TradeMark>)

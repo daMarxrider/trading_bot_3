@@ -30,6 +30,8 @@ class TtlCache<K, V>(private val ttlMillis: Long, private val clock: () -> Long,
         while (entries.size > maxEntries) entries.remove(entries.keys.first())
     }
 
+    suspend fun clear(): Unit = mutex.withLock { entries.clear() }
+
     /** The cached value, or [load]'s result (stored). Loads run outside the lock, so two callers may both load. */
     suspend fun getOrLoad(key: K, load: suspend () -> V): V = get(key) ?: load().also { put(key, it) }
 }
@@ -43,6 +45,14 @@ class CachedMarketData(
     private val quotes = TtlCache<String, Quote>(QUOTES_TTL_MS, clock)
     private val books = TtlCache<String, OrderBook>(BOOK_TTL_MS, clock, maxEntries = 8)
     private val searches = TtlCache<String, List<SymbolInfo>>(SEARCH_TTL_MS, clock, maxEntries = 64)
+
+    /** Forgets every cached answer (Settings → Cached data). */
+    suspend fun clear() {
+        candles.clear()
+        quotes.clear()
+        books.clear()
+        searches.clear()
+    }
 
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
         candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) }

@@ -8,7 +8,8 @@ class NavigationTest {
     @Test
     fun groupsAndTabOrderMatchTheMockup() {
         assertEquals(listOf("Markets", "Strategies", "Account"), NavGroup.entries.map { it.label })
-        assertEquals(listOf("Chart", "Screener", "Scanner", "Pairs", "News"), NavGroup.Markets.pages.map { it.label })
+        // the mockup's five plus Calendar, the phone's home for the desktop's `tradebot calendar`
+        assertEquals(listOf("Chart", "Screener", "Scanner", "Pairs", "News", "Calendar"), NavGroup.Markets.pages.map { it.label })
         assertEquals(listOf("Backtest", "Evolve", "Basket", "Scripts"), NavGroup.Strategies.pages.map { it.label })
         assertEquals(listOf("Bots", "Portfolio", "Journal"), NavGroup.Account.pages.map { it.label })
     }

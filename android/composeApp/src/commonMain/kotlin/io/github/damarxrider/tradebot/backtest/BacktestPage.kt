@@ -5,6 +5,7 @@ package io.github.damarxrider.tradebot.backtest
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,14 +73,17 @@ import kotlinx.coroutines.launch
 
 /** The Backtest page: mockup A's setup form, then B's report (with C's Monte Carlo as a tab). */
 @Composable
-fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier) {
+fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier = Modifier, onShowChart: () -> Unit = {}) {
     if (state.optimizeOpen) {
-        OptimizeView(state, modifier)
+        OptimizeView(state, modifier, markets)
         return
     }
     val report = state.report
     if (state.reportOpen && report != null) {
-        ReportView(state, report, modifier)
+        ReportView(state, report, modifier, onShowChart = {
+            markets.showTrades(report)
+            onShowChart()
+        })
         return
     }
     SetupForm(state, markets, modifier)
@@ -174,7 +178,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
 }
 
 @Composable
-private fun Field(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
+internal fun Field(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
@@ -191,7 +195,7 @@ private fun Field(label: String, value: String, options: List<String>, onPick: (
 }
 
 @Composable
-private fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+internal fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -200,12 +204,32 @@ private fun ChipRow(labels: List<String>, selected: Int, onSelect: (Int) -> Unit
     }
 }
 
+/** The glossary's explanation of the chosen option, under its chips (the desktop shows it as a tooltip). */
+@Composable
+internal fun GlossaryNote(key: String) {
+    io.github.damarxrider.tradebot.glossary.Glossary.explain(key)?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label)
+    }
+}
+
 /** "+84.2 %" style KPI with the triangle and colour of [ChangeText]. */
 @Composable
 private fun Kpi(label: String, modifier: Modifier, content: @Composable () -> Unit) {
     val colors = LocalTradebotColors.current
+    // a tile whose label the glossary knows explains itself when tapped (the desktop shows it as a tooltip)
+    val help = io.github.damarxrider.tradebot.glossary.Glossary.explainLabel(label)
+    var open by remember { mutableStateOf(false) }
+    if (open && help != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(label) },
+            text = { Text(help) },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text("OK") } },
+        )
+    }
     Column(
-        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(12.dp),
+        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            .let { if (help != null) it.clickable(onClickLabel = "Explain $label") { open = true } else it }.padding(12.dp),
     ) {
         Text(label, color = colors.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
         content()
@@ -213,7 +237,7 @@ private fun Kpi(label: String, modifier: Modifier, content: @Composable () -> Un
 }
 
 @Composable
-private fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
+internal fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -225,15 +249,15 @@ private fun KpiGrid(items: List<Pair<String, @Composable () -> Unit>>) {
 }
 
 @Composable
-private fun Big(text: String) =
+internal fun Big(text: String) =
     Text(text, color = LocalTradebotColors.current.text, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
 
 @Composable
-private fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 1, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold))
+internal fun BigChange(fraction: Double) = ChangeText(fraction * 100, decimals = 1, style = LocalTradebotType.current.title.copy(fontWeight = FontWeight.SemiBold))
 
 /** Mockup B: KPIs, equity against both baselines, then Trades / Monte Carlo / Monthly. */
 @Composable
-private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifier) {
+private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifier, onShowChart: () -> Unit) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     PlatformBackHandler(enabled = true) { state.reportOpen = false }
@@ -276,11 +300,12 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
                     color = colors.muted,
                     style = type.label,
                 )
-                FixedTabs(listOf("Trades", "Monte Carlo", "Monthly"), tab, onSelect = { tab = it })
+                FixedTabs(listOf("Trades", "Monte Carlo", "Monthly", "More"), tab, onSelect = { tab = it })
                 when (tab) {
                     0 -> TradesTab(r)
                     1 -> MonteCarloTab(r)
-                    else -> MonthlyTab(r)
+                    2 -> MonthlyTab(r)
+                    else -> MoreTab(r, onShowChart)
                 }
                 Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             }
@@ -288,10 +313,10 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
     }
 }
 
-private fun signedPct(v: Double) = if (v.isNaN()) "—" else (if (v >= 0) "+" else "−") + formatFixed(kotlin.math.abs(v) * 100, 1) + " %"
+internal fun signedPct(v: Double) = if (v.isNaN()) "—" else (if (v >= 0) "+" else "−") + formatFixed(kotlin.math.abs(v) * 100, 1) + " %"
 
 @Composable
-private fun Legend(items: List<Pair<String, androidx.compose.ui.graphics.Color>>) {
+internal fun Legend(items: List<Pair<String, androidx.compose.ui.graphics.Color>>) {
     FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         items.forEach { (label, color) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -422,7 +447,7 @@ private fun MonthlyTab(r: BacktestReport) {
  * candles, then the winner on the remaining 30 % it never saw. Leaving the screen stops a running search.
  */
 @Composable
-private fun OptimizeView(state: BacktestState, modifier: Modifier) {
+private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: MarketsState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val scope = rememberCoroutineScope()
@@ -444,10 +469,14 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier) {
             )
             SubHeader("Method")
             ChipRow(SearchMethod.entries.map { it.label }, state.method.ordinal) { state.method = SearchMethod.entries[it] }
+            GlossaryNote(state.method.key)
             SubHeader("Score")
             ChipRow(Objective.entries.map { it.label }, state.objective.ordinal) { state.objective = Objective.entries[it] }
+            GlossaryNote(state.objective.key)
             SubHeader("Effort")
             ChipRow(Effort.entries.map { "${it.label} · ${it.population}×${it.generations}" }, state.effort.ordinal) { state.effort = Effort.entries[it] }
+            MoreSearchOptions(state, markets)
+            state.phase?.let { Text(it, Modifier.padding(start = 16.dp, top = 12.dp), color = colors.text, style = type.label) }
             state.progress?.let { (gen, best, history) ->
                 val total = state.effort.generations
                 Text(
@@ -468,11 +497,14 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier) {
             }
             state.optimizeError?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             state.optimization?.let { r -> OptimizationCard(state, r) }
+            state.multiResult?.let { MultiCard(it, state.objective) }
+            state.walkResult?.let { WalkForwardCard(state, it) }
+            state.metaResult?.let { MetaCard(state, it) }
         }
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.optimizing) {
                 OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Stop") }
-            } else if (state.optimization == null) {
+            } else if (state.optimization == null && state.walkResult == null && state.metaResult == null) {
                 Button(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.weight(1f).height(48.dp)) {
                     Icon(TbIcons.Play, null, Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -583,4 +615,184 @@ private fun NumberField(
         keyboardOptions = KeyboardOptions(keyboardType = if (integer) KeyboardType.Number else KeyboardType.Decimal),
         modifier = modifier,
     )
+}
+
+/**
+ * The desktop report's other parts: the underwater curve, the statistics the KPIs lack, the per-regime table
+ * (#168), and the exports (the trade list as CSV, the self-contained HTML report) through Android's share sheet.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MoreTab(r: BacktestReport, onShowChart: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val share = io.github.damarxrider.tradebot.news.rememberShareText()
+    val o = remember(r) { io.github.damarxrider.tradebot.studies.toOhlc(r.candles) }
+    val dd = remember(r) { drawdownSeries(r.result.equity) }
+    val stats = remember(r) { reportStats(r.result.equity, o.time!!, r.result.trades) }
+    val regimes = remember(r) { regimeTable(o, r.result) }
+    Column(Modifier.fillMaxWidth()) {
+        // wraps on a narrow phone instead of squeezing the last button
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OutlinedButton(onClick = onShowChart) { Text("Show on chart") }
+            OutlinedButton(onClick = { share(tradesCsv(r.result, o.time!!)) }) { Text("Share trades CSV") }
+            OutlinedButton(onClick = { share(htmlReport(r.result, o, "${r.strategy.displayName} · ${r.symbol}", regimes)) }) { Text("Share HTML report") }
+        }
+        Text("Underwater: worst ${formatFixed((dd.minOrNull() ?: 0.0) * 100, 1)} %", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
+        LineChart(listOf(dd to colors.down), Modifier.fillMaxWidth().height(120.dp), description = "Drawdown from the running peak", labelWidth = 56.dp)
+        stats.rows.forEach { (k, v) ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(k.replaceFirstChar { it.uppercase() }, Modifier.weight(1f), color = colors.muted, style = type.body)
+                Text(v, color = colors.text, style = type.figure)
+            }
+        }
+        SubHeader("By market regime")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            listOf("Regime" to 1.6f, "Bars" to 0.8f, "Return" to 1f, "Sharpe" to 0.9f, "Win" to 0.8f).forEach { (h, w) ->
+                Text(h, Modifier.weight(w), color = colors.muted, style = type.label)
+            }
+        }
+        regimes.forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(row.regime, Modifier.weight(1.6f), color = colors.text, style = type.label)
+                Text(row.bars.toString(), Modifier.weight(0.8f), color = colors.text, style = type.label)
+                Box(Modifier.weight(1f)) { ChangeText(row.ret * 100, decimals = 1, style = type.label) }
+                Text(formatFixed(row.sharpe, 2), Modifier.weight(0.9f), color = colors.text, style = type.label)
+                Text(formatFixed(row.winRate * 100, 0) + " %", Modifier.weight(0.8f), color = colors.text, style = type.label)
+            }
+        }
+        Text(
+            "A bar counts in the regime known when its position was taken. Trades count where they were opened.",
+            Modifier.padding(16.dp),
+            color = colors.muted,
+            style = type.label,
+        )
+    }
+}
+
+/** Several symbols (#84), walk-forward (#89) and the meta-search (#90), as the desktop lab offers them. */
+@Composable
+private fun MoreSearchOptions(state: BacktestState, markets: MarketsState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val lists = markets.watchlists.lists
+    SubHeader("Symbols")
+    val names = listOf<String?>(null) + lists.map { it.name }
+    ChipRow(names.map { it?.let { n -> "List: $n" } ?: state.symbol }, names.indexOf(state.optimizeList).coerceAtLeast(0)) { i ->
+        state.optimizeList = names[i]
+        state.listSymbols = lists.firstOrNull { it.name == names[i] }?.symbols.orEmpty()
+    }
+    if (state.optimizeList != null) {
+        Text("One parameter set for all ${state.listSymbols.size} symbols, scored by:", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+        ChipRow(Aggregate.entries.map { it.label }, state.aggregate.ordinal) { state.aggregate = Aggregate.entries[it] }
+        GlossaryNote(state.aggregate.key)
+        val most = minOf(state.listSymbols.size, 5)
+        ChipRow((0..most).map { if (it == 0) "Any may lose to buy & hold" else "≥ $it beat buy & hold" }, state.minBeating.coerceAtMost(most)) { state.minBeating = it }
+        ChipRow(listOf("Each symbol's own range", "Common date range only"), if (state.alignDates) 1 else 0) { state.alignDates = it == 1 }
+    }
+    SubHeader("Walk-forward")
+    ChipRow(listOf("Off", "3 folds", "5 folds", "8 folds"), listOf(0, 3, 5, 8).indexOf(state.folds).coerceAtLeast(0)) { state.folds = listOf(0, 3, 5, 8)[it] }
+    if (state.folds > 0 || state.metaTries > 0) {
+        ChipRow(listOf("Rolling windows", "From first candle"), if (state.anchored) 1 else 0) { state.anchored = it == 1 }
+        ChipRow(listOf("No holdout", "Holdout 10 %", "Holdout 20 %"), listOf(0.0, 0.1, 0.2).indexOf(state.holdoutShare).coerceAtLeast(0)) {
+            state.holdoutShare = listOf(0.0, 0.1, 0.2)[it]
+        }
+    }
+    SubHeader("Meta-search")
+    ChipRow(listOf("Off", "4 tries", "8 tries", "16 tries"), listOf(0, 4, 8, 16).indexOf(state.metaTries).coerceAtLeast(0)) { state.metaTries = listOf(0, 4, 8, 16)[it] }
+    if (state.metaTries > 0) {
+        Text(
+            "Tunes population, generations" + (if (state.optimizeList != null) " and how many symbols must beat buy & hold" else "") +
+                ", ranked by walk-forward, then scores the winner once on the holdout. Slow: each try is a whole walk-forward.",
+            Modifier.padding(horizontal = 16.dp),
+            color = colors.muted,
+            style = type.secondary,
+        )
+    }
+}
+
+@Composable
+private fun ScoreRow(label: String, inSample: Double?, outSample: Double?, vs: Double?) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1.3f), color = colors.text, style = type.label)
+        Text(inSample?.let { formatFixed(it, 2) } ?: "—", Modifier.weight(1f), color = colors.muted, style = type.label)
+        Text(outSample?.let { formatFixed(it, 2) } ?: "—", Modifier.weight(1f), color = colors.text, style = type.label)
+        Box(Modifier.weight(1.2f)) { if (vs != null && vs.isFinite()) ChangeText(vs * 100, decimals = 1, style = type.label) else Text("—", style = type.label, color = colors.muted) }
+    }
+}
+
+@Composable
+private fun ScoreHeader(objective: Objective) {
+    val colors = LocalTradebotColors.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        listOf("" to 1.3f, "In" to 1f, "Out" to 1f, "vs B&H" to 1.2f).forEach { (h, w) -> Text(h, Modifier.weight(w), color = colors.muted, style = LocalTradebotType.current.label) }
+    }
+}
+
+/** Per symbol: the shared parameters' in- and out-of-sample score and the lead over buy & hold. */
+@Composable
+private fun MultiCard(r: MultiSymbolResult, objective: Objective) {
+    SubHeader("Per symbol (${r.aggregate.label.lowercase()} of ${r.perSymbol.size})")
+    ScoreHeader(objective)
+    r.perSymbol.forEach { (s, x) ->
+        ScoreRow(s, objectiveValue(x.train.metrics, objective), x.test?.let { objectiveValue(it.metrics, objective) }, x.test?.let { t -> x.testBuyHold?.let { t.xirr - it.xirr } })
+    }
+    if (r.skipped.isNotEmpty()) {
+        Text("Left out: " + r.skipped.entries.joinToString { "${it.key} (${it.value})" }, Modifier.padding(16.dp), color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label)
+    }
+}
+
+/** Every fold, the summary, the parameters' movement and the warnings (desktop walk-forward report). */
+@Composable
+private fun WalkForwardCard(state: BacktestState, r: WalkForwardResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Walk-forward · ${r.folds.size} folds, ${if (r.anchored) "anchored" else "rolling"}")
+    ScoreHeader(r.objective)
+    r.folds.forEach { f -> ScoreRow("Fold ${f.index + 1}", f.inSample, f.outOfSample, f.vsBuyHold) }
+    r.holdout?.let { h -> ScoreRow("Holdout", h.inSample, h.outOfSample, h.vsBuyHold) }
+    Text(
+        "Out of sample: mean ${r.mean?.let { formatFixed(it, 3) } ?: "—"} ± ${r.std?.let { formatFixed(it, 3) } ?: "—"}, median ${r.median?.let { formatFixed(it, 3) } ?: "—"}; " +
+            "beat buy & hold in ${r.beatsBuyHold} of ${r.folds.size} folds.",
+        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        color = colors.text,
+        style = type.secondary,
+    )
+    r.warnings().forEach { Text("Warning: $it", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.warn, style = type.secondary) }
+    OutlinedButton(onClick = { state.useOptimized() }, modifier = Modifier.padding(16.dp)) { Text("Use the latest fold's parameters") }
+}
+
+/** The tried combinations, ranked; the winner's holdout is the result (desktop meta-search report). */
+@Composable
+private fun MetaCard(state: BacktestState, r: MetaResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    SubHeader("Meta-search · ${r.trials.size} combinations")
+    r.trials.sortedByDescending { it.score ?: Double.NEGATIVE_INFINITY }.forEach { t ->
+        val s = t.settings
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)) {
+            Text("${s.population}×${s.generations}" + if (state.optimizeList != null) " · ≥${s.minBeating}" else "", Modifier.weight(1f), color = if (t == r.winner) colors.accent else colors.text, style = type.label)
+            Text(t.score?.let { formatFixed(it, 3) } ?: (t.error ?: "—"), Modifier.weight(1f), color = colors.text, style = type.label, maxLines = 1)
+        }
+    }
+    r.winner?.let { w ->
+        Text(
+            "Winner ${w.settings.population}×${w.settings.generations}: holdout ${r.holdoutScore?.let { formatFixed(it, 3) } ?: "—"} " +
+                "(walk-forward ${w.score?.let { formatFixed(it, 3) }}, ${r.lead?.let { formatFixed(it, 3) } ?: "—"} ahead of the median combination; some of that is luck).",
+            Modifier.padding(16.dp),
+            color = colors.text,
+            style = type.secondary,
+        )
+        OutlinedButton(onClick = {
+            state.effort = Effort.entries.minBy { kotlin.math.abs(it.population - w.settings.population) + kotlin.math.abs(it.generations - w.settings.generations) }
+            state.minBeating = w.settings.minBeating
+            state.useOptimized()
+        }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Use the winning settings") }
+    }
 }
