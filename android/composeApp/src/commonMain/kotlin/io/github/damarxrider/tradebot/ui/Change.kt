@@ -97,9 +97,9 @@ fun ChangeText(
     }
 }
 
-/** The mockup's `.tri`: 9 dp wide, 7 dp tall. */
+/** The mockup's `.tri`: 9 dp wide, 7 dp tall. Pair it with the up/down colour wherever a direction is shown. */
 @Composable
-private fun Triangle(pointsUp: Boolean, color: Color) {
+fun Triangle(pointsUp: Boolean, color: Color) {
     Canvas(Modifier.size(width = 9.dp, height = 7.dp)) {
         val path = Path().apply {
             if (pointsUp) {

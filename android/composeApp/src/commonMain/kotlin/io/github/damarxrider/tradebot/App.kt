@@ -15,6 +15,9 @@ import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.news.NewsPage
+import io.github.damarxrider.tradebot.scanner.ScanSetupScreen
+import io.github.damarxrider.tradebot.scanner.ScannerPage
+import io.github.damarxrider.tradebot.scanner.ScannerState
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
@@ -40,11 +43,21 @@ fun App() {
     val store = rememberKeyValueStore()
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
+    val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     TradebotTheme(theme) {
         Box(Modifier.fillMaxSize()) {
             AppShell(themeChoice = theme, onThemeChoice = { theme = it }) { page, modifier, openPage ->
                 when (page) {
                     Page.Chart -> ChartPage(markets, studies, modifier)
+                    Page.Scanner -> ScannerPage(
+                        scanner,
+                        markets,
+                        onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        },
+                        modifier = modifier,
+                    )
                     Page.News -> NewsPage(
                         onOpenSymbol = { symbol ->
                             markets.chart(markets.infoFor(symbol))
@@ -59,6 +72,7 @@ fun App() {
             }
             // Full screens cover the whole shell, as in the mockups (no app bar or navigation bar).
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
+            if (scanner.setupOpen) ScanSetupScreen(scanner, markets.watchlists)
             if (studies.listOpen) ActiveStudiesScreen(studies)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
