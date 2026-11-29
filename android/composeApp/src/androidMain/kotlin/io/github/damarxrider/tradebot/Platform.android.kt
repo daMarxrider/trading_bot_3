@@ -124,6 +124,16 @@ actual fun rememberOpenTextFile(onText: (String?) -> Unit): () -> Unit {
 }
 
 @Composable
+actual fun rememberPinWidget(): (() -> Unit)? {
+    val context = LocalContext.current
+    return remember(context) {
+        val manager = context.getSystemService(android.appwidget.AppWidgetManager::class.java)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O || manager?.isRequestPinAppWidgetSupported != true) null
+        else ({ manager.requestPinAppWidget(android.content.ComponentName(context, io.github.damarxrider.tradebot.widget.WatchlistWidgetReceiver::class.java), null, null) })
+    }
+}
+
+@Composable
 actual fun rememberAppVersion(): String {
     val context = LocalContext.current
     return remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "" }

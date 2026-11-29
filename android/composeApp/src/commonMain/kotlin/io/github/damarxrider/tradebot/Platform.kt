@@ -45,6 +45,10 @@ expect fun rememberAuthenticator(): Authenticator
 @Composable
 expect fun rememberOpenTextFile(onText: (String?) -> Unit): () -> Unit
 
+/** Asks the launcher to add the watchlist widget to the home screen; null where the launcher can't. */
+@Composable
+expect fun rememberPinWidget(): (() -> Unit)?
+
 /** The app's version name ("2.21.0"). */
 @Composable
 expect fun rememberAppVersion(): String

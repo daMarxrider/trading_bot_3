@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -109,7 +110,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
         SettingsPage.About -> "About"
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(title, lead = { IconButton(onClick = back) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 when (screen) {
@@ -179,6 +180,9 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         settings.riskAccepted?.let { "Risk notice accepted ${formatTime(it, TimeStyle.Date)}" } ?: "Risk notice not accepted yet",
         { settings.screen = SettingsPage.LiveTrading }, { Chevron() },
     )
+    io.github.damarxrider.tradebot.rememberPinWidget()?.let { pin ->
+        Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
+    }
     Row(TbIcons.Search, "Glossary", "What the metrics and terms mean, in plain words", { settings.screen = SettingsPage.Glossary }, { Chevron() })
     Row(TbIcons.Info, "About", "v$version · GPL-3.0-or-later · not financial advice", { settings.screen = SettingsPage.About }, { Chevron() })
 }
