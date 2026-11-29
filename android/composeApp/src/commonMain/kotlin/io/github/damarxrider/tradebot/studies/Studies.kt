@@ -20,14 +20,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-/**
- * Indicators the chart can't draw yet: their outputs are markers (candlestick patterns) or alert flags only
- * (regime), not lines. The search sheet leaves them out until the chart draws markers.
- */
-val MARKER_ONLY_INDICATORS = setOf("candles", "regime")
-
-/** Indicators offered by the search sheet. */
-val chartIndicators: List<Indicator> get() = Indicators.all.filter { it.id !in MARKER_ONLY_INDICATORS && it.plotOutputs.isNotEmpty() }
+/** Indicators offered by the search sheet: everything the chart draws (lines, pattern labels, bands, shades). */
+val chartIndicators: List<Indicator> get() = Indicators.all.filter { it.drawable }
 
 /**
  * One indicator on a chart. [key] tells two studies of the same indicator apart; [params] holds only values that
@@ -113,7 +107,7 @@ data class ChartStudies(val studies: List<Study> = emptyList()) {
                 Json.parseToJsonElement(text).jsonArray.mapNotNull { element ->
                     val o = element as? JsonObject ?: return@mapNotNull null
                     val id = o.string("id") ?: return@mapNotNull null
-                    val indicator = Indicators.find(id)?.takeIf { id !in MARKER_ONLY_INDICATORS } ?: return@mapNotNull null
+                    val indicator = Indicators.find(id)?.takeIf { it.drawable } ?: return@mapNotNull null
                     val params = readParams(indicator, o["params"]) ?: return@mapNotNull null
                     val key = (o["key"] as? JsonPrimitive)?.longOrNull?.takeIf { seen.add(it) } ?: return@mapNotNull null
                     val color = ((o["color"] as? JsonPrimitive)?.intOrNull ?: 0).mod(SERIES_COLORS)
@@ -165,7 +159,7 @@ class StudyStore(private val store: KeyValueStore) {
                 val o = element as? JsonObject ?: return@mapNotNull null
                 val name = o.string("name")?.ifBlank { null } ?: return@mapNotNull null
                 val id = o.string("id") ?: return@mapNotNull null
-                val indicator = Indicators.find(id)?.takeIf { id !in MARKER_ONLY_INDICATORS } ?: return@mapNotNull null
+                val indicator = Indicators.find(id)?.takeIf { it.drawable } ?: return@mapNotNull null
                 val params = readParams(indicator, o["params"]) ?: return@mapNotNull null
                 Loadout(name, id, params, ((o["color"] as? JsonPrimitive)?.intOrNull ?: 0).mod(ChartStudies.SERIES_COLORS))
             }.distinctBy { it.name }

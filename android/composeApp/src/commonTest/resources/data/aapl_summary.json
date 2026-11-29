@@ -1,0 +1,137 @@
+{
+ "quoteSummary": {
+  "result": [
+   {
+    "price": {
+     "longName": "Apple Inc.",
+     "shortName": "Apple Inc.",
+     "currency": "USD",
+     "regularMarketPrice": {
+      "raw": 358.54,
+      "fmt": "358.54"
+     },
+     "marketCap": {
+      "raw": 5210368901120,
+      "fmt": "5.21T",
+      "longFmt": "5,210,368,901,120.00"
+     }
+    },
+    "summaryDetail": {
+     "trailingPE": {
+      "raw": 39.61768,
+      "fmt": "39.62"
+     },
+     "forwardPE": {
+      "raw": 33.91177,
+      "fmt": "33.91"
+     },
+     "dividendRate": {
+      "raw": 1.08,
+      "fmt": "1.08"
+     },
+     "trailingAnnualDividendRate": {
+      "raw": 1.06,
+      "fmt": "1.06"
+     },
+     "trailingAnnualDividendYield": {
+      "raw": 0.002981045,
+      "fmt": "0.30%"
+     },
+     "marketCap": {
+      "raw": 5210368901120,
+      "fmt": "5.21T",
+      "longFmt": "5,210,368,901,120"
+     },
+     "priceToSalesTrailing12Months": {
+      "raw": 10.881368,
+      "fmt": "10.88"
+     },
+     "previousClose": {
+      "raw": 355.58,
+      "fmt": "355.58"
+     }
+    },
+    "financialData": {
+     "currentPrice": {
+      "raw": 358.54,
+      "fmt": "358.54"
+     },
+     "profitMargins": {
+      "raw": 0.27604,
+      "fmt": "27.60%"
+     },
+     "operatingMargins": {
+      "raw": 0.33009997,
+      "fmt": "33.01%"
+     },
+     "revenueGrowth": {
+      "raw": 0.117,
+      "fmt": "11.70%"
+     },
+     "earningsGrowth": {
+      "raw": 0.141,
+      "fmt": "14.10%"
+     }
+    },
+    "defaultKeyStatistics": {
+     "forwardPE": {
+      "raw": 33.91177,
+      "fmt": "33.91"
+     },
+     "profitMargins": {
+      "raw": 0.27604,
+      "fmt": "27.60%"
+     }
+    },
+    "assetProfile": {
+     "sector": "Technology"
+    },
+    "calendarEvents": {
+     "earnings": {
+      "earningsDate": [
+       {
+        "raw": 1801170000,
+        "fmt": "2027-01-28"
+       }
+      ]
+     },
+     "exDividendDate": {
+      "raw": 1794441600,
+      "fmt": "2026-11-12"
+     }
+    },
+    "earnings": {
+     "earningsChart": {
+      "quarterly": [
+       {
+        "reportedDate": {
+         "raw": 1769722200,
+         "fmt": "2026-01-29"
+        }
+       },
+       {
+        "reportedDate": {
+         "raw": 1777581000,
+         "fmt": "2026-04-30"
+        }
+       },
+       {
+        "reportedDate": {
+         "raw": 1785443428,
+         "fmt": "2026-07-30"
+        }
+       },
+       {
+        "reportedDate": {
+         "raw": 1793655000,
+         "fmt": "2026-11-02"
+        }
+       }
+      ]
+     }
+    }
+   }
+  ],
+  "error": null
+ }
+}

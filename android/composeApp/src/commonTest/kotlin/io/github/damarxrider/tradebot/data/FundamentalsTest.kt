@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.data
+
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.indicators.readTestResource
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Parsing Yahoo's quoteSummary and chart events (fixtures: trimmed real AAPL responses of 2026-11-29). */
+class FundamentalsTest {
+    private val summaryText = readTestResource("data/aapl_summary.json")
+    private val chartText = readTestResource("data/aapl_chart.json")
+    private val summary = Json.parseToJsonElement(summaryText).jsonObject.getValue("quoteSummary").jsonObject.getValue("result").jsonArray[0].jsonObject
+    private val chartEvents = Json.parseToJsonElement(chartText).jsonObject.getValue("chart").jsonObject.getValue("result").jsonArray[0].jsonObject.getValue("events").jsonObject
+
+    private class MapStore : KeyValueStore {
+        val map = mutableMapOf<String, String>()
+        override fun get(key: String) = map[key]
+        override fun put(key: String, value: String) { map[key] = value }
+    }
+
+    @Test
+    fun fundamentalsFollowTheDesktopRules() {
+        val f = FundamentalsParser.parseFundamentals(summary)
+        assertEquals("Apple Inc.", f.name)
+        assertEquals("Technology", f.sector)
+        assertEquals("USD", f.currency)
+        assertEquals(39.61768, f.pe)
+        assertEquals(33.91177, f.forwardPe)
+        assertEquals(10.881368, f.ps)
+        assertEquals(0.27604, f.profitMargin)
+        assertEquals(0.117, f.revenueGrowth)
+        assertEquals(1.08 / 358.54, f.dividendYield) // dividend rate over the current price, as parse_info
+        assertEquals(5_210_368_901_120.0, f.marketCap)
+    }
+
+    @Test
+    fun aLossMakingCompanyHasNoPe() {
+        val loss = Json.parseToJsonElement("""{"summaryDetail": {"trailingPE": {"raw": -12.0}}}""").jsonObject
+        assertEquals(null, FundamentalsParser.parseFundamentals(loss).pe)
+        assertFalse(FundamentalsParser.parseFundamentals(Json.parseToJsonElement("{}").jsonObject).hasData)
+    }
+
+    @Test
+    fun eventsCombineEarningsSplitsAndDividends() {
+        val events = FundamentalsParser.combine(FundamentalsParser.parseSummaryEvents(summary), FundamentalsParser.parseChartEvents(chartEvents))
+        val earnings = events.filter { it.kind == "earnings" }.map { it.day.toString() }
+        assertEquals(listOf("2026-01-29", "2026-04-30", "2026-07-30", "2026-11-02", "2027-01-28"), earnings)
+        val splits = events.filter { it.kind == "split" }
+        assertEquals(listOf("Split 2:1", "Split 2:1", "Split 2:1", "Split 7:1", "Split 4:1"), splits.map { it.label })
+        assertEquals("2020-08-31", splits.last().day.toString())
+        val dividends = events.filter { it.kind == "dividend" }
+        // the summary's ex-dividend date (2026-11-12) has passed, so the chart lists it with its amount: listed once
+        assertEquals(93, dividends.size)
+        assertEquals(listOf("Ex-dividend 0.27"), dividends.filter { it.day.toString() == "2026-11-12" }.map { it.label })
+        assertTrue(events.zipWithNext().all { (a, b) -> a.day <= b.day })
+    }
+
+    @Test
+    fun anExDividendDayWithAKnownAmountIsListedOnce() {
+        val day = Day(2026, 5, 11)
+        val summaryOnly = listOf(CorporateEvent(day, "dividend", "Ex-dividend"))
+        val chart = listOf(CorporateEvent(day, "dividend", "Ex-dividend 0.26", 0.26))
+        assertEquals(chart, FundamentalsParser.combine(summaryOnly, chart))
+    }
+
+    @Test
+    fun reverseSplitsAreLabelledAsOnTheDesktop() {
+        val events = Json.parseToJsonElement("""{"splits": {"1": {"date": 1600000000, "numerator": 1, "denominator": 10}}}""").jsonObject
+        assertEquals("Reverse split 1:10", FundamentalsParser.parseChartEvents(events).single().label)
+    }
+
+    @Test
+    fun cryptoAndIndicesHaveNoFundamentals() {
+        assertFalse(FundamentalsParser.supported("BTC/USDT"))
+        assertFalse(FundamentalsParser.supported("KO:PEP"))
+        assertFalse(FundamentalsParser.supported("^GSPC"))
+        assertTrue(FundamentalsParser.supported("SAP.DE"))
+    }
+
+    @Test
+    fun theClientGetsACrumbThenCachesTheSnapshotForADay() = runTest {
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            when {
+                request.url.host == "fc.yahoo.com" -> respond("", HttpStatusCode.NotFound, headersOf(HttpHeaders.SetCookie, "A3=abc; Domain=.yahoo.com; Path=/"))
+                request.url.encodedPath.endsWith("getcrumb") -> {
+                    assertEquals("A3=abc", request.headers[HttpHeaders.Cookie])
+                    respond("crumb123")
+                }
+                "quoteSummary" in request.url.encodedPath -> {
+                    assertEquals("crumb123", request.url.parameters["crumb"])
+                    respond(summaryText, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> respond(chartText, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        val store = MapStore()
+        var now = 1_800_000_000_000L
+        val client = FundamentalsClient(HttpClient(engine), store, { now })
+        val first = client.load("AAPL")
+        assertEquals("", first.error)
+        assertEquals("Apple Inc.", first.fundamentals.name)
+        assertEquals(4, calls)
+        now += 3_600_000
+        val cached = client.load("AAPL")
+        assertEquals(4, calls) // from the cache
+        assertEquals(first.fundamentals, cached.fundamentals)
+        assertEquals(first.events, cached.events)
+        now += FundamentalsClient.CACHE_MILLIS
+        client.load("AAPL")
+        assertEquals(6, calls) // a day on: fetched again, the session reused
+    }
+
+    @Test
+    fun aFailedFetchSaysWhyAndKeepsAnOldSnapshot() = runTest {
+        val down = HttpClient(MockEngine { respond("", HttpStatusCode.ServiceUnavailable) })
+        val snap = FundamentalsClient(down, MapStore(), { 0L }).load("AAPL")
+        assertTrue(snap.error.isNotEmpty())
+        assertFalse(snap.fundamentals.hasData)
+    }
+}

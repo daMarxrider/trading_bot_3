@@ -3,6 +3,11 @@ package io.github.damarxrider.tradebot.indicators
 
 import kotlin.math.abs
 
+private val CANDLE_LABELS: Map<Int, String> = mapOf(
+    1 to "▲ Ham", 2 to "▲ Eng", 3 to "▲ MStar", 4 to "▲ 3WS", 5 to "▲ Har", 6 to "▲ Pierce", 7 to "▲ Twz",
+    -1 to "▼ Star", -2 to "▼ Eng", -3 to "▼ EStar", -4 to "▼ 3BC", -5 to "▼ Har", -6 to "▼ Cloud", -7 to "▼ Twz",
+)
+
 /**
  * Candlestick patterns, as the desktop's `candles` indicator (`tradebot.analysis.patterns.candlestick`). Every
  * pattern is an alert output (0/1 per bar); `pattern` is the marker code of the strongest match on the bar
@@ -39,6 +44,9 @@ object Candles : Indicator(
         "tweezer_top" to "tweezer top (green then red candle with the same high, after a rise)",
     ),
     hidden = listOf("anchor"),
+    labels = mapOf("pattern" to CANDLE_LABELS),
+    labelAnchor = "anchor",
+    labelSigns = true,
 ) {
     /** Marker code per pattern; where several match on one bar the first here wins (the stronger patterns first). */
     val CODES: Map<String, Int> = linkedMapOf(
@@ -49,10 +57,7 @@ object Candles : Indicator(
     )
 
     /** Marker text per code; the triangle pairs the up / down colour with a shape. */
-    val LABELS: Map<Int, String> = mapOf(
-        1 to "▲ Ham", 2 to "▲ Eng", 3 to "▲ MStar", 4 to "▲ 3WS", 5 to "▲ Har", 6 to "▲ Pierce", 7 to "▲ Twz",
-        -1 to "▼ Star", -2 to "▼ Eng", -3 to "▼ EStar", -4 to "▼ 3BC", -5 to "▼ Har", -6 to "▼ Cloud", -7 to "▼ Twz",
-    )
+    val LABELS: Map<Int, String> get() = CANDLE_LABELS
 
     val BULLISH = listOf("hammer", "bull_engulfing", "morning_star", "three_white_soldiers", "bull_harami", "piercing", "tweezer_bottom")
     val BEARISH = listOf("shooting_star", "bear_engulfing", "evening_star", "three_black_crows", "bear_harami", "dark_cloud", "tweezer_top")

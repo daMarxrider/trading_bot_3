@@ -49,7 +49,9 @@ class BacktestGoldenTest {
     @Test
     fun everyStrategyMatchesTheDesktop() {
         val cases = golden["strategies"].list().map { it.obj() }
-        assertEquals(Strategies.all.map { it.id }.toSet(), cases.map { it["name"] }.toSet(), "every phone strategy is checked")
+        // elliott_wave and the pool have their own desktop goldens in ComboTest (combos.json)
+        val elsewhere = setOf("elliott_wave", "pool")
+        assertEquals(Strategies.builtIn.map { it.id }.toSet() - elsewhere, cases.map { it["name"] }.toSet(), "every phone strategy is checked")
         for (c in cases) {
             val strategy = Strategies[c["name"] as String]
             val params = c["params"].obj().mapValues { it.value as Double }

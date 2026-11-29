@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.data.FundamentalsClient
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -70,7 +71,7 @@ private const val BOOK_REFRESH_MS = 3_000L
 private const val BOOK_LEVELS = 20
 private const val FLING_VELOCITY = 1_200f
 
-enum class InfoTab(val label: String) { Watchlist("Watchlist"), Depth("Depth"), News("News") }
+enum class InfoTab(val label: String) { Watchlist("Watchlist"), Depth("Depth"), News("News"), Info("Info") }
 
 /** Where the sheet rests: [peek] (handle and tabs), half the page, or nearly all of it. */
 internal fun sheetStops(peek: Float, max: Float): List<Float> = listOf(peek, max * 0.55f, max * 0.92f).map { it.coerceAtLeast(peek) }
@@ -83,12 +84,19 @@ internal fun settleStop(height: Float, velocity: Float, stops: List<Float>): Flo
 }
 
 /**
- * Mockup "chart" C: the desktop's info sidebar as a peeking bottom sheet with Watchlist, Depth and News tabs.
+ * Mockup "chart" C: the desktop's info sidebar as a peeking bottom sheet with Watchlist, Depth, News and Info tabs.
  * Drag the handle or the tabs between the stops; tapping a tab while it peeks opens it to half height. The height is
  * read only during layout, so dragging doesn't recompose the content.
  */
 @Composable
-fun InfoSheet(state: MarketsState, peek: Dp, maxHeight: Dp, onOpenNews: (NewsItem) -> Unit, modifier: Modifier = Modifier) {
+fun InfoSheet(
+    state: MarketsState,
+    fundamentals: FundamentalsClient,
+    peek: Dp,
+    maxHeight: Dp,
+    onOpenNews: (NewsItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalTradebotColors.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -139,6 +147,7 @@ fun InfoSheet(state: MarketsState, peek: Dp, maxHeight: Dp, onOpenNews: (NewsIte
                     changeSince = remember(state) { state.priceChangeSince() },
                     onOpenItem = onOpenNews,
                 )
+                InfoTab.Info -> InfoPanel(state.symbol.symbol, fundamentals, active = open)
             }
         }
     }
