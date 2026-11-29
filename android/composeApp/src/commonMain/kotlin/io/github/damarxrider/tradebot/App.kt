@@ -4,12 +4,15 @@ package io.github.damarxrider.tradebot
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import io.github.damarxrider.tradebot.alerts.AlertTicker
@@ -19,6 +22,30 @@ import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
 import io.github.damarxrider.tradebot.backtest.BacktestPage
 import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.chart.ChartPage
+import io.github.damarxrider.tradebot.calendar.CalendarPage
+import io.github.damarxrider.tradebot.calendar.CalendarState
+import io.github.damarxrider.tradebot.scripts.ScriptEditor
+import io.github.damarxrider.tradebot.scripts.ScriptStore
+import io.github.damarxrider.tradebot.scripts.ScriptsPage
+import io.github.damarxrider.tradebot.scripts.ScriptsState
+import io.github.damarxrider.tradebot.account.Journal
+import io.github.damarxrider.tradebot.account.JournalPage
+import io.github.damarxrider.tradebot.account.JournalState
+import io.github.damarxrider.tradebot.account.OrderState
+import io.github.damarxrider.tradebot.account.OrderTicket
+import io.github.damarxrider.tradebot.account.PortfolioPage
+import io.github.damarxrider.tradebot.account.PortfolioState
+import io.github.damarxrider.tradebot.account.TradeDetail
+import io.github.damarxrider.tradebot.brokers.BrokerKeys
+import io.github.damarxrider.tradebot.data.CachedMarketData
+import io.github.damarxrider.tradebot.settings.AppSettings
+import io.github.damarxrider.tradebot.settings.SettingsDeps
+import io.github.damarxrider.tradebot.settings.SettingsPage
+import io.github.damarxrider.tradebot.settings.SettingsScreen
+import io.github.damarxrider.tradebot.backtest.BasketPage
+import io.github.damarxrider.tradebot.backtest.BasketState
+import io.github.damarxrider.tradebot.evolve.EvolvePage
+import io.github.damarxrider.tradebot.evolve.EvolveState
 import io.github.damarxrider.tradebot.chart.ChartSettings
 import io.github.damarxrider.tradebot.chart.DrawingStore
 import io.github.damarxrider.tradebot.chart.DrawingsState
@@ -43,6 +70,9 @@ import io.github.damarxrider.tradebot.pairs.PairsState
 import io.github.damarxrider.tradebot.shell.AppShell
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
+import io.github.damarxrider.tradebot.shell.EXPANDED_WIDTH
+import io.github.damarxrider.tradebot.shell.Readable
+import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.studies.ActiveStudiesScreen
 import io.github.damarxrider.tradebot.studies.StudiesState
 import io.github.damarxrider.tradebot.studies.StudyFormScreen
@@ -52,7 +82,6 @@ import io.github.damarxrider.tradebot.symbols.SymbolSearchScreen
 import io.github.damarxrider.tradebot.symbols.infoFor
 import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.watchedSymbols
-import io.github.damarxrider.tradebot.theme.ThemeChoice
 import io.github.damarxrider.tradebot.theme.TradebotTheme
 
 /** Root of the shared UI; each platform's entry point (Android: MainActivity) only calls this. */
@@ -62,11 +91,14 @@ fun App(
     launchSymbol: String? = null,
     onLaunchSymbolHandled: () -> Unit = {},
 ) {
-    // Not persisted yet: the Settings page (later step of #234) will store it.
-    var theme by rememberSaveable { mutableStateOf(ThemeChoice.System) }
     val http = remember { createHttpClient() }
     DisposableEffect(http) { onDispose { http.close() } }
     val store = rememberKeyValueStore()
+    val secrets = rememberSecretStore()
+    // first: saved studies, alerts and strategies may use the scripts' indicators
+    val scripts = remember(store) { ScriptsState(ScriptStore(store).also { it.loadAll() }) }
+    val settings = remember(store) { AppSettings(store).also { NewsService.repository.sources = it.newsSources } }
+    val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
     val chartSettings = remember(store) { ChartSettings(store) }
@@ -80,10 +112,23 @@ fun App(
         )
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
+    val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market) }
+    val evolveState = remember(markets, store) { EvolveState(markets.market, store).also { it.saved.loadAll() } }
     val backtest = remember(markets, store) { BacktestState(markets.market, store) }
+    val basket = remember(markets, store, backtest) { BasketState(markets.market, store, backtest) }
+    val wallNow = remember { { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
+    val journal = remember(store) { JournalState(Journal(store)) }
+    val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
+    val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
+    SideEffect {
+        backtest.fundamentals = eventSources.fundamentals
+        portfolio.fundamentals = eventSources.fundamentals
+        orders.onRecorded = { journal.changed() }
+        backtest.economic = eventSources.economic
+    }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
     val delivery = rememberAlertDelivery()
     AlertTicker(alerts, delivery)
@@ -96,17 +141,25 @@ fun App(
             onLaunchSymbolHandled()
         }
     }
-    TradebotTheme(theme) {
+    TradebotTheme(settings.theme, settings.materialYou) {
         Box(Modifier.fillMaxSize()) {
             AppShell(
-                themeChoice = theme,
-                onThemeChoice = { theme = it },
+                onSettings = { settings.screen = SettingsPage.Main },
                 onAlerts = { alerts.open = true },
                 pageRequest = pageRequest,
                 onPageRequestHandled = { pageRequest = null },
             ) { page, modifier, openPage ->
                 when (page) {
-                    Page.Chart -> ChartPage(markets, studies, chartSettings, drawings, eventSources, modifier)
+                    // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
+                    Page.Chart -> androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+                        if (maxWidth >= EXPANDED_WIDTH) {
+                            androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
+                                Box(Modifier.width(300.dp).fillMaxHeight()) { WatchlistPanel(markets) }
+                                androidx.compose.material3.VerticalDivider()
+                                ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.weight(1f).fillMaxHeight())
+                            }
+                        } else ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.fillMaxSize())
+                    }
                     Page.Screener -> ScreenerPage(
                         screener,
                         universes,
@@ -143,7 +196,18 @@ fun App(
                         watchlist = markets.watchedSymbols,
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
-                    Page.Backtest -> BacktestPage(backtest, markets, modifier)
+                    Page.Basket -> Readable(modifier) { BasketPage(basket, markets, it) }
+                    Page.Calendar -> Readable(modifier) { CalendarPage(calendar, it) }
+                    Page.Portfolio -> Readable(modifier) {
+                        PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        }, modifier = it)
+                    }
+                    Page.Journal -> Readable(modifier) { JournalPage(journal, it) }
+                    Page.Scripts -> Readable(modifier) { ScriptsPage(scripts, it) }
+                    Page.Evolve -> Readable(modifier) { EvolvePage(evolveState, markets, delivery, it) }
+                    Page.Backtest -> Readable(modifier) { BacktestPage(backtest, markets, it, onShowChart = { openPage(Page.Chart) }) }
                     else -> PagePlaceholder(page, modifier)
                 }
             }
@@ -155,6 +219,19 @@ fun App(
             if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
+            TradeDetail(journal)
+            ScriptEditor(scripts)
+            OrderTicket(orders, settings, markets, wallNow)
+            SettingsScreen(
+                settings,
+                remember(brokerKeys, http, delivery, markets) {
+                    SettingsDeps(
+                        brokerKeys, http, delivery,
+                        clearMemoryCache = { (markets.market as? CachedMarketData)?.clear() },
+                        now = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+                    )
+                },
+            )
         }
     }
 }
