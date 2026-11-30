@@ -142,4 +142,25 @@ class StudiesTest {
         assertEquals(listOf("Overlay", "Hidden", "Pane 2"), list.map { studySubtitle(list, it, null) })
         assertEquals("Can't draw: boom", studySubtitle(list, list[0], "boom"))
     }
+
+    @Test
+    fun lineWidthAndDashAreKeptAndSaved() {
+        val s = ChartStudies().add("sma").let { it.restyle(it.studies.last().key, 2.2f, "dash") }
+        val read = ChartStudies.fromJson(s.toJson()).studies.single()
+        assertEquals(2.2f to "dash", read.width to read.dash)
+        val clamped = s.restyle(1, 20f, "wiggly").studies.single()
+        assertEquals(8f to null, clamped.width to clamped.dash, "the desktop's 0.5..8 range; unknown dashes are solid")
+        assertEquals(DEFAULT_WIDTH, ChartStudies.fromJson("""[{"key":1,"id":"sma"}]""").studies.single().width, "older saves draw as before")
+    }
+
+    @Test
+    fun theFormAppliesTheStyle() {
+        val s = StudiesState(MapStore())
+        s.show("ETH/USDT")
+        s.apply(FormTarget("rsi"), emptyMap(), 2, 3.2f, "dot")
+        val added = s.active.studies.single()
+        assertEquals(3.2f to "dot", added.width to added.dash)
+        s.apply(FormTarget("rsi", editing = added.key), emptyMap(), 2)
+        assertEquals(DEFAULT_WIDTH to null, s.active.studies.single().let { it.width to it.dash })
+    }
 }

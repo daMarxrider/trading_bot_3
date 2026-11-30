@@ -943,3 +943,10 @@ fun chainedEquity(given: List<Pair<String, DoubleArray>>): List<Pair<String, Dou
         name to out
     }
 }
+
+/**
+ * A baseline's equity on the chained parts' axis (desktop: buy and hold and monthly investing over the shown symbol's
+ * candles): its last [length] values, NaN before when it is shorter.
+ */
+fun alignBaseline(equity: DoubleArray, length: Int): DoubleArray =
+    DoubleArray(length) { i -> equity.getOrNull(equity.size - length + i) ?: Double.NaN }

@@ -14,6 +14,8 @@ data class FormTarget(
     val params: Map<String, Double> = emptyMap(),
     val color: Int? = null,
     val editing: Long? = null,
+    val width: Float = DEFAULT_WIDTH,
+    val dash: String? = null,
 )
 
 /**
@@ -114,9 +116,12 @@ class StudiesState(store: KeyValueStore) {
     }
 
     /** Applies the form: adds the study, or changes the one being edited. */
-    fun apply(target: FormTarget, params: Map<String, Double>, color: Int) {
+    fun apply(target: FormTarget, params: Map<String, Double>, color: Int, width: Float = DEFAULT_WIDTH, dash: String? = null) {
         val editing = target.editing
-        edit { if (editing != null) it.update(editing, params, color) else it.add(target.indicatorId, params, color) }
+        edit {
+            if (editing != null) it.update(editing, params, color).restyle(editing, width, dash)
+            else it.add(target.indicatorId, params, color).let { s -> s.restyle(s.studies.last().key, width, dash) }
+        }
         form = null
     }
 

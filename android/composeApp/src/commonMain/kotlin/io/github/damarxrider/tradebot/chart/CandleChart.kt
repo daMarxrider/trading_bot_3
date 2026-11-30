@@ -35,6 +35,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.damarxrider.tradebot.TimeStyle
@@ -63,7 +64,7 @@ import kotlin.math.max
  * A line drawn over the candles: the hook for the indicator library. `values[i]` belongs to `candles[i]`; NaN leaves
  * a gap (e.g. the first 9 bars of an SMA 10). Overlays widen the price scale like candles do and get a legend entry.
  */
-class OverlaySeries(val name: String, val color: Color, val values: DoubleArray, val width: Dp = 1.4.dp)
+class OverlaySeries(val name: String, val color: Color, val values: DoubleArray, val width: Dp = 1.4.dp, val dash: String? = null)
 
 /**
  * What the price pane draws: [Candles], a [Line] of the closes, or [Percent] lines (Compare: every symbol as percent
@@ -429,7 +430,12 @@ private fun DrawScope.drawOverlays(
             if (open) path.lineTo(x, py) else path.moveTo(x, py)
             open = true
         }
-        drawPath(path, o.color, style = Stroke(width = o.width.toPx()))
+        val effect = when (o.dash) {
+            "dash" -> PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+            "dot" -> PathEffect.dashPathEffect(floatArrayOf(o.width.toPx(), 3.dp.toPx()))
+            else -> null
+        }
+        drawPath(path, o.color, style = Stroke(width = o.width.toPx(), pathEffect = effect, cap = if (o.dash == "dot") StrokeCap.Round else StrokeCap.Butt))
     }
 }
 

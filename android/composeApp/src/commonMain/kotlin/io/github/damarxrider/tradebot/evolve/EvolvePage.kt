@@ -253,12 +253,22 @@ private fun EquityAndHistory(state: EvolveState, r: EvolutionResult) {
     }
     if (symbols.size > 1) io.github.damarxrider.tradebot.backtest.ChipRow(symbols, symbols.indexOf(shown)) { state.shownSymbol = symbols[it] }
     val curves = remember(report) { chainedEquity(report) }
-    io.github.damarxrider.tradebot.backtest.Legend(curves.map { (p, _) -> p to partColors.getValue(p) })
+    val frame = state.frames[shown]
+    // the desktop's baselines over the same candles: buy and hold (dashed), monthly investing (muted)
+    val bases = remember(frame, curves) {
+        val n = curves.firstOrNull()?.second?.size ?: 0
+        if (frame == null || n == 0) emptyList() else listOf(
+            "buy & hold" to alignBaseline(io.github.damarxrider.tradebot.backtest.buyAndHold(frame).equity, n),
+            "monthly investing" to alignBaseline(io.github.damarxrider.tradebot.backtest.monthlyInvesting(frame).equity, n),
+        )
+    }
+    io.github.damarxrider.tradebot.backtest.Legend(curves.map { (p, _) -> p to partColors.getValue(p) } + bases.map { it.first to colors.muted })
     io.github.damarxrider.tradebot.ui.LineChart(
-        curves.map { (p, eq) -> eq to partColors.getValue(p) },
+        curves.map { (p, eq) -> eq to partColors.getValue(p) } + bases.map { it.second to colors.muted },
         Modifier.fillMaxWidth().height(180.dp),
-        description = "Equity of the evolved rule: training, then validation, then test",
+        description = "Equity of the evolved rule (training, then validation, then test) against buy and hold and monthly investing",
         labelWidth = 56.dp,
+        dashed = setOf(curves.size),
         log = state.logScale,
     )
     if (r.history.size > 1) {

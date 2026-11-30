@@ -240,6 +240,8 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
     val start = remember(target) { indicator.resolve(target.params) }
     var texts by remember(target) { mutableStateOf(indicator.params.associate { it.name to paramText(it, start[it.name]) }) }
     var color by remember(target) { mutableIntStateOf(target.color ?: state.active.freeColor()) }
+    var width by remember(target) { mutableStateOf(target.width) }
+    var dash by remember(target) { mutableStateOf(target.dash) }
     var naming by remember(target) { mutableStateOf(false) }
     val form = checkForm(indicator, texts)
     var lastValid by remember(target) { mutableStateOf(start.asMap()) }
@@ -256,7 +258,7 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
                 }
             },
         )
-        StudyPreview(state, indicator.id, form.params ?: lastValid, color)
+        StudyPreview(state, indicator.id, form.params ?: lastValid, color, width, dash)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
             Text(indicator.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.muted, style = type.secondary)
             SubHeader("Inputs")
@@ -280,6 +282,11 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
             }
             SubHeader("Style")
             ColourPicker(color, onPick = { color = it })
+            // the desktop's style dialog (#52): width and dash; here for all of the study's lines
+            val widths = listOf(1.0f to "Thin", DEFAULT_WIDTH to "Normal", 2.2f to "Thick", 3.2f to "Heavy")
+            io.github.damarxrider.tradebot.backtest.ChipRow(widths.map { it.second }, widths.indexOfFirst { it.first == width }.let { if (it < 0) 1 else it }) { width = widths[it].first }
+            val dashes = listOf<String?>(null, "dash", "dot")
+            io.github.damarxrider.tradebot.backtest.ChipRow(listOf("Solid", "Dashed", "Dotted"), dashes.indexOf(dash).coerceAtLeast(0)) { dash = dashes[it] }
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(TbIcons.Layers, contentDescription = null, tint = colors.muted)
                 Column(Modifier.padding(start = 14.dp)) {
@@ -288,7 +295,7 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
                 }
             }
             Button(
-                onClick = { form.params?.let { state.apply(target, it, color) } },
+                onClick = { form.params?.let { state.apply(target, it, color, width, dash) } },
                 enabled = form.params != null,
                 modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
             ) {
@@ -316,11 +323,11 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
 
 /** The chart's candles with just this study, so a change shows before it is applied. */
 @Composable
-private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<String, Double>, color: Int) {
+private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<String, Double>, color: Int, width: Float, dash: String?) {
     val colors = LocalTradebotColors.current
     val candles = state.candles
-    val layers = remember(candles, indicatorId, params, color, colors.series) {
-        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors)
+    val layers = remember(candles, indicatorId, params, color, colors.series, width, dash) {
+        renderStudies(listOf(Study(0, indicatorId, params, color, width = width, dash = dash)), candles, colors)
     }
     Box(Modifier.fillMaxWidth().height(200.dp).background(colors.surface), contentAlignment = Alignment.Center) {
         if (candles.isEmpty()) {
@@ -453,7 +460,7 @@ private fun ReorderableStudies(state: StudiesState, studies: List<Study>) {
             ActiveStudyRow(
                 study = study,
                 subtitle = studySubtitle(order, study, state.errors[study.key]),
-                onOpen = { state.openForm(FormTarget(study.indicatorId, study.params, study.color, editing = study.key)) },
+                onOpen = { state.openForm(FormTarget(study.indicatorId, study.params, study.color, editing = study.key, width = study.width, dash = study.dash)) },
                 onToggle = { state.edit { it.toggle(study.key) } },
                 onRemove = { state.edit { it.remove(study.key) } },
                 onMove = { by ->

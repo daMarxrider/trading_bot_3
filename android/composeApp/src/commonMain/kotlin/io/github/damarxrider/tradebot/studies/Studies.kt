@@ -20,6 +20,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+/** The default line width (dp), as the chart drew every study before styles. */
+const val DEFAULT_WIDTH = 1.4f
+
+/** The dash choices besides solid (desktop `DASH_CHOICES`). */
+val DASHES = listOf("dash", "dot")
+
 /** Indicators offered by the search sheet: everything the chart draws (lines, pattern labels, bands, shades). */
 val chartIndicators: List<Indicator> get() = Indicators.all.filter { it.drawable }
 
@@ -33,6 +39,10 @@ data class Study(
     val params: Map<String, Double> = emptyMap(),
     val color: Int = 0,
     val visible: Boolean = true,
+    /** Line width in dp (desktop style dialog #52: 0.5 to 8). */
+    val width: Float = DEFAULT_WIDTH,
+    /** null: solid; "dash" or "dot" (the desktop's dash choices). */
+    val dash: String? = null,
 ) {
     val indicator: Indicator get() = Indicators[indicatorId]
 
@@ -70,6 +80,10 @@ data class ChartStudies(val studies: List<Study> = emptyList()) {
     fun update(key: Long, params: Map<String, Double>, color: Int): ChartStudies =
         edit(key) { it.copy(params = nonDefault(it.indicator, params), color = color) }
 
+    /** Width and dash of a study's lines (desktop style dialog, #52). */
+    fun restyle(key: Long, width: Float, dash: String?): ChartStudies =
+        edit(key) { it.copy(width = width.coerceIn(0.5f, 8f), dash = dash?.takeIf { d -> d in DASHES }) }
+
     fun toggle(key: Long): ChartStudies = edit(key) { it.copy(visible = !it.visible) }
 
     fun remove(key: Long): ChartStudies = copy(studies = studies.filterNot { it.key == key })
@@ -90,6 +104,8 @@ data class ChartStudies(val studies: List<Study> = emptyList()) {
                 put("params", paramsJson(s.params))
                 put("color", s.color)
                 put("visible", s.visible)
+                if (s.width != DEFAULT_WIDTH) put("width", s.width)
+                s.dash?.let { put("dash", it) }
             })
         }
     }.toString()
@@ -111,7 +127,9 @@ data class ChartStudies(val studies: List<Study> = emptyList()) {
                     val params = readParams(indicator, o["params"]) ?: return@mapNotNull null
                     val key = (o["key"] as? JsonPrimitive)?.longOrNull?.takeIf { seen.add(it) } ?: return@mapNotNull null
                     val color = ((o["color"] as? JsonPrimitive)?.intOrNull ?: 0).mod(SERIES_COLORS)
-                    Study(key, id, params, color, (o["visible"] as? JsonPrimitive)?.booleanOrNull ?: true)
+                    val width = (o["width"] as? JsonPrimitive)?.doubleOrNull?.toFloat()?.coerceIn(0.5f, 8f) ?: DEFAULT_WIDTH
+                    val dash = o.string("dash")?.takeIf { it in DASHES }
+                    Study(key, id, params, color, (o["visible"] as? JsonPrimitive)?.booleanOrNull ?: true, width, dash)
                 },
             )
         } catch (e: SerializationException) {

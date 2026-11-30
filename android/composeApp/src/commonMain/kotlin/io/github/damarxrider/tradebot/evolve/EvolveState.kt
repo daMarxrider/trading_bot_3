@@ -36,6 +36,10 @@ class EvolveState(private val market: MarketData, private val store: KeyValueSto
         store.put(KEY_LOG, if (on) "1" else "0")
     }
 
+    /** The candles the last run evolved on, by symbol: the result's baselines (buy and hold, monthly investing). */
+    var frames by mutableStateOf<Map<String, io.github.damarxrider.tradebot.indicators.Ohlc>>(emptyMap())
+        private set
+
     /** The symbol whose equity the result shows (several evolved together). */
     var shownSymbol by mutableStateOf<String?>(null)
 
@@ -134,6 +138,7 @@ class EvolveState(private val market: MarketData, private val store: KeyValueSto
                 "Evolving needs at least 100 candles per symbol: " + problems.entries.joinToString("; ") { "${it.key}: ${it.value}" }
             }
             autoReport = emptyList()
+            this.frames = frames
             var s = settings(frames.values.maxOf { it.size }, frames.size)
             if (effort == EvolveEffort.AutoGood || effort == EvolveEffort.AutoBest) {
                 val level = if (effort == EvolveEffort.AutoGood) "good" else "best"

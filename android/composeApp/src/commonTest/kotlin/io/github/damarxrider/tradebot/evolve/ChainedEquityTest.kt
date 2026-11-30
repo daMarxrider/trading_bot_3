@@ -21,4 +21,12 @@ class ChainedEquityTest {
         assertEquals(listOf(108.0, 118.8), x.slice(5..6).map { kotlin.math.round(it * 1e9) / 1e9 }, "test starts at validation's end")
         assertTrue(x.take(5).all { it.isNaN() })
     }
+
+    @Test
+    fun aBaselineIsRightAlignedToTheParts() {
+        assertEquals(listOf(3.0, 4.0), alignBaseline(doubleArrayOf(1.0, 2.0, 3.0, 4.0), 2).toList())
+        val longer = alignBaseline(doubleArrayOf(5.0, 6.0), 4)
+        assertTrue(longer[0].isNaN() && longer[1].isNaN())
+        assertEquals(listOf(5.0, 6.0), longer.drop(2))
+    }
 }
