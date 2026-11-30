@@ -44,6 +44,16 @@ object TbIcons {
         "M4 7h10M18 7h2M4 17h2M10 17h10M16 7m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
     )
     val Play = icon("play", "M7 4l13 8-13 8z")
+    val Info = icon("info", "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 11v5M12 8h.01")
+    val Power = icon("power", "M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0")
+    val ChevronRight = icon("chevr", "M9 6l6 6-6 6")
+    val Lock = icon("lock", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3")
+    val Key = icon("key", "M8 11a4 4 0 1 0 0 .1M11 13l9 8M16 18l2-2")
+    val Database = icon("db", "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3")
+    val Refresh = icon("refresh", "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7")
+    val Share = icon("share", "M12 4v12M7 9l5-5 5 5M5 14v6h14v-6")
+    val Calendar = icon("calendar", "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5")
+    val Alert = icon("alert", "M12 3l10 18H2zM12 10v5M12 18h.01")
     val Stop = icon("stop", "M6 6h12v12H6z")
     val More = icon("more", "M12 5h.01M12 12h.01M12 19h.01")
     val Grid = icon("grid", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
@@ -53,6 +63,18 @@ object TbIcons {
     /** Not in the mockup set: [Eye] struck through, for a hidden study. */
     val EyeOff = icon("eye-off", "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M4 4l16 16")
     val Filter = icon("filter", "M4 6h16M7 12h10M10 18h4")
+
+    // drawing tools (mockup "chart" B's rail)
+    val Cursor = icon("cursor", "M5 3l14 8-6 2-2 6z")
+    val Trend = icon("trend", "M4 19L20 5M4 19m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M20 5m-1.5 0a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0")
+    val HLine = icon("hline", "M3 12h18")
+    val VLine = icon("vline", "M12 3v18M9 6l3-3 3 3")
+    val Fib = icon("fib", "M4 5h16M4 10h16M4 15h16M4 20h16")
+    val Rect = icon("rect", "M4 7h16v10H4z")
+    val Text = icon("text", "M5 6h14M12 6v13M9 19h6")
+    val Ruler = icon("ruler", "M3 17L17 3l4 4L7 21zM8 12l2 2M11 9l2 2M14 6l2 2")
+    val Magnet = icon("magnet", "M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3zM6 7h4M14 7h4")
+    val Palette = icon("palette", "M12 3.5c-3.2 4-6 7-6 10.3a6 6 0 0 0 12 0c0-3.3-2.8-6.3-6-10.3zM9.2 14.2a2.8 2.8 0 0 0 2.6 2.6")
 }
 
 /** Builds a line icon from mockup path data; pages with their own icon sets (e.g. news) use it too. */

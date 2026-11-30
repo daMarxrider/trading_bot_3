@@ -30,6 +30,8 @@ class TtlCache<K, V>(private val ttlMillis: Long, private val clock: () -> Long,
         while (entries.size > maxEntries) entries.remove(entries.keys.first())
     }
 
+    suspend fun clear(): Unit = mutex.withLock { entries.clear() }
+
     /** The cached value, or [load]'s result (stored). Loads run outside the lock, so two callers may both load. */
     suspend fun getOrLoad(key: K, load: suspend () -> V): V = get(key) ?: load().also { put(key, it) }
 }
@@ -44,8 +46,19 @@ class CachedMarketData(
     private val books = TtlCache<String, OrderBook>(BOOK_TTL_MS, clock, maxEntries = 8)
     private val searches = TtlCache<String, List<SymbolInfo>>(SEARCH_TTL_MS, clock, maxEntries = 64)
 
+    /** Forgets every cached answer (Settings → Cached data). */
+    suspend fun clear() {
+        candles.clear()
+        quotes.clear()
+        books.clear()
+        searches.clear()
+    }
+
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
         candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) }
+
+    /** Never cached: Live mode wants the market now. */
+    override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = delegate.latest(symbol, timeframe)
 
     /** Not cached: a long history is fetched once per backtest, and holding it would cost memory for little. */
     override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> =

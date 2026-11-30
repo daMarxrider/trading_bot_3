@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -72,6 +73,7 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
@@ -161,7 +163,7 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
     val type = LocalTradebotType.current
     PlatformBackHandler(enabled = true) { state.open = false }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(
                 "Alerts",
                 lead = { IconButton(onClick = { state.open = false }) { Icon(TbIcons.Back, "Back", tint = colors.text) } },
@@ -249,7 +251,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
     // the symbol search is a full screen under this popup: hide the sheet while it is open, keeping the form state
     if (markets.search != null) return
     ModalBottomSheet(onDismissRequest = { state.editing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().keepSheetInPlace().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
             Text(if (isNew) "New alert" else "Edit alert", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
             SubHeader("Symbol")
             OutlinedButton(

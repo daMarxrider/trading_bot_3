@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.studies
 
+import io.github.damarxrider.tradebot.chart.ClearDrawingsDialog
+import io.github.damarxrider.tradebot.chart.DrawingsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -80,6 +82,7 @@ import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SearchField
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlin.math.roundToInt
 
 /** The sheet's chips: All, the registry's categories, and the saved loadouts ("Mine"). */
@@ -132,7 +135,7 @@ fun StudySheet(state: StudiesState) {
                 }
                 FilterChip("Mine", selected = filter == StudyFilter.Mine, onClick = { filter = StudyFilter.Mine })
             }
-            LazyColumn(Modifier.weight(1f)) {
+            LazyColumn(Modifier.weight(1f).keepSheetInPlace()) {
                 if (filter == StudyFilter.Mine) {
                     val mine = state.loadouts.filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
                     if (mine.isEmpty()) {
@@ -317,7 +320,7 @@ private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<S
     val colors = LocalTradebotColors.current
     val candles = state.candles
     val layers = remember(candles, indicatorId, params, color, colors.series) {
-        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors.series)
+        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors)
     }
     Box(Modifier.fillMaxWidth().height(200.dp).background(colors.surface), contentAlignment = Alignment.Center) {
         if (candles.isEmpty()) {
@@ -397,7 +400,7 @@ fun studySubtitle(studies: List<Study>, study: Study, error: String?): String = 
  * this order, panes stack in it), the eye hides one without losing its settings, tapping opens its form.
  */
 @Composable
-fun ActiveStudiesScreen(state: StudiesState) {
+fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
     val colors = LocalTradebotColors.current
     PlatformBackHandler(enabled = true) { state.listOpen = false }
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -409,13 +412,14 @@ fun ActiveStudiesScreen(state: StudiesState) {
             },
         )
         val studies = state.active.studies
-        if (studies.isEmpty()) {
-            SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
-            return@Column
-        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            SubHeader("Indicators")
-            ReorderableStudies(state, studies)
+            if (studies.isEmpty()) {
+                SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
+            } else {
+                SubHeader("Indicators")
+                ReorderableStudies(state, studies)
+            }
+            if (drawings != null && drawings.items.isNotEmpty()) DrawingsRow(drawings)
         }
     }
 }
@@ -524,4 +528,28 @@ private fun ActiveStudyRow(
 @Composable
 private fun Swatch(color: Color, width: Dp) {
     Box(Modifier.width(width).height(28.dp).clip(RoundedCornerShape(2.dp)).background(color))
+}
+
+/** Mockup "Active studies" C: the drawings of this symbol in one row, with Clear. */
+@Composable
+private fun DrawingsRow(drawings: DrawingsState) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    var confirm by remember { mutableStateOf(false) }
+    SubHeader("Drawings")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = ROW_HEIGHT).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(TbIcons.Trend, contentDescription = null, tint = colors.muted, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(drawings.summary(), color = colors.text, style = type.title)
+            Text("Saved with this symbol", color = colors.muted, style = type.secondary)
+        }
+        TextButton(onClick = { confirm = true }) { Text("Clear", color = colors.accent, style = type.tab) }
+    }
+    if (confirm) {
+        ClearDrawingsDialog(drawings.key, drawings.items.size, onConfirm = { drawings.clear(); confirm = false }, onDismiss = { confirm = false })
+    }
 }

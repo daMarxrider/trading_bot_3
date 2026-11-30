@@ -13,6 +13,8 @@ class Ohlc(
     val close: DoubleArray,
     val time: DoubleArray? = null,
     volume: DoubleArray? = null,
+    /** Crypto market data lined up with the candles (desktop #166): `{column: array}`, see [MARKET_COLUMNS]. */
+    val extra: Map<String, DoubleArray> = emptyMap(),
 ) {
     val size: Int get() = close.size
     val volume: DoubleArray = volume ?: DoubleArray(close.size) { Double.NaN }
@@ -22,9 +24,21 @@ class Ohlc(
         require(sizes.all { it == close.size }) { "open, high, low, close, time and volume need the same length: $sizes" }
     }
 
+    /** The market data column [name] (e.g. "funding_rate"), or all NaN when the candles come without it. */
+    fun data(name: String): DoubleArray = extra[name]?.takeIf { it.size == size } ?: DoubleArray(size) { Double.NaN }
+
     /** (high + low + close) / 3. */
     val typical: DoubleArray by lazy { DoubleArray(size) { (high[it] + low[it] + close[it]) / 3 } }
 }
+
+/** Market data columns an indicator can read with [Ohlc.data] (desktop `MARKET_COLUMNS`). */
+val MARKET_COLUMNS = listOf("funding_rate", "open_interest", "fear_greed", "mvrv", "active_addresses", "exchange_netflow", "news_sentiment")
+
+/**
+ * An output drawn as horizontal bands (desktop `zones`): [color] is a theme key ("up", "down", "muted"), [tag] the
+ * letter at the latest band; [latestOnly] draws only the band where the level is now (the point of control).
+ */
+data class ZoneStyle(val color: String, val tag: String, val latestOnly: Boolean = false)
 
 /** Where the indicator list files an indicator; the labels are the desktop's. */
 enum class Category(val key: String, val label: String) {
@@ -105,12 +119,27 @@ abstract class Indicator internal constructor(
     hidden: List<String> = emptyList(),
     /** Needs volume: NaN on symbols without volume data. */
     val usesVolume: Boolean = false,
+    /** Outputs drawn as text at their codes (desktop `labels`): `{output: {code: text}}`. */
+    val labels: Map<String, Map<Int, String>> = emptyMap(),
+    /** The output whose value places a label (desktop `label_anchor`); null: the close. */
+    val labelAnchor: String? = null,
+    /** Labels are patterns with a direction: bullish under the candle in the up colour, bearish over it. */
+    val labelSigns: Boolean = false,
+    /** Outputs drawn as bands, see [ZoneStyle]. */
+    val zones: Map<String, ZoneStyle> = emptyMap(),
+    /** Market data columns it reads ([Ohlc.data]); the chart fetches them for crypto pairs. */
+    val marketData: List<String> = emptyList(),
+    /** Background shades behind the candles (desktop `shades`): `{output: {value: theme colour key}}`. */
+    val shades: Map<String, Map<Int, String>> = emptyMap(),
 ) {
     /** Outputs that are computed but not drawn: the declared hidden ones plus every alert. */
     val hidden: List<String> = hidden + alerts.keys.filter { it !in hidden }
 
-    /** Outputs drawn as lines. */
-    val plotOutputs: List<String> get() = outputs.filter { it !in hidden }
+    /** Whether the chart draws anything of it: lines, labels, bands or shades. */
+    val drawable: Boolean get() = plotOutputs.isNotEmpty() || labels.isNotEmpty() || zones.isNotEmpty() || shades.isNotEmpty()
+
+    /** Outputs drawn as lines: not hidden, not labels, not zones. */
+    val plotOutputs: List<String> get() = outputs.filter { it !in hidden && it !in labels && it !in zones }
 
     init {
         require(alerts.keys.all { it in outputs } && hidden.all { it in outputs }) { "$id: alerts and hidden must be outputs" }
@@ -144,22 +173,43 @@ abstract class Indicator internal constructor(
 
 /** Every ported indicator, for the chart's indicator list. */
 object Indicators {
-    val all: List<Indicator> = listOf(
+    /** The ported indicators. */
+    val builtIn: List<Indicator> = listOf(
         Sma, Ema, Rsi, Macd, Bollinger, MaCross, Atr, Stochastic, StochasticShortWaves, Donchian, Ichimoku, Halving,
         Volume, Obv, Vwap, Mfi, VolumeRatio,
         Adx, Supertrend, ParabolicSar, Keltner, Cci, WilliamsR, Roc, Momentum, Pivots, VolumeProfile, AnchoredVwap,
         Regime, Candles,
+        ChartPatterns, SupportResistance, VolumeLevels, ElliottWaves,
+        Funding, OpenInterest, OpenInterestChange, FearGreed, Mvrv, ActiveAddresses, NewsSentiment, ExchangeNetFlow,
     )
 
-    private val byId = all.associateBy { it.id }
+    private val byId = builtIn.associateBy { it.id }
+
+    /** Indicators from the user's scripts (Strategies → Scripts), by id. */
+    private val scripts = LinkedHashMap<String, Indicator>()
+
+    /** Built-in ones first, then the scripts'. */
+    val all: List<Indicator> get() = builtIn + scripts.values
 
     init {
-        check(byId.size == all.size) { "duplicate indicator ids" }
+        check(byId.size == builtIn.size) { "duplicate indicator ids" }
     }
 
-    operator fun get(id: String): Indicator = byId[id] ?: throw IllegalArgumentException("unknown indicator $id")
+    operator fun get(id: String): Indicator = find(id) ?: throw IllegalArgumentException("unknown indicator $id")
 
-    fun find(id: String): Indicator? = byId[id]
+    fun find(id: String): Indicator? = byId[id] ?: scripts[id]
+
+    fun isBuiltIn(id: String): Boolean = id in byId
+
+    /** Adds or replaces a script's indicator; built-in names can't be taken. */
+    fun register(indicator: Indicator) {
+        require(indicator.id !in byId) { "'${indicator.id}' is a built-in indicator; choose another name" }
+        scripts[indicator.id] = indicator
+    }
+
+    fun unregister(id: String) {
+        scripts.remove(id)
+    }
 
     fun inCategory(category: Category): List<Indicator> = all.filter { it.category == category }.sortedBy { it.id }
 }
