@@ -2,11 +2,10 @@
 package io.github.damarxrider.tradebot
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -15,19 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import io.github.damarxrider.tradebot.alerts.AlertTicker
-import io.github.damarxrider.tradebot.alerts.AlertsScreen
-import io.github.damarxrider.tradebot.alerts.AlertsState
-import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
-import io.github.damarxrider.tradebot.backtest.BacktestPage
-import io.github.damarxrider.tradebot.backtest.BacktestState
-import io.github.damarxrider.tradebot.chart.ChartPage
-import io.github.damarxrider.tradebot.calendar.CalendarPage
-import io.github.damarxrider.tradebot.calendar.CalendarState
-import io.github.damarxrider.tradebot.scripts.ScriptEditor
-import io.github.damarxrider.tradebot.scripts.ScriptStore
-import io.github.damarxrider.tradebot.scripts.ScriptsPage
-import io.github.damarxrider.tradebot.scripts.ScriptsState
+import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.account.ImportScreen
 import io.github.damarxrider.tradebot.account.ImportState
 import io.github.damarxrider.tradebot.account.Journal
@@ -38,53 +25,68 @@ import io.github.damarxrider.tradebot.account.OrderTicket
 import io.github.damarxrider.tradebot.account.PortfolioPage
 import io.github.damarxrider.tradebot.account.PortfolioState
 import io.github.damarxrider.tradebot.account.TradeDetail
-import io.github.damarxrider.tradebot.brokers.BrokerKeys
-import io.github.damarxrider.tradebot.data.CachedMarketData
-import io.github.damarxrider.tradebot.settings.AppSettings
-import io.github.damarxrider.tradebot.settings.SettingsDeps
-import io.github.damarxrider.tradebot.settings.SettingsPage
-import io.github.damarxrider.tradebot.settings.SettingsScreen
+import io.github.damarxrider.tradebot.alerts.AlertTicker
+import io.github.damarxrider.tradebot.alerts.AlertsScreen
+import io.github.damarxrider.tradebot.alerts.AlertsState
+import io.github.damarxrider.tradebot.alerts.rememberAlertDelivery
+import io.github.damarxrider.tradebot.backtest.BacktestPage
+import io.github.damarxrider.tradebot.backtest.BacktestState
 import io.github.damarxrider.tradebot.backtest.BasketPage
 import io.github.damarxrider.tradebot.backtest.BasketState
-import io.github.damarxrider.tradebot.evolve.EvolvePage
-import io.github.damarxrider.tradebot.evolve.EvolveState
+import io.github.damarxrider.tradebot.brokers.BrokerKeys
+import io.github.damarxrider.tradebot.calendar.CalendarPage
+import io.github.damarxrider.tradebot.calendar.CalendarState
+import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.chart.ChartSettings
 import io.github.damarxrider.tradebot.chart.DrawingStore
 import io.github.damarxrider.tradebot.chart.DrawingsState
 import io.github.damarxrider.tradebot.chart.EventSources
+import io.github.damarxrider.tradebot.data.CachedMarketData
 import io.github.damarxrider.tradebot.data.EconCalendar
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.MarketExtras
-import io.github.damarxrider.tradebot.news.NewsService
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
+import io.github.damarxrider.tradebot.evolve.EvolvePage
+import io.github.damarxrider.tradebot.evolve.EvolveState
 import io.github.damarxrider.tradebot.news.NewsPage
+import io.github.damarxrider.tradebot.news.NewsService
+import io.github.damarxrider.tradebot.pairs.PairsPage
+import io.github.damarxrider.tradebot.pairs.PairsState
+import io.github.damarxrider.tradebot.scanner.ScanSetupScreen
+import io.github.damarxrider.tradebot.scanner.ScannerPage
+import io.github.damarxrider.tradebot.scanner.ScannerState
 import io.github.damarxrider.tradebot.screener.IndexUniverses
 import io.github.damarxrider.tradebot.screener.ScreenBuilderScreen
 import io.github.damarxrider.tradebot.screener.ScreenerPage
 import io.github.damarxrider.tradebot.screener.ScreenerState
 import io.github.damarxrider.tradebot.screener.Universe
-import io.github.damarxrider.tradebot.scanner.ScanSetupScreen
-import io.github.damarxrider.tradebot.scanner.ScannerPage
-import io.github.damarxrider.tradebot.scanner.ScannerState
-import io.github.damarxrider.tradebot.pairs.PairsPage
-import io.github.damarxrider.tradebot.pairs.PairsState
+import io.github.damarxrider.tradebot.scripts.ScriptEditor
+import io.github.damarxrider.tradebot.scripts.ScriptStore
+import io.github.damarxrider.tradebot.scripts.ScriptsPage
+import io.github.damarxrider.tradebot.scripts.ScriptsState
+import io.github.damarxrider.tradebot.settings.AppSettings
+import io.github.damarxrider.tradebot.settings.SettingsDeps
+import io.github.damarxrider.tradebot.settings.SettingsPage
+import io.github.damarxrider.tradebot.settings.SettingsScreen
 import io.github.damarxrider.tradebot.shell.AppShell
+import io.github.damarxrider.tradebot.shell.EXPANDED_WIDTH
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.shell.PagePlaceholder
-import io.github.damarxrider.tradebot.shell.EXPANDED_WIDTH
 import io.github.damarxrider.tradebot.shell.Readable
-import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.studies.ActiveStudiesScreen
 import io.github.damarxrider.tradebot.studies.StudiesState
 import io.github.damarxrider.tradebot.studies.StudyFormScreen
 import io.github.damarxrider.tradebot.studies.StudySheet
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SymbolSearchScreen
+import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.symbols.infoFor
 import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.watchedSymbols
 import io.github.damarxrider.tradebot.theme.TradebotTheme
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 
 /** Root of the shared UI; each platform's entry point (Android: MainActivity) only calls this. */
 @Composable
@@ -141,6 +143,17 @@ fun App(
         portfolio.onCsv = { text, broker -> importer.open(text, broker) }
         orders.onRecorded = { journal.changed() }
         backtest.economic = eventSources.economic
+        calendar.companySource = {
+            // the held stocks (with their shares) and the watched ones, whose dividend and earnings dates the Calendar lists
+            val held = portfolio.summary?.holdings.orEmpty().filter { it.assetClass == io.github.damarxrider.tradebot.account.AssetClass.Stock }
+                .groupBy { it.symbol }.mapValues { (_, hs) -> hs.sumOf { it.quantity } }
+            val symbols = (held.keys + markets.watchlists.lists.flatMap { it.symbols })
+                .filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            val snaps = kotlinx.coroutines.coroutineScope {
+                symbols.map { s -> async { s to eventSources.fundamentals.load(s) } }.awaitAll().toMap()
+            }
+            io.github.damarxrider.tradebot.calendar.CompanySymbols(snaps, held)
+        }
     }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
     val delivery = rememberAlertDelivery()
@@ -210,12 +223,20 @@ fun App(
                         quotes = remember(markets) { markets.quoteLookup() },
                     )
                     Page.Basket -> Readable(modifier) { BasketPage(basket, markets, it) }
-                    Page.Calendar -> Readable(modifier) { CalendarPage(calendar, it) }
+                    Page.Calendar -> Readable(modifier) {
+                        CalendarPage(calendar, it, onOpenAt = { symbol, day ->
+                            markets.chartAt(markets.infoFor(symbol), day)
+                            openPage(Page.Chart)
+                        })
+                    }
                     Page.Portfolio -> Readable(modifier) {
                         PortfolioPage(portfolio, orders, markets, onOpenSymbol = { symbol ->
                             markets.chart(markets.infoFor(symbol))
                             openPage(Page.Chart)
-                        }, modifier = it)
+                        }, modifier = it, onOpenAt = { symbol, day ->
+                            markets.chartAt(markets.infoFor(symbol), day)
+                            openPage(Page.Chart)
+                        })
                     }
                     Page.Journal -> Readable(modifier) { JournalPage(journal, it) }
                     Page.Scripts -> Readable(modifier) { ScriptsPage(scripts, it) }

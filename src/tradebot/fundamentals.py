@@ -90,6 +90,7 @@ class Snapshot:
     events: list[Event] = field(default_factory=list)
     fetched: float = 0.0  #: unix time of the fetch
     error: str = ""  #: why there is no data, "" when there is
+    dividend_pay: date | None = None  #: payment date of the next dividend, when Yahoo has it (#270)
 
     def earnings(self) -> list[date]:
         return [e.day for e in self.events if e.kind == "earnings"]
@@ -186,6 +187,7 @@ def fetch_raw(symbol: str) -> dict:
     try:
         ex = (t.calendar or {}).get("Ex-Dividend Date")
         raw["ex_dividend"] = ex
+        raw["dividend_date"] = (t.calendar or {}).get("Dividend Date")
         raw["earnings"] = list(raw.get("earnings", [])) + list((t.calendar or {}).get("Earnings Date") or [])
     except Exception as exc:
         log.debug("no calendar for %s: %s", symbol, exc)
@@ -198,13 +200,16 @@ def _path(symbol: str):
 
 def _encode(s: Snapshot) -> dict:
     return {"symbol": s.symbol, "fetched": s.fetched, "fundamentals": asdict(s.fundamentals),
-            "events": [[e.day.isoformat(), e.kind, e.label, e.value] for e in s.events]}
+            "events": [[e.day.isoformat(), e.kind, e.label, e.value] for e in s.events],
+            "dividend_pay": s.dividend_pay.isoformat() if s.dividend_pay else None}
 
 
 def _decode(d: dict) -> Snapshot:
     f = Fundamentals(**{k: v for k, v in d.get("fundamentals", {}).items() if k in Fundamentals.__dataclass_fields__})
     ev = [Event(date.fromisoformat(a), b, c, v) for a, b, c, v in d.get("events", [])]
-    return Snapshot(d["symbol"], f, ev, float(d.get("fetched", 0)))
+    pay = d.get("dividend_pay")
+    return Snapshot(d["symbol"], f, ev, float(d.get("fetched", 0)),
+                    dividend_pay=date.fromisoformat(pay) if pay else None)
 
 
 def _read(symbol: str) -> Snapshot | None:
@@ -233,7 +238,8 @@ def load(symbol: str, fetch: Callable[[str], dict] | None = None, refresh: bool 
         return cached
     try:
         raw = (fetch or fetch_raw)(symbol)
-        snap = Snapshot(symbol, parse_info(raw.get("info") or {}), parse_events(raw), time.time())
+        snap = Snapshot(symbol, parse_info(raw.get("info") or {}), parse_events(raw), time.time(),
+                        dividend_pay=_day(raw.get("dividend_date")))
     except Exception as exc:
         log.warning("fundamentals of %s unavailable: %s", symbol, exc)
         return cached or Snapshot(symbol, error=str(exc) or type(exc).__name__)

@@ -45,7 +45,7 @@ from tradebot.gui.theme import ThemeManager
 
 #: How a credential key is labelled; others read "Some key" from "some_key"
 KEY_LABELS = {"api_key": "API key", "secret": "Secret", "password": "Passphrase", "holdings_csv": "Holdings CSV",
-              "phone_no": "Phone number", "pin": "PIN"}
+              "transactions_csv": "Transactions CSV", "phone_no": "Phone number", "pin": "PIN"}
 SECRET_KEYS = {"secret", "password", "pin"}  #: shown as dots
 
 #: The channels the dialog edits: config table (``[notify.<key>]``) -> title

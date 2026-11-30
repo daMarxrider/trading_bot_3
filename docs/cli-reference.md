@@ -221,6 +221,20 @@ Portfolio value, allocation and dividend metrics (current yield, annual yield, y
 |---|---|---|
 | `--broker` | `['scalable']` | Broker(s) to aggregate |
 
+## `tradebot dividends`
+
+Dividends of the portfolio (#270): income and yields per holding, the dividends received, and the upcoming ex-dividend dates with the expected payments; with ``--history``, ``--growth`` and ``--project`` also the past years by the shares held on each ex-date, the dividend growth, and a projection. Received and the history need the broker's transaction export: Scalable Capital's (web broker, Transactions, Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated from the payment history, not announced. A projection is arithmetic on past growth, not a forecast.
+
+| Option | Default | Description |
+|---|---|---|
+| `--broker` | `['scalable']` | Broker(s) to aggregate |
+| `--by` | `year` | Group the dividends received by year, month or holding |
+| `--days` | `90` | Upcoming dividends within this many days |
+| `--history` |  | Per year: the dividends the shares held on each ex-date were entitled to, sold securities included, against what the broker paid |
+| `--growth` |  | Dividend per share by year of each holding and its average yearly growth over 5, 10 and 15 years |
+| `--project` |  | Project the holdings' dividends this many years ahead (0 = no projection) |
+| `--period` | `10` | With --project: grow each dividend at its average rate of the last 5, 10 or 15 years |
+
 ## `tradebot portfolio-analytics`
 
 Portfolio over time (time- and money-weighted return vs a benchmark, from the journal), correlation matrix, risk shares and rebalancing suggestions toward a target allocation.
@@ -293,7 +307,7 @@ Arguments: `SYMBOL`
 
 ## `tradebot calendar`
 
-Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact. From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with ``tradebot backtest ... --flat-around-events 2``.
+Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact. From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~); ``--earnings`` the earnings dates.
 
 | Option | Default | Description |
 |---|---|---|
@@ -302,6 +316,9 @@ Economic calendar (#167): CPI, rate decisions, jobs data and other releases with
 | `--impact` | `high` | Smallest impact to list: low, medium or high |
 | `--country` |  | Only this currency, e.g. USD or EUR |
 | `--refresh`, `--no-refresh` |  | Fetch the calendar again now |
+| `--dividends` |  | Also list the ex-dividend and payment dates of the watchlists' stocks and of --broker's holdings |
+| `--earnings` |  | Also list the earnings dates of the same stocks |
+| `--broker` |  | With --dividends or --earnings: also these brokers' holdings |
 
 ## `tradebot market`
 

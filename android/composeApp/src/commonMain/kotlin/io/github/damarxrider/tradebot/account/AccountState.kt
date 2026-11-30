@@ -67,6 +67,38 @@ class PortfolioState(
     var targets by mutableStateOf(store.get(KEY_TARGETS).orEmpty())
         private set
 
+    /** The dividends the broker paid, from Scalable's transaction export (#270); kept until the next import. */
+    var distributions by mutableStateOf(readDistributions(store.get(KEY_DISTRIBUTIONS)))
+        private set
+
+    /** Fundamentals and dividend dates of the stock holdings, by symbol: the Dividends tab's next payments. */
+    var snapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
+        private set
+
+    fun today(): io.github.damarxrider.tradebot.data.Day = io.github.damarxrider.tradebot.data.Day.ofMillis(now())
+
+    /** Every security's dated share changes, sold ones too: the dividend history (#270). */
+    var shareChanges by mutableStateOf(readShareChanges(store.get(KEY_CHANGES)))
+        private set
+
+    /** Snapshots of every security in [shareChanges] that has a ticker, by symbol. */
+    var historySnapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
+        private set
+
+    /** ISIN -> ticker, as the import found or the user typed them. */
+    fun tickersOf(isins: Collection<String>): Map<String, String> =
+        isins.mapNotNull { i -> store.get("isin.$i")?.takeIf { it.isNotBlank() }?.let { i to it } }.toMap()
+
+    fun saveShareChanges(list: List<ShareChange>) {
+        shareChanges = list
+        store.put(KEY_CHANGES, writeShareChanges(list))
+    }
+
+    fun saveDistributions(list: List<Distribution>) {
+        distributions = list
+        store.put(KEY_DISTRIBUTIONS, writeDistributions(list))
+    }
+
     fun holdingsText(b: ManualBroker): String? = store.get("holdings.${b.id}")
 
     /** Saves a holdings file after checking it parses; the error, or null. */
@@ -150,12 +182,19 @@ class PortfolioState(
                     val q = isinOf[sym]?.let { byIsin[it] } ?: quotes[sym]
                     q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
                 },
-                dividends = { sym ->
-                    fundamentals?.load(sym)?.fundamentals?.let { f -> DividendInfo(f.dividendRate ?: 0.0, f.trailingDividendRate ?: 0.0) } ?: DividendInfo()
-                },
+                dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
             )
             summary = s
             missing = miss
+            val f = fundamentals
+            snapshots = if (f == null) emptyMap() else coroutineScope {
+                s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
+                    .map { sym -> async { sym to f.load(sym) } }.awaitAll().toMap() // cached a day: loaded above for the dividends
+            }
+            val held = tickersOf(shareChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            historySnapshots = if (f == null) emptyMap() else coroutineScope {
+                held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
+            }
             sync = syncs
             if (brokerFilter != null && s.holdings.none { it.broker == brokerFilter }) brokerFilter = null
         } finally {
@@ -198,6 +237,8 @@ class PortfolioState(
     companion object {
         const val KEY_BENCH = "portfolio.benchmark"
         const val KEY_TARGETS = "portfolio.targets"
+        const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"
+        const val KEY_CHANGES = "portfolio.changes.scalable"
 
         /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
         fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol
