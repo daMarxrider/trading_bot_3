@@ -4,9 +4,9 @@
 
 ## Platform
 
-web
+adaptive
 
-<!-- Recorded as `web` because the schema has no desktop value. tradebot's UI is a PyQt6 + pyqtgraph desktop app (`tradebot gui`), not a web app; there is also a terminal CLI. -->
+<!-- One product, two native design languages: the PyQt6 + pyqtgraph desktop app (`tradebot gui`, Graphite/Paper themes) and the Android app (Kotlin Multiplatform + Compose, Material 3 structure with the same Graphite/Paper tokens). The schema has no desktop value; `adaptive` loads the native Android (and iOS) guidance for the phone. There is also a terminal CLI. -->
 
 ## Users
 
