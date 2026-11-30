@@ -71,6 +71,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /**
  * The Screener page. Before the first run it shows the builder (mockup C) in place; after a run, the results as
@@ -126,7 +127,7 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
     val draft = state.draft
     var editing by remember { mutableStateOf<Int?>(null) } // index of the condition in the dialog; size = a new one
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             PickerField(
                 label = "Universe",
                 value = "${draft.universe.title} · ${draft.universe.symbols.size} " +
@@ -177,7 +178,7 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
                 color = colors.muted,
                 style = type.secondary,
             )
-        }
+        }) {
         Button(
             onClick = { state.requestRun() },
             enabled = draft.universe.symbols.isNotEmpty(),
@@ -186,6 +187,7 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
             Icon(TbIcons.Play, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Run screen", style = type.tab)
+        }
         }
     }
     editing?.let { index ->

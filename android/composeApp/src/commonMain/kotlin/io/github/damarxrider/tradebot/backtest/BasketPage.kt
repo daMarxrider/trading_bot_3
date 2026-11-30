@@ -47,6 +47,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** The Basket page: mockup A's symbol list and settings, then B's result with C's correlation check. */
 @Composable
@@ -66,7 +67,7 @@ private fun BasketSetup(state: BasketState, markets: MarketsState, modifier: Mod
     val type = LocalTradebotType.current
     val scope = rememberCoroutineScope()
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             val all = Strategies.all
             Field("Strategy", state.strategy.displayName, all.map { it.displayName }) { state.strategy = all[it] }
             val (_, fromBacktest) = state.params()
@@ -107,7 +108,7 @@ private fun BasketSetup(state: BasketState, markets: MarketsState, modifier: Mod
             Text(state.rebalance.description.replaceFirstChar { it.uppercase() } + ".", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
             Text("Fees and slippage as set in Backtest. Fills at the close, no leverage.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             state.error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.secondary) }
-        }
+        }) {
         Button(
             onClick = { scope.launch { state.run() } },
             enabled = !state.running && state.symbols.size >= 2,
@@ -116,6 +117,7 @@ private fun BasketSetup(state: BasketState, markets: MarketsState, modifier: Mod
             if (state.running) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(TbIcons.Play, null, Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(if (state.running) "Running…" else "Run", style = type.tab)
+        }
         }
     }
 }
