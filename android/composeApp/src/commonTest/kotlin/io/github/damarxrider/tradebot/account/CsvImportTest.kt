@@ -23,17 +23,17 @@ import kotlin.test.assertTrue
 /** Scalable's transaction export (#269), in its format: semicolons, comma decimals, dot thousands, newest first. Synthetic rows. */
 private val EXPORT = """
 date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
-2025-09-25;02:00:00;Executed;WWEK 51597383;iShares Core FTSE 100 (Dist);Cash;Distribution;IE0005042456;;;56,78;0,00;0,00;EUR
-2025-09-08;02:00:00;Executed;6ZIYZYKQ;Scalable Capital Broker Auszahlung;Cash;Withdrawal;;;;-5.743,51;0,00;;EUR
-2025-08-20;10:00:00;Pending;SCALPEND;iShares Core S&P 500;Security;Buy;IE00B5BMR087;1;500,00;-500,00;0,99;;EUR
-2025-08-15;09:30:00;Executed;SCALSELL1;iShares Core S&P 500;Security;Sell;IE00B5BMR087;2;520,00;1.040,00;0,99;12,50;EUR
-2025-08-01;14:11:01;Executed;SCALT68r1eJqD4Q;iShares BIC 50 (Dist);Security;Savings plan;IE00B1W57M07;3,505;21,395;-74,989475;0,00;0,00;EUR
-2025-07-31;02:00:00;Executed;7BBVUKMM;Scalable Capital Broker 7x Sparplan;Cash;Deposit;;;;550,00;0,00;;EUR
-2025-07-01;09:00:00;Executed;SCALBUY2;iShares Core S&P 500;Security;Buy;IE00B5BMR087;3;480,00;-1.440,00;0,99;;EUR
-2025-06-01;09:00:00;Executed;SCALBUY1;iShares Core S&P 500;Security;Buy;IE00B5BMR087;2;450,00;-900,00;0,99;;EUR
-2025-05-01;09:00:00;Executed;CORP1;Some Corp;Security;Corporate action;US0000000001;10;;;;;EUR
-2025-04-15;09:00:00;Executed;SCALSOLD2;Old Fund;Security;Sell;LU0000000002;5;11,00;55,00;0,00;;EUR
-2025-04-01;09:00:00;Executed;SCALSOLD;Old Fund;Security;Buy;LU0000000002;5;10,00;-50,00;0,00;;EUR
+2023-09-25;02:00:00;Executed;WWEK 51597383;iShares Core FTSE 100 (Dist);Cash;Distribution;IE0005042456;;;56,78;0,00;0,00;EUR
+2023-09-08;02:00:00;Executed;6ZIYZYKQ;Scalable Capital Broker Auszahlung;Cash;Withdrawal;;;;-5.743,51;0,00;;EUR
+2023-08-20;10:00:00;Pending;SCALPEND;iShares Core S&P 500;Security;Buy;IE00B5BMR087;1;500,00;-500,00;0,99;;EUR
+2023-08-15;09:30:00;Executed;SCALSELL1;iShares Core S&P 500;Security;Sell;IE00B5BMR087;2;520,00;1.040,00;0,99;12,50;EUR
+2023-08-01;14:11:01;Executed;SCALT68r1eJqD4Q;iShares BIC 50 (Dist);Security;Savings plan;IE00B1W57M07;3,505;21,395;-74,989475;0,00;0,00;EUR
+2023-07-31;02:00:00;Executed;7BBVUKMM;Scalable Capital Broker 7x Sparplan;Cash;Deposit;;;;550,00;0,00;;EUR
+2023-07-01;09:00:00;Executed;SCALBUY2;iShares Core S&P 500;Security;Buy;IE00B5BMR087;3;480,00;-1.440,00;0,99;;EUR
+2023-06-01;09:00:00;Executed;SCALBUY1;iShares Core S&P 500;Security;Buy;IE00B5BMR087;2;450,00;-900,00;0,99;;EUR
+2023-05-01;09:00:00;Executed;CORP1;Some Corp;Security;Corporate action;US0000000001;10;;;;;EUR
+2023-04-15;09:00:00;Executed;SCALSOLD2;Old Fund;Security;Sell;LU0000000002;5;11,00;55,00;0,00;;EUR
+2023-04-01;09:00:00;Executed;SCALSOLD;Old Fund;Security;Buy;LU0000000002;5;10,00;-50,00;0,00;;EUR
 """.trimIndent()
 
 class CsvImportTest {
@@ -58,18 +58,67 @@ class CsvImportTest {
         val s = ScalableImport(parseScalable(EXPORT))
         assertEquals(10, s.executed.size)
         assertEquals(1, s.notExecuted)
-        assertEquals(listOf("Corporate action"), s.unknown.map { it.type })
+        assertTrue(s.unknown.isEmpty(), "corporate actions are booked now")
         assertEquals(listOf("SCALSOLD", "SCALSOLD2", "SCALBUY1", "SCALBUY2", "SCALT68r1eJqD4Q", "SCALSELL1"), s.trades.map { it.reference }, "oldest first")
         val h = s.holdings.associateBy { it.isin }
-        assertEquals(setOf("IE00B5BMR087", "IE00B1W57M07"), h.keys, "the sold-out fund and the corporate action are not positions")
+        assertEquals(setOf("IE00B5BMR087", "IE00B1W57M07", "US0000000001"), h.keys, "the sold-out fund is gone; the incoming corporate action is a position")
+        assertEquals(10.0 to 0.0, h.getValue("US0000000001").let { it.quantity to it.avgCost }, "a spin-off comes in at its booked cost (none)")
         // S&P: 2 + 3 bought (cost with fees 900.99 + 1440.99), 2 sold at the moving average
         assertEquals(3.0, h.getValue("IE00B5BMR087").quantity, 1e-12)
         assertEquals((900.99 + 1440.99) / 5, h.getValue("IE00B5BMR087").avgCost!!, 1e-9)
         assertEquals(3.505, h.getValue("IE00B1W57M07").quantity, 1e-12)
         assertEquals(21.395, h.getValue("IE00B1W57M07").avgCost!!, 1e-9)
-        val file = holdingsFile(s.holdings, mapOf("IE00B5BMR087" to "SXR8.DE"))
-        assertEquals("symbol;quantity;avg_cost\nSXR8.DE;3;468.396\n", file, "an ISIN without a ticker is left out")
-        assertEquals(1, parseHoldings(file).size)
+        val file = holdingsFile(s.holdings.filter { it.isin != "US0000000001" }, mapOf("IE00B5BMR087" to "SXR8.DE"))
+        assertEquals("symbol;quantity;avg_cost;isin\nIE00B1W57M07;3.505;21.395;IE00B1W57M07\nSXR8.DE;3;468.396;IE00B5BMR087\n", file, "no ticker: the ISIN is the symbol")
+        assertEquals(listOf("IE00B1W57M07", "IE00B5BMR087"), parseHoldings(file).map { it.isin })
+    }
+
+    /**
+     * The patterns a real export showed, with made-up securities and numbers: signed transfers out and back in (a
+     * custody move), a share-class conversion, a new ISIN after a reorganisation, German thousands, reinvestments.
+     */
+    private val PATTERNS = """
+date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
+2023-11-14;10:00:00;Executed;S1;Example Ord.;Security;Sell;DE00TEST0021;1,543210;50,27;77,5772;0,99;0,00;EUR
+2023-10-20;02:00:00;Executed;R2;Example Bank;Security;Reinvestment_Distribution;XS00TEST0031;12,5;0,8123;-10,15375;0,00;0,00;EUR
+2023-09-04;02:00:00;Executed;C1;Example Pref.;Security;Corporate action;DE00TEST0013;-1,543210;0,00;0,00;;;EUR
+2023-09-04;02:00:00;Executed;C2;Example Ord.;Security;Corporate action;DE00TEST0021;1,543210;0,00;0,00;;;EUR
+2023-07-12;02:00:00;Executed;R1;Example Pref.;Security;Reinvestment_Distribution;DE00TEST0013;0,543210;61,73;-33,5324;0,00;0,00;EUR
+2023-05-04;02:00:00;Executed;T2;Example Bank;Security;Security transfer;XS00TEST0031;3.150;0,6033;1.900,395;;;EUR
+2023-05-04;02:00:00;Executed;T4;Example Pref.;Security;Security transfer;DE00TEST0013;1;65,13;65,13;;;EUR
+2023-05-03;02:00:00;Executed;T1;Example Bank;Security;Security transfer;XS00TEST0031;-3.150;0,5911;-1.861,965;;;EUR
+2023-05-03;02:00:00;Executed;T3;Example Pref.;Security;Security transfer;DE00TEST0013;-1;64,21;-64,21;;;EUR
+2023-03-21;10:00:00;Executed;B3;Example Pref.;Security;Buy;DE00TEST0013;1;55,37;-55,37;0,99;;EUR
+2023-02-08;10:00:00;Executed;B2;Example Bank;Security;Buy;XS00TEST0031;1.150;0,4031;-463,565;0,99;;EUR
+2023-01-17;10:00:00;Executed;B1;Example Bank;Security;Buy;XS00TEST0031;2.000;0,5017;-1.003,40;0,99;;EUR
+2022-11-29;02:00:00;Executed;X1;Old Holding Co;Security;Corporate action;US00TEST0012;-4;503,77;-2.015,08;;;EUR
+2022-11-29;02:00:00;Executed;X2;New Holding Co;Security;Corporate action;US00TEST0020;4;503,77;2.015,08;;;EUR
+2022-10-11;10:00:00;Executed;B0;Old Holding Co;Security;Buy;US00TEST0012;4;481,13;-1.924,52;0,99;;EUR
+""".trimIndent()
+
+    @Test
+    fun transfersConversionsExchangesAndThousandsBookCorrectly() {
+        val h = ScalableImport(parseScalable(PATTERNS)).holdings.associateBy { it.isin }
+        // "2.000" and "1.150" are thousands: 3150 bought, out and back in on the custody move, + 12.5 reinvested
+        val bank = h.getValue("XS00TEST0031")
+        assertEquals(3150 + 12.5, bank.quantity, 1e-9)
+        // the transfer keeps the original cost (1003.40 + 0.99 + 463.565 + 0.99), not the transfer's market value
+        assertEquals((1003.40 + 0.99 + 463.565 + 0.99 + 10.15375) / (3150 + 12.5), bank.avgCost!!, 1e-12)
+        // bought, moved out and back, reinvested, converted into the other class (cost moves along), then sold: gone
+        assertTrue("DE00TEST0013" !in h && "DE00TEST0021" !in h, "both classes are gone: ${h.keys}")
+        // a new ISIN after a reorganisation: the old one is gone, the new one has the shares at the old cost
+        assertTrue("US00TEST0012" !in h)
+        assertEquals(4.0, h.getValue("US00TEST0020").quantity, 1e-12)
+        assertEquals((1924.52 + 0.99) / 4, h.getValue("US00TEST0020").avgCost!!, 1e-12)
+        assertEquals(listOf("B0", "B1", "B2", "B3", "R1", "R2", "S1"), ScalableImport(parseScalable(PATTERNS)).trades.map { it.reference }, "reinvestments are trades too")
+    }
+
+    @Test
+    fun numbersFollowTheFilesLocale() {
+        assertEquals(3150.0, scalableNumber("3.150", german = true))
+        assertEquals(-1.54321, scalableNumber("-1,54321", german = true))
+        assertEquals(3.15, scalableNumber("3.150", german = false))
+        assertEquals(1890.5, scalableNumber("1,890.5", german = false))
     }
 
     @Test
@@ -125,26 +174,26 @@ class CsvImportTest {
         val journal = JournalState(Journal(store))
         val http = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) })
         val portfolio = PortfolioState(market, store, BrokerKeys(store, store), http, journal.journal) { 0L }
-        val importer = ImportState(store, market, portfolio, journal)
+        val importer = ImportState(store, market, portfolio, journal, http)
         importer.open(EXPORT)
         importer.resolve()
         assertEquals("SXR8.DE", importer.tickers["IE00B5BMR087"], "Xetra before London")
-        assertEquals("", importer.tickers["IE00B1W57M07"], "nothing found: left for the user")
+        assertEquals("", importer.tickers["IE00B1W57M07"], "nothing found: priced by ISIN unless the user types one")
         importer.tickers["IE00B1W57M07"] = "BIC.DE"
         importer.import()
-        assertEquals("Imported 2 positions into Scalable Capital, and added 4 of the 6 trades to the Journal (2 of positions without a ticker, such as sold ones).", importer.done)
-        assertEquals(listOf("SXR8.DE", "BIC.DE"), parseHoldings(portfolio.holdingsText(ManualBroker.Scalable)!!).map { it.symbol }.sorted().reversed())
-        assertEquals(4, journal.journal.fills.size, "the sold-out fund has no ticker, so its two trades are left out")
+        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), and added 6 of the 6 trades to the Journal.", importer.done)
+        assertEquals(listOf("BIC.DE", "SXR8.DE", "US0000000001"), parseHoldings(portfolio.holdingsText(ManualBroker.Scalable)!!).map { it.symbol }.sorted())
+        assertEquals(6, journal.journal.fills.size, "trades without a ticker are kept under their ISIN")
 
         // again: the remembered tickers are used without searching, and no trade is added twice
         market.searched.clear()
         importer.open(EXPORT)
         importer.resolve()
-        assertTrue(market.searched.isEmpty())
+        assertEquals(listOf("US0000000001"), market.searched, "remembered tickers aren't searched again; the one without a ticker is")
         importer.import()
-        assertEquals("Imported 2 positions into Scalable Capital, and added 0 of the 6 trades to the Journal (4 already there; 2 of positions without a ticker, such as sold ones).", importer.done)
-        assertEquals(4, journal.journal.fills.size)
-        val sell = journal.journal.fills.single { it.side == "sell" }
+        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), and added 0 of the 6 trades to the Journal (6 already there).", importer.done)
+        assertEquals(6, journal.journal.fills.size)
+        val sell = journal.journal.fills.single { it.orderId == "SCALSELL1" }
         assertEquals(Triple("SXR8.DE", 2.0, 520.0), Triple(sell.symbol, sell.amount, sell.price))
         assertEquals(0.99, sell.fee, 1e-12)
     }
@@ -156,7 +205,7 @@ class CsvImportTest {
         val journal = JournalState(Journal(store))
         val http = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) })
         val portfolio = PortfolioState(market, store, BrokerKeys(store, store), http, journal.journal) { 0L }
-        val importer = ImportState(store, market, portfolio, journal)
+        val importer = ImportState(store, market, portfolio, journal, http)
         importer.open("symbol;quantity\nAAPL;3\n", ManualBroker.TradeRepublic)
         assertEquals(CsvKind.Holdings, importer.kind)
         importer.import()

@@ -17,7 +17,7 @@ enum class AssetClass(val key: String, val label: String) { Crypto("crypto", "Cr
 /** `BTC/USDT`-style pairs are crypto, everything else a stock or ETF ticker (desktop `guess_asset_class`). */
 fun guessAssetClass(symbol: String): AssetClass = if ('/' in symbol) AssetClass.Crypto else AssetClass.Stock
 
-data class Position(val symbol: String, val quantity: Double, val avgCost: Double?, val assetClass: AssetClass, val broker: String = "")
+data class Position(val symbol: String, val quantity: Double, val avgCost: Double?, val assetClass: AssetClass, val broker: String = "", val isin: String = "")
 
 data class DividendInfo(val forwardAnnual: Double = 0.0, val trailingAnnual: Double = 0.0)
 
@@ -31,6 +31,7 @@ data class Holding(
     val broker: String = "",
     /** The day's change in percent, when the quote has one. */
     val changePercent: Double? = null,
+    val isin: String = "",
 ) {
     val value: Double get() = quantity * price
     val cost: Double? get() = avgCost?.takeIf { it != 0.0 }?.let { quantity * it }
@@ -89,7 +90,7 @@ suspend fun buildPortfolio(
             continue
         }
         val div = if (pos.assetClass == AssetClass.Stock) runCatching { dividends(pos.symbol) }.getOrDefault(DividendInfo()) else DividendInfo()
-        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change)
+        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin)
     }
     return PortfolioSummary(holdings) to missing
 }
@@ -119,7 +120,7 @@ fun parseHoldings(text: String, broker: String = ""): List<Position> {
         val qty = row["quantity"].orEmpty()
         if (symbol.isEmpty() || qty.isEmpty()) return@mapIndexedNotNull null
         val cost = row["avg_cost"].orEmpty()
-        Position(symbol, number(qty, "quantity", i + 2), if (cost.isNotEmpty()) number(cost, "avg_cost", i + 2) else null, guessAssetClass(symbol), broker)
+        Position(symbol, number(qty, "quantity", i + 2), if (cost.isNotEmpty()) number(cost, "avg_cost", i + 2) else null, guessAssetClass(symbol), broker, row["isin"].orEmpty().uppercase())
     }
 }
 

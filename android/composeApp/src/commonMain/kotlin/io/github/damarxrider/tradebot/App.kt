@@ -128,7 +128,7 @@ fun App(
     val journal = remember(store) { JournalState(Journal(store)) }
     val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
     val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
-    val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal) }
+    val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal, http) }
     LaunchedEffect(sharedCsv) {
         if (sharedCsv != null) {
             importer.open(sharedCsv)
