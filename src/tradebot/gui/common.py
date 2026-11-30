@@ -266,7 +266,7 @@ def card(*widgets, layout_cls=QVBoxLayout) -> QFrame:
 class Kpi(QFrame):
     """Label + value cell of a :func:`kpi_strip`: dense and flat, not a card of its own (#191)."""
 
-    def __init__(self, label: str):
+    def __init__(self, label: str, note: str | None = None):
         super().__init__()
         self.setObjectName("Stat")
         lay = QVBoxLayout(self)
@@ -278,9 +278,15 @@ class Kpi(QFrame):
         self.value.setObjectName("KpiValue")
         lay.addWidget(self.label)
         lay.addWidget(self.value)
+        self.note = None  #: optional small line under the value: what the figure is, or its change
+        if note is not None:
+            self.note = QLabel(note, objectName="KpiNote")
+            lay.addWidget(self.note)
 
-    def set(self, text: str):
+    def set(self, text: str, note: str | None = None):
         self.value.setText(text)
+        if note is not None and self.note is not None:
+            self.note.setText(note)
 
 
 def kpi_strip(kpis) -> QFrame:

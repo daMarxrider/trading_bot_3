@@ -75,8 +75,10 @@ from tradebot.gui.common import (
     run_async,
     shortfall,
     tooltip,
+    up_down_mark,
 )
 from tradebot.gui.chart import PriceAxis, visible_y_range
+from tradebot.gui.dividends import DASH, DividendsView
 from tradebot.gui.news import fill_news_list, open_link
 from tradebot.gui.params import ParamForm
 from tradebot.gui.theme import ThemeManager, qcolor
@@ -633,34 +635,49 @@ class PortfolioView(QWidget):
         brokers.addStretch()
         brokers.addWidget(load)
 
-        self.kpis = {k: Kpi(label) for k, label in (
-            ("value", "Total equity"), ("income", "Annual dividend income"), ("current", "Current dividend yield"),
-            ("annual", "Annual (trailing) yield"), ("yoc", "Yield on cost"))}
-        kpi_row = kpi_strip(self.kpis.values())
-        self.donut = DonutChart(themes)
-        self.by_class = DonutChart(themes)
-        self.model = DataFrameModel(formats={
-            "weight": pct, "current_yield": pct, "annual_yield": pct, "yield_on_cost": pct,
-            "value": lambda v: f"{v:,.2f}", "price": lambda v: f"{v:,.4g}", "annual_income": lambda v: f"{v:,.2f}",
-        })
-        table = _table(self.model)
-        table.doubleClicked.connect(lambda idx: self.open_symbol.emit(self.model.df.iat[idx.row(), 0]))
-
-        charts = QHBoxLayout()
-        charts.addWidget(card(QLabel("Allocation by holding"), self.donut), 2)
-        charts.addWidget(card(QLabel("Allocation by asset class"), self.by_class), 1)
+        self.dividends = DividendsView(themes)
+        self.dividends.open_symbol.connect(self.open_symbol)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 16, 16, 16)
         lay.addWidget(_title("Portfolio & Dividends"))
         box = card()
         box.layout().addLayout(brokers)
         lay.addWidget(box)
-        lay.addWidget(kpi_row)
-        lay.addLayout(charts)
-        lay.addWidget(TableWithEmpty(table, self.model, themes, "wallet", "No portfolio loaded",
-                                     "Tick your brokers and press Load portfolio to see holdings and dividend income."), 1)
+        self.pages = QTabWidget()  # Holdings | Dividends | Analytics (#270)
+        self.pages.addTab(self._holdings_page(), "Holdings")
+        self.pages.addTab(self.dividends, "Dividends")
+        self.pages.addTab(self._analytics_page(), "Analytics")
+        lay.addWidget(self.pages, 1)
 
-        # analytics (#169)
+    def _holdings_page(self) -> QWidget:
+        # the dividend figures moved to the Dividends tab (#270); Holdings keeps value and gain
+        self.kpis = {k: Kpi(label) for k, label in (
+            ("value", "Total equity"), ("cost", "Cost basis"), ("gain", "Unrealised gain"))}
+        self.kpis["gain"].value.setTextFormat(Qt.TextFormat.RichText)
+        self.donut = DonutChart(self.themes)
+        self.by_class = DonutChart(self.themes)
+        self.model = DataFrameModel(formats={
+            "weight": pct, "current_yield": pct, "annual_yield": pct, "yield_on_cost": pct,
+            "value": lambda v: f"{v:,.2f}", "price": lambda v: f"{v:,.4g}",
+            "annual_income": lambda v: f"{v:,.2f}",
+        })
+        table = _table(self.model)
+        table.doubleClicked.connect(lambda idx: self.open_symbol.emit(self.model.df.iat[idx.row(), 0]))
+        charts = QHBoxLayout()
+        charts.addWidget(card(QLabel("Allocation by holding"), self.donut), 2)
+        charts.addWidget(card(QLabel("Allocation by asset class"), self.by_class), 1)
+        page = QWidget()
+        hl = QVBoxLayout(page)
+        hl.setContentsMargins(0, 12, 0, 0)
+        hl.addWidget(kpi_strip(self.kpis.values()))
+        hl.addLayout(charts)
+        hl.addWidget(TableWithEmpty(table, self.model, self.themes, "wallet", "No portfolio loaded",
+                                    "Tick your brokers and press Load portfolio to see holdings "
+                                    "and dividend income."), 1)
+        return page
+
+    def _analytics_page(self) -> QWidget:
+        """Analytics (#169): performance against a benchmark, correlation, risk, rebalancing."""
         self.benchmark = QLineEdit("SPY", toolTip="Benchmark symbol, e.g. SPY, URTH (MSCI World) or BTC/USDT")
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
@@ -689,8 +706,12 @@ class PortfolioView(QWidget):
         for title, model in (("Correlation", self.corr_model), ("Risk", self.risk_model),
                              ("Rebalancing", self.reb_model)):
             self.analytics.addTab(_table(model), title)
-        lay.addLayout(row)
-        lay.addWidget(self.analytics, 2)
+        page = QWidget()
+        al = QVBoxLayout(page)
+        al.setContentsMargins(0, 12, 0, 0)
+        al.addLayout(row)
+        al.addWidget(self.analytics, 1)
+        return page
 
     def analyze(self):
         from tradebot.portfolio_analytics import analyse, parse_targets
@@ -760,16 +781,49 @@ class PortfolioView(QWidget):
 
     def _loaded(self, pf):
         self._pf = pf
+        t = self.themes.current
         self.kpis["value"].set(f"{pf.total_value:,.2f}")
-        self.kpis["income"].set(f"{pf.annual_income:,.2f}")
-        self.kpis["current"].set(pct(pf.current_yield))
-        self.kpis["annual"].set(pct(pf.annual_yield))
-        self.kpis["yoc"].set(pct(pf.yield_on_cost))
+        with_cost = [h for h in pf.holdings if h.cost]
+        cost = sum(h.cost for h in with_cost)
+        self.kpis["cost"].set(f"{cost:,.2f}" if with_cost else DASH)
+        gain = sum(h.value for h in with_cost) - cost
+        colour = t.up if gain > 0 else t.down if gain < 0 else t.text
+        mark = f"{up_down_mark(gain)} " if gain else ""
+        self.kpis["gain"].set(f"<span style='color:{colour}'>{mark}{gain:+,.2f}"
+                              f" ({gain / cost * 100:+.1f} %)</span>" if cost else DASH)
         self.donut.set_weights(pf.allocation())
         self.by_class.set_weights(pf.allocation("asset_class"))
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
+        self._load_dividends(pf, [n for n, cb in self.checks.items() if cb.isChecked()])
+
+    def _load_dividends(self, pf, brokers: list[str]):
+        """The Dividends tab's data (#270): the stocks' dividend dates and the dividends the brokers
+        booked. A broker whose transactions can't be read is named in the status bar."""
+        from tradebot import fundamentals
+
+        stocks = [h.symbol for h in pf.holdings
+                  if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
+
+        def work():
+            dists, failed = [], []
+            for name in brokers:
+                b = create_broker(name, data=self.engine)
+                if hasattr(b, "distributions"):
+                    try:
+                        dists += b.distributions()
+                    except (OSError, ValueError) as exc:
+                        failed.append(f"{name}: {exc}")
+            return fundamentals.load_many(stocks), dists, failed
+
+        def done(out):
+            snaps, dists, failed = out
+            self.dividends.set_data(pf, snaps, dists)
+            if failed:
+                self.status.emit("dividends received: " + "; ".join(failed))
+
+        run_async(work, done, lambda e: self.status.emit(f"dividends failed: {e}"))
 
 
 # -- backtest lab -----------------------------------------------------------------------------------------

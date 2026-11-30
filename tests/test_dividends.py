@@ -165,6 +165,20 @@ def test_the_calendar_has_past_and_estimated_ex_dates_and_the_payment_date():
     assert rows[2].label == "Dividend paid 0.5 USD"
 
 
+def test_the_calendar_adds_earnings_when_asked_and_fills_an_announced_amount():
+    s = snap([*QUARTERLY, (date(2025, 2, 7), 0.25), (date(2025, 5, 9), None)])
+    s.events.append(Event(date(2025, 4, 24), "earnings", "Earnings"))
+    rows = dv.calendar_rows({"ACME": s}, date(2025, 3, 1), date(2025, 6, 1), TODAY,
+                            kinds=("dividends", "earnings"))
+    assert [(r.day, r.kind, r.label) for r in rows] == [
+        (date(2025, 4, 24), "earnings", "Earnings"),
+        (date(2025, 5, 9), "ex", "Ex-dividend 0.25 USD"),  # announced without its amount
+    ]
+    only = dv.calendar_rows({"ACME": s}, date(2025, 3, 1), date(2025, 6, 1), TODAY,
+                            kinds=("earnings",))
+    assert [r.kind for r in only] == ["earnings"]
+
+
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
@@ -248,9 +262,24 @@ def test_calendar_dividends_lists_the_watchlist_stocks_dates(config, monkeypatch
     config.write_text('[watchlists]\nMain = ["ACME", "BTC/USDT"]\n', encoding="utf-8")
     monkeypatch.setattr(economic, "load", lambda *a, **k: [])
     soon = date.today() + timedelta(days=3)
-    _offline_cli(monkeypatch, {"ACME": snap([(soon, 0.3)], pay=soon + timedelta(days=7))})
+    acme = snap([(soon, 0.3)], pay=soon + timedelta(days=7))
+    acme.events.append(Event(soon + timedelta(days=2), "earnings", "Earnings"))
+    _offline_cli(monkeypatch, {"ACME": acme})
     out = CliRunner().invoke(app, ["calendar", "--dividends"], terminal_width=200)
+    assert "earnings" not in out.output
+    both = CliRunner().invoke(app, ["calendar", "--dividends", "--earnings"], terminal_width=200)
+    assert f"{soon + timedelta(days=2):%Y-%m-%d}" in both.output and "earnings" in both.output
     assert out.exit_code == 0, out.output
     assert f"{soon:%Y-%m-%d}" in out.output and "ex-dividend" in out.output
     assert f"{soon + timedelta(days=7):%Y-%m-%d}" in out.output and "payment" in out.output
     assert "BTC/USDT" not in out.output
+
+
+def test_received_so_far_compares_the_same_days_of_last_year():
+    d = dv.distributions(parse_scalable(EXPORT))
+    # to 16 Sep 2024: D2 (34.00) and D3 (34.00);
+    # the year before to 16 Sep 2023: nothing (D1 is in December)
+    assert dv.received_so_far(d, date(2024, 9, 16)) == (pytest.approx(68.0), 0.0)
+    now, before = dv.received_so_far(d, date(2024, 12, 31))
+    assert now == pytest.approx(34 + 34 + 10 + 1234.5 - 185.18) and before == pytest.approx(29.75)
+    assert dv.received_so_far(d, date(2024, 2, 29)) == (0.0, 0.0)  # a leap day compares with 28 Feb

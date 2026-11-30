@@ -1,14 +1,17 @@
 # Portfolio
 
-The **💼 Portfolio** page shows what you hold at one or more brokers: total equity, allocation donuts (by holding and
-by asset class), and dividend metrics. The terminal twin is `tradebot portfolio`.
+The **💼 Portfolio** page shows what you hold at one or more brokers in three tabs: **Holdings** (total equity, gain,
+allocation donuts by holding and by asset class, the holdings table), **Dividends** (income, dividends received and
+the upcoming ex-dates) and **Analytics**. The terminal twins are `tradebot portfolio`, `tradebot dividends` and
+`tradebot portfolio-analytics`.
 
 ## Using the page
 
 1. Tick the **brokers** to include (one checkbox per registered broker). The page needs their credentials or holdings
    file, see [Brokers and live trading](live-trading.md#brokers) and [Settings](settings.md).
 2. **Load portfolio**.
-3. Read the key figures and the table. **Double-click a holding** to open it in the [Chart](chart.md).
+3. Read the key figures and the table. **Double-click a holding** to open it in the [Chart](chart.md), on the
+   Holdings tab and in the Dividends tab's income table.
 
 The portfolio's symbols also feed the symbol suggestions and the [News page](news.md).
 
@@ -17,6 +20,7 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 | Figure | Meaning |
 |---|---|
 | Total equity | Value of all holdings |
+| Cost basis, unrealised gain | What the holdings with an average cost cost you, and what they're worth more (▲) or less (▼) now |
 | Current dividend yield | Forward annual dividend divided by the price |
 | Annual (trailing) yield | Dividends paid in the last 12 months divided by the price |
 | Yield on cost | Forward annual dividend divided by your average purchase price |
@@ -34,7 +38,11 @@ Scalable Capital and Trade Republic have no trading API: their holdings come fro
 
 ## Dividends
 
-`tradebot dividends` shows three tables for the stocks you hold:
+The **Dividends** tab has the dividend figures above, what you received this year against the same days of last year,
+the dividends received per month (this year next to last, net with the tax on top) or per year, the ex-dividend dates
+of the next 90 days with the expected payments (a dashed date is estimated), and income and received per holding.
+
+`tradebot dividends` shows the same as three tables:
 
 | Table | What it shows |
 |---|---|

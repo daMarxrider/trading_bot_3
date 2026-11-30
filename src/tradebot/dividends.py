@@ -88,6 +88,21 @@ def received_by(dists: Iterable[Distribution], by: str = "month") -> list[Receiv
     return sorted(out, key=lambda r: (r.key, r.currency))
 
 
+def received_so_far(dists: Iterable[Distribution],
+                    today: date | None = None) -> tuple[float, float]:
+    """Net received from 1 January to ``today``, and in the same days of the year before
+    (29 February counts as the 28th then)."""
+    today = today or date.today()
+    try:
+        then = today.replace(year=today.year - 1)
+    except ValueError:  # 29 February
+        then = today.replace(year=today.year - 1, day=28)
+    dists = list(dists)
+    now_net = sum(d.net for d in dists if date(today.year, 1, 1) <= d.day <= today)
+    before = sum(d.net for d in dists if date(then.year, 1, 1) <= d.day <= then)
+    return now_net, before
+
+
 @dataclass(frozen=True)
 class NextDividend:
     ex_day: date
@@ -155,47 +170,65 @@ def upcoming(holdings: Iterable[tuple[str, float]], snaps: dict[str, Snapshot],
 
 
 @dataclass(frozen=True)
-class DividendDate:
-    """A row of the calendar: an ex-dividend date (``ex``) or a payment date (``pay``)."""
+class CompanyDate:
+    """A row of the calendar: an ex-dividend date (``ex``), a payment date (``pay``) or an
+    earnings date (``earnings``)."""
 
     day: date
     symbol: str
     kind: str
-    per_share: float | None
-    currency: str
+    per_share: float | None = None
+    currency: str = ""
     estimated: bool = False
 
     @property
     def label(self) -> str:
+        if self.kind == "earnings":
+            return "Earnings"
         what = "Ex-dividend" if self.kind == "ex" else "Dividend paid"
         amount = f" {self.per_share:.4g} {self.currency}".rstrip() if self.per_share else ""
         return what + amount + (" (estimated)" if self.estimated else "")
 
 
-def calendar_rows(snaps: dict[str, Snapshot], start: date, end: date,
-                  today: date | None = None) -> list[DividendDate]:
-    """The dividend dates of ``snaps`` from ``start`` to ``end`` (both included): every known
-    ex-date, the announced payment date, and the estimated next ex-date of a regular payer."""
+def _dividend_rows(symbol: str, snap: Snapshot, start: date, end: date,
+                   today: date) -> set[CompanyDate]:
+    cur, rows = snap.fundamentals.currency, set()
+    nxt = next_dividend(snap, today)
+    for e in snap.events:
+        if e.kind == "dividend" and start <= e.day <= end:
+            # an announced date without its amount gets the one next_dividend expects
+            per = e.value or (nxt.per_share if nxt and nxt.ex_day == e.day else None)
+            rows.add(CompanyDate(e.day, symbol, "ex", per, cur))
+    if nxt and nxt.estimated and start <= nxt.ex_day <= end:
+        rows.add(CompanyDate(nxt.ex_day, symbol, "ex", nxt.per_share, cur, True))
+    if nxt and nxt.pay_day and start <= nxt.pay_day <= end:
+        rows.add(CompanyDate(nxt.pay_day, symbol, "pay", nxt.per_share, cur))
+    return rows
+
+
+def calendar_rows(snaps: dict[str, Snapshot], start: date, end: date, today: date | None = None,
+                  *, kinds: tuple[str, ...] = ("dividends",)) -> list[CompanyDate]:
+    """The company dates of ``snaps`` from ``start`` to ``end`` (both included), of the ``kinds``
+    ``dividends`` (every known ex-date, the announced payment date, and the estimated next ex-date
+    of a regular payer) and ``earnings`` (every known earnings date)."""
     today = today or date.today()
-    rows: set[DividendDate] = set()
+    rows: set[CompanyDate] = set()
     for symbol, snap in snaps.items():
-        cur = snap.fundamentals.currency
-        for e in snap.events:
-            if e.kind == "dividend" and start <= e.day <= end:
-                rows.add(DividendDate(e.day, symbol, "ex", e.value, cur))
-        nxt = next_dividend(snap, today)
-        if nxt is None:
-            continue
-        if nxt.estimated and start <= nxt.ex_day <= end:
-            rows.add(DividendDate(nxt.ex_day, symbol, "ex", nxt.per_share, cur, True))
-        if nxt.pay_day and start <= nxt.pay_day <= end:
-            rows.add(DividendDate(nxt.pay_day, symbol, "pay", nxt.per_share, cur))
-    return sorted(rows, key=lambda r: (r.day, r.symbol, r.kind))
+        if "dividends" in kinds:
+            rows |= _dividend_rows(symbol, snap, start, end, today)
+        if "earnings" in kinds:
+            rows |= {CompanyDate(e.day, symbol, "earnings") for e in snap.events
+                     if e.kind == "earnings" and start <= e.day <= end}
+    return sorted(rows, key=lambda r: (r.day, r.symbol, KIND_ORDER.index(r.kind)))
+
+
+#: the order of a day's rows of one symbol
+KIND_ORDER = ("earnings", "ex", "pay")
 
 
 __all__ = [
+    "CompanyDate",
     "Distribution",
-    "DividendDate",
     "NextDividend",
     "Received",
     "Upcoming",

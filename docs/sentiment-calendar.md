@@ -61,7 +61,8 @@ tradebot calendar --dividends --days 60 --back 30 --broker scalable
 
 It lists every ex-dividend date in the period with the amount per share, the payment date Yahoo Finance announces,
 and, for a regular payer without an announced date, the estimated next ex-date (marked `~`): the last ex-date plus
-the median gap between the last five. See [Portfolio](portfolio.md#dividends) for the dividends of your holdings.
+the median gap between the last five. `--earnings` adds the earnings dates of the same stocks. See
+[Portfolio](portfolio.md#dividends) for the dividends of your holdings.
 
 ### On the chart
 

@@ -303,7 +303,7 @@ Arguments: `SYMBOL`
 
 ## `tradebot calendar`
 
-Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact. From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~).
+Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact. From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~); ``--earnings`` the earnings dates.
 
 | Option | Default | Description |
 |---|---|---|
@@ -313,7 +313,8 @@ Economic calendar (#167): CPI, rate decisions, jobs data and other releases with
 | `--country` |  | Only this currency, e.g. USD or EUR |
 | `--refresh`, `--no-refresh` |  | Fetch the calendar again now |
 | `--dividends` |  | Also list the ex-dividend and payment dates of the watchlists' stocks and of --broker's holdings |
-| `--broker` |  | With --dividends: also these brokers' holdings |
+| `--earnings` |  | Also list the earnings dates of the same stocks |
+| `--broker` |  | With --dividends or --earnings: also these brokers' holdings |
 
 ## `tradebot market`
 

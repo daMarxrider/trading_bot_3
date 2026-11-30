@@ -2391,14 +2391,18 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
              refresh: Annotated[bool, typer.Option(help="Fetch the calendar again now")] = False,
              dividends: Annotated[bool, typer.Option("--dividends", help="Also list the ex-dividend and payment "
                                                      "dates of the watchlists' stocks and of --broker's holdings")] = False,
-             broker: Annotated[Optional[list[str]], typer.Option(help="With --dividends: also these brokers' holdings",
+             earnings: Annotated[bool, typer.Option("--earnings", help="Also list the earnings dates of the same "
+                                                    "stocks")] = False,
+             broker: Annotated[Optional[list[str]], typer.Option(help="With --dividends or --earnings: also these "
+                                                                      "brokers' holdings",
                                                                  autocompletion=complete.brokers)] = None):
     """Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact.
 
     From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the
     Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with
     ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and
-    announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~)."""
+    announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~);
+    ``--earnings`` the earnings dates."""
     from tradebot import economic
 
     if impact not in economic.IMPACTS:
@@ -2409,8 +2413,9 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
                                min_impact=impact)
     if country:
         events = [e for e in events if e.country.upper() == country.upper()]
-    if dividends:
-        _dividend_calendar(now - pd.Timedelta(days=back), now + pd.Timedelta(days=days), broker or [])
+    kinds = tuple(k for k, on in (("dividends", dividends), ("earnings", earnings)) if on)
+    if kinds:
+        _company_calendar(now - pd.Timedelta(days=back), now + pd.Timedelta(days=days), broker or [], kinds)
     if not events:
         console.print("[yellow]no economic events in this period[/]")
         return
@@ -2424,7 +2429,7 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
     console.print(t)
 
 
-def _dividend_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str]) -> None:
+def _company_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str], kinds: tuple[str, ...]) -> None:
     from tradebot import dividends as dv
     from tradebot import fundamentals
     from tradebot.config import watchlists
@@ -2434,19 +2439,19 @@ def _dividend_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str
     symbols = [s for s in dict.fromkeys(held + [s for w in watchlists().values() for s in w])
                if fundamentals.supported(s)]
     if not symbols:
-        console.print("[yellow]no stocks in the watchlists or holdings for the dividend dates[/]")
+        console.print("[yellow]no stocks in the watchlists or holdings for the company dates[/]")
         return
-    with console.status(f"fetching the dividends of {len(symbols)} stocks ..."):
+    with console.status(f"fetching the dates of {len(symbols)} stocks ..."):
         snaps = fundamentals.load_many(symbols)
-    rows = dv.calendar_rows(snaps, start.date(), end.date())
+    rows = dv.calendar_rows(snaps, start.date(), end.date(), kinds=kinds)
     if not rows:
-        console.print("[yellow]no dividend dates in this period[/]")
+        console.print(f"[yellow]no {' or '.join(kinds)} dates in this period[/]")
         return
-    t = Table(title="dividend dates")
+    t = Table(title=" and ".join(kinds) + " dates")
     for col in ("day", "symbol", "event", "per share"):
         t.add_column(col, justify="right" if col == "per share" else "left")
     for r in rows:
-        what = "ex-dividend" if r.kind == "ex" else "payment"
+        what = {"ex": "ex-dividend", "pay": "payment", "earnings": "earnings"}[r.kind]
         t.add_row(f"{r.day:%Y-%m-%d}" + ("~" if r.estimated else ""), r.symbol,
                   f"[bold]{what}[/]" if r.day >= pd.Timestamp.now().date() else f"[dim]{what}[/]",
                   f"{r.per_share:.4g} {r.currency}".strip() if r.per_share else "–")
