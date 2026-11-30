@@ -683,13 +683,31 @@ class PortfolioView(QWidget):
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.analyze_btn = QPushButton("Analyze")
         self.analyze_btn.clicked.connect(self.analyze)
+        # #276: a period restarts the comparison; Value shows the money against the same money in
+        # the benchmark, Return the time-weighted lines
+        self.perf_period = QComboBox(
+            toolTip="Restart the comparison at the period's first day, with the value then as the "
+                    "first deposit")
+        for key, text in PERF_PERIODS.items():
+            self.perf_period.addItem(text, key)
+        self.perf_period.setCurrentIndex(len(PERF_PERIODS) - 1)
+        self.perf_period.currentIndexChanged.connect(self._period_changed)
+        self.perf_view = QComboBox(
+            toolTip="Return: time-weighted, cash flows removed. Value: the portfolio against every "
+                    "deposit invested in the benchmark")
+        self.perf_view.addItems(["Return", "Value"])
+        self.perf_view.currentIndexChanged.connect(self._view_changed)
+        self._last_analysis: dict | None = None
         row = QHBoxLayout()
         row.addWidget(QLabel("Benchmark:"))
         row.addWidget(self.benchmark)
+        row.addWidget(self.perf_period)
+        row.addWidget(self.perf_view)
         row.addWidget(self.targets, 2)
         row.addWidget(self.analyze_btn)
         self.perf_summary = QLabel("Load the portfolio, then Analyze: needs the journal for the history.")
         self.perf_summary.setWordWrap(True)
+        self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.addLegend()
         self.perf_plot.setMinimumHeight(180)
@@ -727,6 +745,7 @@ class PortfolioView(QWidget):
         from tradebot.journal import Journal
 
         pf, bench, engine = self._pf, self.benchmark.text().strip(), self.engine
+        period = self.perf_period.currentData() or "all"
         factory = self._journal_factory or Journal
         self.status.emit("analysing the portfolio …")
 
@@ -739,25 +758,45 @@ class PortfolioView(QWidget):
             if first is not None:
                 first = first.tz_localize("UTC") if first.tzinfo is None else first
                 since = min(since, first - pd.Timedelta(days=5))
-            return analyse(lambda s: engine.get_ohlc(s, "1d", start=since)["close"], pf, fills, bench, targets)
+            def close(sym):
+                return engine.get_ohlc(sym, "1d", start=since)["close"]
+
+            return analyse(close, pf, fills, bench, targets, period=period)
 
         run_async(work, self.show_analytics, lambda e: self.status.emit(f"analysis failed: {e}"))
 
+    def _period_changed(self, _index: int):
+        if self._pf is not None and self._last_analysis is not None:
+            self.analyze()
+
+    def _view_changed(self, _index: int):
+        if self._last_analysis is not None:
+            self.show_analytics(self._last_analysis)
+
     def show_analytics(self, out: dict):
         t = self.themes.current
+        self._last_analysis = out
         self.perf_plot.clear()
         perf = out["performance"]
         s = perf["summary"] if perf else {}
         if s:
-            for (name, ser), color in zip((("Portfolio (TWR)", perf["twr"]), (self.benchmark.text() or "Benchmark",
-                                                                             perf["bench"])), t.series):
+            bench_name = self.benchmark.text() or "Benchmark"
+            if self.perf_view.currentText() == "Value":
+                lines = (("Portfolio", perf["value"]["total"], 1),
+                         (f"Same money in {bench_name}", perf["shadow"], 1))
+            else:
+                lines = (("Portfolio (TWR)", perf["twr"], 100), (bench_name, perf["bench"], 100))
+            for (name, ser, scale), color in zip(lines, t.series):
                 if len(ser):
-                    self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * 100,
+                    self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * scale,
                                         pen=pg.mkPen(qcolor(color), width=2), name=name)
-            self.perf_summary.setText(
-                f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, profit {s['profit']:,.2f}. "
-                f"Time-weighted {pct(s['twr'])}, money-weighted {pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), "
-                f"benchmark {pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
+            text = (f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, "
+                    f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
+                    f"{pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), benchmark "
+                    f"{pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
+            if s.get("shadow") is not None:
+                text += "<br>" + _shadow_line(s, bench_name, t)
+            self.perf_summary.setText(text)
         else:
             self.perf_summary.setText("No journal fills with price data: the history needs orders recorded in the journal.")
         corr, risk, reb = out["correlation"], out["risk"], out["rebalance"]
@@ -832,6 +871,30 @@ class PortfolioView(QWidget):
 
 
 # -- backtest lab -----------------------------------------------------------------------------------------
+#: the analytics' period choice (#276): key for ``portfolio_analytics.period_start``, label
+PERF_PERIODS = {"1m": "1M", "3m": "3M", "ytd": "YTD", "1y": "1Y", "all": "All"}
+
+
+def _shadow_line(s: dict, bench: str, t) -> str:
+    """"The same money in SPY: 12,300.00 (money-weighted +8.1 % a year). You are ▲ 450.00 (+2.3
+    points a year) ahead." with the gap in the theme's up or down colour (#276)."""
+    import html
+
+    annual = s.get("shadow_mwr_annual")
+    rate = (f"money-weighted {pct(annual)} a year" if annual is not None
+            else f"money-weighted {pct(s.get('shadow_mwr'))}")
+    head = f"The same money in {html.escape(bench)}: {s['shadow']:,.2f} ({rate})."
+    ahead, pp = s.get("ahead"), s.get("ahead_pp")
+    if ahead is None or abs(ahead) < 0.005:
+        return head + " You are level with it."
+    unit = " points a year" if s.get("mwr_annual") is not None and annual is not None else " points"
+    gap = f"{up_down_mark(ahead)} {abs(ahead):,.2f}"
+    if pp is not None:
+        gap += f" ({pp * 100:+.1f}{unit})"
+    colour, where = (t.up, "ahead") if ahead > 0 else (t.down, "behind")
+    return f"{head} You are <span style='color:{colour}'>{gap}</span> {where}."
+
+
 def _earnings_default() -> int:
     from tradebot import fundamentals
 

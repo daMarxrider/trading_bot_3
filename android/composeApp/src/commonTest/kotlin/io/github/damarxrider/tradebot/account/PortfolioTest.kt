@@ -36,6 +36,39 @@ class PortfolioTest {
     }
 
     @Test
+    fun theSameMoneyInTheBenchmarkMatchesTheDesktopForEveryPeriod() {
+        val periods = golden["periods"].obj()
+        val end = performance(fills, closes, bench)!!.history.days.last()
+        for (name in listOf("1m", "3m", "ytd", "1y", "all")) {
+            val e = periods[name].obj()
+            val start = periodStart(name, end)
+            assertEquals((e["start"] as Double?)?.toLong(), start, "$name start")
+            val p = performance(fills, closes, bench, start)!!
+            assertEquals(e["days"].list().map { (it as Double).toLong() }, p.history.days, "$name days")
+            e["shadow"].list().forEachIndexed { i, v -> assertEquals(v as Double, p.shadow[i], 1e-6, "$name shadow[$i]") }
+            val s = e["summary"].obj()
+            val got = p.summary
+            listOf(
+                "value" to got.value, "invested" to got.invested, "twr" to got.twr, "mwr" to got.mwr, "mwr_annual" to got.mwrAnnual,
+                "shadow" to got.shadow, "shadow_mwr" to got.shadowMwr, "shadow_mwr_annual" to got.shadowMwrAnnual,
+                "ahead" to got.ahead, "ahead_pp" to got.aheadPp,
+            ).forEach { (k, v) ->
+                val want = s[k] as Double?
+                if (want == null) assertNull(v, "$name $k") else assertEquals(want, v!!, 1e-6, "$name $k")
+            }
+        }
+        assertFailsWith<IllegalArgumentException> { periodStart("2w", end) }
+    }
+
+    @Test
+    fun aWithdrawalLargerThanTheShadowEmptiesIt() {
+        val day = 20_000L
+        val close: Closes = listOf(day to 10.0, day + 1 to 10.0, day + 2 to 20.0).map { (d, c) -> d * 86_400_000L to c }
+        val got = shadowBenchmark(mapOf(day to 100.0, day + 1 to -500.0, day + 2 to 100.0), close, listOf(day, day + 1, day + 2))
+        assertEquals(listOf(100.0, 0.0, 100.0), got.toList())
+    }
+
+    @Test
     fun correlationRiskAndRebalancingMatchTheDesktop() {
         val (names, m) = correlationOf(closes)
         val e = golden["corr"].obj()

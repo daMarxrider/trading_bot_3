@@ -27,7 +27,8 @@ enum class ManualBroker(val id: String, val title: String) { Scalable("scalable"
 /** Where a broker's holdings came from at the last load. */
 data class BrokerSync(val title: String, val text: String, val failed: Boolean)
 
-enum class Period(val label: String, val days: Int?) { M1("1M", 30), M3("3M", 91), Ytd("YTD", null), Y1("1Y", 365), All("All", null) }
+/** The performance periods; [key] is the desktop's `period_start` name, so both apps start on the same day (#276). */
+enum class Period(val label: String, val key: String) { M1("1M", "1m"), M3("3M", "3m"), Ytd("YTD", "ytd"), Y1("1Y", "1y"), All("All", "all") }
 
 /** The Portfolio page (desktop #169 + `build_portfolio`): holdings across brokers, allocation, performance. */
 class PortfolioState(
@@ -62,6 +63,16 @@ class PortfolioState(
         private set
     var perfError by mutableStateOf<String?>(null)
         private set
+
+    /** The last analysis's fills, closes and benchmark, so a period restarts without loading again. */
+    private var inputs: Triple<List<Fill>, Map<String, Closes>, Closes?>? = null
+
+    /** The performance restarted at [period]'s first day (desktop `performance(start=…)`, #276); null before analysing. */
+    fun performanceFor(period: Period): Performance? {
+        val p = perf ?: return null
+        val (fills, closes, bench) = inputs ?: return p
+        return performance(fills, closes, bench, periodStart(period.key, p.history.days.last())) ?: p
+    }
     var risk by mutableStateOf<List<RiskShare>?>(null)
         private set
     var targets by mutableStateOf(store.get(KEY_TARGETS).orEmpty())
@@ -216,6 +227,7 @@ class PortfolioState(
         val closes = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
         val bench = dailyCloses(benchmark)
         perf = if (fills.isEmpty()) null else performance(fills, closes, bench)
+        inputs = Triple(fills, closes, bench)
         if (fills.isEmpty()) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
         val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }

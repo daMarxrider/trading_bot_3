@@ -119,3 +119,46 @@ def test_targets_that_are_understood(text, expected):
 def test_targets_that_are_rejected_say_why(text, message):
     with pytest.raises(ValueError, match=message):
         pa.parse_targets(text)
+
+
+# -- the same money in the benchmark (#276) ------------------------------------------------------
+def test_each_deposit_buys_the_benchmark_on_its_day_and_a_withdrawal_sells_it():
+    index = pd.date_range("2025-01-01", periods=4, freq="D", tz="UTC")
+    day = index.__getitem__
+    flows = pd.Series({day(0): 1000.0, day(2): 1000.0, day(3): -1500.0})
+    shadow = pa.shadow_benchmark(flows, closes([100, 150, 200, 300]), index)
+    # 10 units on day 0, 15 after day 2's 5 at 200, 10 after day 3's sale of 5 at 300
+    assert shadow.tolist() == pytest.approx([1000, 1500, 3000, 3000])
+
+
+def test_a_withdrawal_larger_than_the_shadow_empties_it():
+    index = pd.date_range("2025-01-01", periods=3, freq="D", tz="UTC")
+    flows = pd.Series({index[0]: 100.0, index[1]: -500.0, index[2]: 100.0})
+    shadow = pa.shadow_benchmark(flows, closes([10, 10, 20]), index)
+    assert shadow.tolist() == pytest.approx([100, 0, 100])
+
+
+def test_performance_compares_with_the_same_money_in_the_benchmark():
+    # 1 A at 100 on day 1, 1 more at 100 on day 3; A: 100,100,100,150; benchmark: 100,100,200,200
+    fills = [fill(1, "A", "buy", 1, 100), fill(3, "A", "buy", 1, 100)]
+    a, bench = closes([100, 100, 100, 150]), closes([100, 100, 200, 200])
+    s = pa.performance(fills, {"A": a}, bench)["summary"]
+    assert s["value"] == pytest.approx(300)
+    assert s["shadow"] == pytest.approx(300), "1 unit at 100, then 0.5 at 200: 1.5 x 200"
+    assert s["ahead"] == pytest.approx(0) and s["ahead_pp"] == pytest.approx(0, abs=1e-9)
+    assert s["benchmark"] == pytest.approx(1.0), "the one-off line doubles: no later deposit in it"
+
+
+def test_a_period_restarts_both_with_the_value_before_it_as_the_first_deposit():
+    fills = [fill(1, "A", "buy", 1, 100)]
+    a, bench = closes([100, 200, 200, 300]), closes([50, 50, 100, 100])
+    perf = pa.performance(fills, {"A": a}, bench, start="2025-01-03")
+    s = perf["summary"]
+    assert perf["value"].index[0] == pd.Timestamp("2025-01-03", tz="UTC")
+    assert s["invested"] == pytest.approx(200), "day 2's value, paid in on day 3"
+    assert s["twr"] == pytest.approx(0.5) and s["shadow"] == pytest.approx(200)
+    assert s["ahead"] == pytest.approx(100)
+    assert pa.period_start("ytd", "2025-06-15") == pd.Timestamp("2025-01-01", tz="UTC")
+    assert pa.period_start("all", "2025-06-15") is None
+    with pytest.raises(ValueError):
+        pa.period_start("2w", "2025-06-15")

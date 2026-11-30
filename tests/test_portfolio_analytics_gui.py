@@ -68,3 +68,32 @@ def test_bad_target_is_reported(view):
     view.analyze()
     assert any("target allocation" in m for m in msgs)
     assert view.reb_model.df.empty
+
+
+def test_the_value_view_and_the_line_against_the_same_money_in_the_benchmark(view):
+    """#276: how far ahead of the same deposits in the benchmark, with a triangle."""
+    from tradebot.gui.views import _shadow_line
+
+    class T:
+        up, down = "#0a0", "#a00"
+
+    ahead = {"shadow": 1000.0, "shadow_mwr": 0.05, "shadow_mwr_annual": 0.04, "mwr_annual": 0.07,
+             "ahead": 250.0, "ahead_pp": 0.03}
+    line = _shadow_line(ahead, "SPY", T)
+    assert "The same money in SPY: 1,000.00" in line and "▲ 250.00 (+3.0 points a year)" in line
+    assert "#0a0" in line and line.endswith("ahead.")
+    behind = _shadow_line({**ahead, "ahead": -40.0, "ahead_pp": -0.01}, "SPY", T)
+    assert "▼ 40.00 (-1.0 points a year)" in behind and "#a00" in behind
+    assert behind.endswith("behind.")
+    assert _shadow_line({**ahead, "ahead": 0.0}, "SPY", T).endswith("level with it.")
+
+
+def test_analyze_shows_the_shadow_and_the_value_view_and_period_rerun(view):
+    view.analyze()
+    assert "The same money in SPY" in view.perf_summary.text()
+    view.perf_view.setCurrentText("Value")
+    names = [item.name() for item in view.perf_plot.getPlotItem().listDataItems()]
+    assert names == ["Portfolio", "Same money in SPY"]
+    view.perf_period.setCurrentIndex(view.perf_period.findData("1m"))  # analyses again from there
+    first = view._last_analysis["performance"]["value"].index[0]
+    assert first >= pd.Timestamp("2025-01-30", tz="UTC")
