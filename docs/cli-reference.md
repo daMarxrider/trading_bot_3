@@ -223,13 +223,17 @@ Portfolio value, allocation and dividend metrics (current yield, annual yield, y
 
 ## `tradebot dividends`
 
-Dividends of the portfolio (#270): income and yields per holding, the dividends received, and the upcoming ex-dividend dates with the expected payments. Received needs the broker's transaction export: Scalable Capital's (web broker, Transactions, Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated from the payment history, not announced.
+Dividends of the portfolio (#270): income and yields per holding, the dividends received, and the upcoming ex-dividend dates with the expected payments; with ``--history``, ``--growth`` and ``--project`` also the past years by the shares held on each ex-date, the dividend growth, and a projection. Received and the history need the broker's transaction export: Scalable Capital's (web broker, Transactions, Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated from the payment history, not announced. A projection is arithmetic on past growth, not a forecast.
 
 | Option | Default | Description |
 |---|---|---|
 | `--broker` | `['scalable']` | Broker(s) to aggregate |
 | `--by` | `year` | Group the dividends received by year, month or holding |
 | `--days` | `90` | Upcoming dividends within this many days |
+| `--history` |  | Per year: the dividends the shares held on each ex-date were entitled to, sold securities included, against what the broker paid |
+| `--growth` |  | Dividend per share by year of each holding and its average yearly growth over 5, 10 and 15 years |
+| `--project` |  | Project the holdings' dividends this many years ahead (0 = no projection) |
+| `--period` | `10` | With --project: grow each dividend at its average rate of the last 5, 10 or 15 years |
 
 ## `tradebot portfolio-analytics`
 

@@ -138,3 +138,25 @@ def parse_scalable(text: str) -> list[ScalableRow]:
 
 def read_scalable(path: str | Path) -> list[ScalableRow]:
     return parse_scalable(Path(path).expanduser().read_text(encoding="utf-8-sig"))
+
+
+#: what a row does to a position, as the Android import has it (``CsvImport.kt`` ``effectOf``)
+BUY, SELL, TRANSFER_IN, TRANSFER_OUT, NONE, UNKNOWN = (
+    "buy", "sell", "transfer_in", "transfer_out", "none", "unknown")
+_CASH_TYPES = {"distribution", "taxes", "tax", "fee", "fees", "interest", "dividend", "deposit",
+               "withdrawal"}
+
+
+def effect_of(r: ScalableRow) -> str:
+    """Buy, sell, transfer in or out (a custody move or a corporate action, signed by ``shares``),
+    none (cash), or unknown (a new type: listed, not guessed)."""
+    t = r.type.strip().lower()
+    if not r.isin or t in _CASH_TYPES:
+        return NONE
+    if "sell" in t or "verkauf" in t:
+        return SELL
+    if any(k in t for k in ("buy", "savings plan", "sparplan", "kauf", "staking", "reinvest")):
+        return BUY
+    if any(k in t for k in ("transfer", "übertrag", "corporate", "kapitalmaßnahme")):
+        return TRANSFER_OUT if (r.shares or 0) < 0 else TRANSFER_IN
+    return UNKNOWN

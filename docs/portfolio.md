@@ -63,6 +63,24 @@ tradebot dividends --by month
 tradebot dividends --broker scalable --days 365
 ```
 
+### History, growth and projection
+
+| Option | What it shows |
+|---|---|
+| `--history` | Per year, the dividends you were **entitled to**: Yahoo's dividend per share times the shares you held the day before each ex-date, rebuilt from the dates of the transactions. Securities you sold count for the ex-dates while you held them. Next to it, what the broker actually paid (gross and net) |
+| `--growth` | Each holding's dividend per share by year, as far back as Yahoo has it, and its average yearly growth (compound) over the last 5, 10 and 15 complete years; the portfolio's average weighted by income |
+| `--project 10 --period 5` | The next 10 years of dividends from today's holdings, each growing at its own average of the last 5 (or 10, 15) years. A holding with less history grows at the portfolio's average |
+
+The history needs dated transactions, which only Scalable's export has so far (other sources: #277). A sold
+security is looked up by its ISIN on Yahoo (a euro listing first) and remembered in `isin_tickers.json` in the cache
+folder; one that isn't found is named and counts only with what was received. A projection is arithmetic on past
+growth, not a forecast: companies cut dividends.
+
+```sh
+tradebot dividends --history --growth
+tradebot dividends --project 15 --period 10
+```
+
 ## Analytics
 
 Below the table, **Analyze** (and `tradebot portfolio-analytics`) adds four views. Load the portfolio first.

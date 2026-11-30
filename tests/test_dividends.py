@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from tradebot import dividends as dv
 from tradebot import fundamentals as fund
+from tradebot import isin as isin_mod
 from tradebot.brokers.scalable_csv import is_scalable_export, parse_scalable
 from tradebot.brokers.stocks import ScalableCapitalBroker
 from tradebot.fundamentals import Event, Fundamentals, Snapshot
@@ -283,3 +284,113 @@ def test_received_so_far_compares_the_same_days_of_last_year():
     now, before = dv.received_so_far(d, date(2024, 12, 31))
     assert now == pytest.approx(34 + 34 + 10 + 1234.5 - 185.18) and before == pytest.approx(29.75)
     assert dv.received_so_far(d, date(2024, 2, 29)) == (0.0, 0.0)  # a leap day compares with 28 Feb
+
+
+# -- history, growth, projection (#270) ----------------------------------------------------------
+
+TRADES = HEADER + """
+2024-09-02;09:00:00;Executed;S2;Acme Corp;Security;Sell;US0000000001;100;45,00;4.500,00;0,99;;EUR
+2024-03-01;09:00:00;Executed;B2;Acme Corp;Security;Savings plan;US0000000001;50;31;-1.550;0;;EUR
+2024-01-10;09:00:00;Executed;B1;Acme Corp;Security;Buy;US0000000001;50;30,00;-1.500,00;0,99;;EUR
+2024-01-10;09:00:00;Executed;B3;Other Co;Security;Buy;US0000000002;10;10,00;-100,00;0,99;;EUR
+"""
+
+
+def test_share_changes_keep_sold_securities_and_count_shares_before_the_ex_date():
+    ch = dv.share_changes(parse_scalable(TRADES))
+    assert [(c.day, c.shares) for c in ch if c.isin == "US0000000001"] == [
+        (date(2024, 1, 10), 50), (date(2024, 3, 1), 50), (date(2024, 9, 2), -100)]
+    # bought on the ex-date: no dividend for those shares
+    assert dv.shares_on(ch, "US0000000001", date(2024, 3, 1)) == 50
+    assert dv.shares_on(ch, "US0000000001", date(2024, 3, 2)) == 100
+    assert dv.shares_on(ch, "US0000000001", date(2024, 12, 1)) == 0, "sold out"
+
+
+def test_entitlements_follow_the_shares_held_on_each_ex_date_including_sold_ones():
+    ch = dv.share_changes(parse_scalable(TRADES))
+    snaps = {"ACME": snap(QUARTERLY, currency="EUR")}  # 9 Feb, 10 May, 12 Aug, 8 Nov 2024
+    ents = dv.entitlements(ch, {"US0000000001": "ACME"}, snaps, date(2025, 1, 1))
+    assert [(e.day, e.shares, e.amount) for e in ents] == [
+        (date(2024, 2, 9), 50, pytest.approx(12.0)), (date(2024, 5, 10), 100, pytest.approx(25.0)),
+        (date(2024, 8, 12), 100, pytest.approx(25.0))], "none after the sale in September"
+    assert dv.unresolved(ch, {"US0000000001": "ACME"}, snaps) == ["Other Co"]
+    rows = dv.history(ents, dv.distributions(parse_scalable(EXPORT)))
+    assert [(r.year, round(r.entitled, 2)) for r in rows] == [(2023, 0.0), (2024, 62.0)]
+    assert rows[1].received_gross == pytest.approx(40 + 40 + 10 + 1234.5)
+
+
+def yearly(first, values, symbol="ACME"):
+    events = [Event(date(first + i, 6, 1), "dividend", "", v) for i, v in enumerate(values) if v]
+    return Snapshot(symbol, Fundamentals(currency="USD"), events)
+
+
+def test_growth_is_the_average_yearly_rate_over_5_10_and_15_years():
+    # 2009..2025: 1.00 growing 10 % a year, the current year (2026) not counted
+    s = yearly(2009, [1.1 ** i for i in range(18)])
+    g = dv.growth(s, date(2026, 11, 30))
+    assert min(g.dps) == 2009 and max(g.dps) == 2025, "complete years only"
+    for n in (5, 10, 15):
+        assert g.rates[n] == pytest.approx(0.10)
+    assert g.yearly[2025] == pytest.approx(0.10)
+    short = dv.growth(yearly(2019, [1, 1, 1, 1, 1, 2, 2]), date(2026, 1, 1))
+    assert short.rates[5] == pytest.approx(2 ** (1 / 5) - 1)
+    assert short.rates[10] is None and short.rates[15] is None, "not enough history"
+    cut = dv.growth(yearly(2015, [1] * 6 + [0] + [1] * 4), date(2026, 1, 1))
+    assert cut.dps[2021] == 0 and cut.yearly[2022] is None
+
+
+def test_the_projection_grows_each_holding_at_its_own_rate_or_the_portfolio_average():
+    today = date(2026, 11, 30)
+    growths = {"G10": dv.growth(yearly(2015, [1.1 ** i for i in range(11)], "G10"), today),
+               "NEW": dv.growth(yearly(2023, [1, 1, 1], "NEW"), today)}
+    income = {"G10": 100.0, "NEW": 50.0, "NOHIST": 10.0}
+    years, assumed = dv.projection(income, growths, 5, years=3, today=today)
+    assert assumed == ["NEW", "NOHIST"]
+    assert [y.year for y in years] == [2027, 2028, 2029]
+    assert years[0].total == pytest.approx(160.0), "next year: today's income"
+    # the average over the holdings with 5 years of history is G10's 10 %
+    assert years[2].by_symbol["G10"] == pytest.approx(121.0)
+    assert years[2].by_symbol["NEW"] == pytest.approx(60.5)
+    assert dv.average_growth(growths.values(), income, 5) == pytest.approx(0.10)
+    flat, _ = dv.projection({"X": 10.0}, {}, 10, years=2, today=today)
+    assert [y.total for y in flat] == [10.0, 10.0], "no history anywhere: no growth"
+
+
+def test_isin_tickers_prefer_a_euro_listing_and_are_cached(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    calls = []
+
+    def search(i):
+        calls.append(i)
+        if i == "BAD":
+            raise OSError("offline")
+        return {"IE00B3RBWM25": ["VWRL.L", "VWRL.AS", "VGWL.DE"], "US1912161007": ["KO"]}.get(i, [])
+
+    got = isin_mod.resolve(["IE00B3RBWM25", "US1912161007", "XF000BTC0017", "BAD", "NONE"],
+                           known={"US1912161007": "KO.X"}, search=search)
+    assert got == {"IE00B3RBWM25": "VGWL.DE", "US1912161007": "KO.X", "XF000BTC0017": "BTC/EUR"}
+    assert calls == ["IE00B3RBWM25", "BAD", "NONE"]
+    assert isin_mod.resolve(["IE00B3RBWM25"], search=lambda i: pytest.fail("cached")) == {
+        "IE00B3RBWM25": "VGWL.DE"}
+
+
+def test_the_dividends_command_shows_history_growth_and_a_projection(config, tmp_path, monkeypatch):
+    from tradebot.cli.main import app
+
+    holdings, tx = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text("symbol;quantity;avg_cost;isin\nACME;10;40;US0000000001\n",
+                        encoding="utf-8")
+    tx.write_text(TRADES, encoding="utf-8")
+    config.write_text(f'[brokers.scalable]\nholdings_csv = "{holdings.as_posix()}"\n'
+                      f'transactions_csv = "{tx.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: [])  # Other Co: nothing found
+    acme = yearly(2009, [1.1 ** i for i in range(18)])
+    acme.events.append(Event(date(2024, 5, 10), "dividend", "", 0.25))
+    _offline_cli(monkeypatch, {"ACME": acme})
+    out = CliRunner().invoke(app, ["dividends", "--history", "--growth", "--project", "3",
+                                   "--period", "5"], terminal_width=200)
+    assert out.exit_code == 0, out.output
+    assert "dividend history" in out.output and "Other Co" in out.output, "unresolved named"
+    assert "▲ +10.0 %" in out.output, "ACME's growth"
+    assert "projected dividends" in out.output and "+10.0 %" in out.output
+    assert CliRunner().invoke(app, ["dividends", "--project", "3", "--period", "7"]).exit_code != 0

@@ -23,6 +23,7 @@ from datetime import date, timedelta
 from itertools import pairwise
 from statistics import median
 
+from tradebot.brokers import scalable_csv as scsv
 from tradebot.brokers.scalable_csv import ScalableRow
 from tradebot.fundamentals import Snapshot
 
@@ -224,6 +225,182 @@ def calendar_rows(snaps: dict[str, Snapshot], start: date, end: date, today: dat
 
 #: the order of a day's rows of one symbol
 KIND_ORDER = ("earnings", "ex", "pay")
+
+
+# -- history: what the shares held on each ex-date were entitled to --------------------------------
+
+@dataclass(frozen=True)
+class ShareChange:
+    """Shares of a security bought (+) or sold (-), moved in or out, on a day."""
+
+    day: date
+    isin: str
+    name: str
+    shares: float
+
+
+def share_changes(rows: Iterable[ScalableRow]) -> list[ShareChange]:
+    """The dated share changes of an export's executed rows, oldest first: every security ever
+    held, sold ones too. Cash rows and rows of unknown types change nothing."""
+    sign = {scsv.BUY: 1, scsv.TRANSFER_IN: 1, scsv.SELL: -1, scsv.TRANSFER_OUT: -1}
+    out = [ShareChange(r.time.date(), r.isin, r.description, sign[e] * abs(r.shares))
+           for r in rows if r.executed and r.shares
+           and (e := scsv.effect_of(r)) in sign]
+    return sorted(out, key=lambda c: (c.day, c.isin))
+
+
+def shares_on(changes: Iterable[ShareChange], isin: str, ex_day: date) -> float:
+    """Shares of ``isin`` held at the close before ``ex_day``: those that get its dividend."""
+    return max(0.0, sum(c.shares for c in changes if c.isin == isin and c.day < ex_day))
+
+
+@dataclass(frozen=True)
+class Entitlement:
+    """A dividend the shares held on its ex-date were entitled to (gross, before tax)."""
+
+    day: date
+    isin: str
+    symbol: str
+    name: str
+    shares: float
+    per_share: float
+    currency: str
+
+    @property
+    def amount(self) -> float:
+        return self.shares * self.per_share
+
+
+def entitlements(changes: list[ShareChange], tickers: dict[str, str], snaps: dict[str, Snapshot],
+                 today: date | None = None) -> list[Entitlement]:
+    """Every past dividend (Yahoo's ex-dates and amounts) of every security in ``changes`` while it
+    was held; ``tickers`` maps ISIN to the symbol of ``snaps``. A security without a ticker or
+    snapshot is left out (see :func:`unresolved`)."""
+    today = today or date.today()
+    names = {c.isin: c.name for c in changes}
+    out = []
+    for isin, name in names.items():
+        snap = snaps.get(tickers.get(isin, ""))
+        if snap is None:
+            continue
+        for day, value in _paid(snap):
+            if day <= today and (q := shares_on(changes, isin, day)) > 1e-9:
+                out.append(Entitlement(day, isin, snap.symbol, name, q, value,
+                                       snap.fundamentals.currency))
+    return sorted(out, key=lambda e: (e.day, e.symbol))
+
+
+def unresolved(changes: Iterable[ShareChange], tickers: dict[str, str],
+               snaps: dict[str, Snapshot]) -> list[str]:
+    """Names of the securities whose dividends can't be looked up (no ticker or no data)."""
+    return sorted({c.name or c.isin for c in changes if tickers.get(c.isin, "") not in snaps})
+
+
+@dataclass(frozen=True)
+class YearRow:
+    """A year of the history: entitled by the shares held, and what the broker paid."""
+
+    year: int
+    entitled: float
+    received_gross: float
+    received_net: float
+
+
+def history(ents: Iterable[Entitlement], dists: Iterable[Distribution]) -> list[YearRow]:
+    """Entitled and received per calendar year, oldest first (summed over currencies)."""
+    years: dict[int, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for e in ents:
+        years[e.day.year][0] += e.amount
+    for d in dists:
+        years[d.day.year][1] += d.gross
+        years[d.day.year][2] += d.net
+    return [YearRow(y, *v) for y, v in sorted(years.items())]
+
+
+# -- growth: dividend per share by year, and its average rate --------------------------------------
+
+#: the periods (years) the average growth is given for
+PERIODS = (5, 10, 15)
+
+
+def annual_dps(snap: Snapshot, today: date | None = None) -> dict[int, float]:
+    """Dividend per share by calendar year (ex-dates in the year), for every year from the first
+    payment up to the last complete one; a year without a payment is 0."""
+    today = today or date.today()
+    paid = [(d, v) for d, v in _paid(snap) if d.year < today.year]
+    if not paid:
+        return {}
+    out = dict.fromkeys(range(paid[0][0].year, today.year), 0.0)
+    for d, v in paid:
+        out[d.year] += v
+    return out
+
+
+def growth_rate(dps: dict[int, float], years: int) -> float | None:
+    """Average yearly growth (CAGR) of the dividend over the last ``years`` complete years; None
+    when the history is shorter or either end is 0."""
+    if not dps:
+        return None
+    last = max(dps)
+    first = last - years
+    if first not in dps or dps[first] <= 0 or dps[last] <= 0:
+        return None
+    return (dps[last] / dps[first]) ** (1 / years) - 1
+
+
+@dataclass(frozen=True)
+class Growth:
+    symbol: str
+    dps: dict[int, float]  #: dividend per share by year
+    rates: dict[int, float | None]  #: average yearly growth by period (5, 10, 15 years)
+
+    @property
+    def yearly(self) -> dict[int, float | None]:
+        """Each year's growth against the year before (None after a year without a payment)."""
+        return {y: (v / self.dps[y - 1] - 1 if self.dps.get(y - 1) else None)
+                for y, v in self.dps.items() if y - 1 in self.dps}
+
+
+def growth(snap: Snapshot, today: date | None = None) -> Growth:
+    dps = annual_dps(snap, today)
+    return Growth(snap.symbol, dps, {n: growth_rate(dps, n) for n in PERIODS})
+
+
+def average_growth(growths: Iterable[Growth], weights: dict[str, float],
+                   period: int) -> float | None:
+    """The portfolio's average dividend growth over ``period`` years: the holdings' rates weighted
+    by ``weights`` (their income per year); None when no holding has a rate."""
+    pairs = [(g.rates[period], weights.get(g.symbol, 0.0)) for g in growths
+             if g.rates.get(period) is not None and weights.get(g.symbol, 0.0) > 0]
+    total = sum(w for _, w in pairs)
+    return sum(r * w for r, w in pairs) / total if total else None
+
+
+# -- projection: future dividends of the current holdings ------------------------------------------
+
+@dataclass(frozen=True)
+class ProjectedYear:
+    year: int
+    total: float
+    by_symbol: dict[str, float]
+
+
+def projection(income: dict[str, float], growths: dict[str, Growth], period: int,
+               years: int = 10, today: date | None = None) -> tuple[list[ProjectedYear], list[str]]:
+    """The dividends of the current holdings for the next ``years`` calendar years, each holding's
+    income per year (``income``: shares x the forward dividend) growing at its own average rate
+    over ``period`` years. A holding without that much history grows at the portfolio's average
+    (its symbol is returned second), or not at all when no holding has a rate."""
+    today = today or date.today()
+    avg = average_growth(growths.values(), income, period) or 0.0
+    assumed = sorted(s for s in income
+                     if growths.get(s) is None or growths[s].rates.get(period) is None)
+    rate = {s: (avg if s in assumed else growths[s].rates[period]) for s in income}
+    out = []
+    for k in range(years):
+        by = {s: v * (1 + rate[s]) ** k for s, v in income.items()}
+        out.append(ProjectedYear(today.year + 1 + k, sum(by.values()), by))
+    return out, assumed
 
 
 __all__ = [

@@ -81,11 +81,10 @@ class ScalableCapitalBroker(HoldingsFileBroker):
     asset_classes = frozenset({AssetClass.STOCK})
     credential_keys = ("holdings_csv", "transactions_csv")
 
-    def distributions(self) -> list:
-        """The dividends received (#270), from Scalable's transaction export set with
-        ``brokers.scalable.transactions_csv``; empty when that isn't set."""
+    def transactions(self) -> list:
+        """The rows of Scalable's transaction export set with ``brokers.scalable.transactions_csv``
+        (#270); empty when that isn't set."""
         from tradebot.brokers.scalable_csv import read_scalable
-        from tradebot.dividends import distributions
 
         path = self.credentials.get("transactions_csv")
         if not path:
@@ -94,7 +93,32 @@ class ScalableCapitalBroker(HoldingsFileBroker):
         if not path.is_file():
             raise FileNotFoundError(f"{self.name}: the transactions file {path} does not exist; fix "
                                     f"brokers.{self.name}.transactions_csv in the config")
-        return distributions(read_scalable(path))
+        return read_scalable(path)
+
+    def distributions(self) -> list:
+        """The dividends received (#270), from the transaction export."""
+        from tradebot.dividends import distributions
+
+        return distributions(self.transactions())
+
+    def share_changes(self) -> list:
+        """The dated share changes of every security ever held (#270), from the transaction export."""
+        from tradebot.dividends import share_changes
+
+        return share_changes(self.transactions())
+
+    def isin_tickers(self) -> dict[str, str]:
+        """ISIN -> symbol from the holdings file's optional ``isin`` column (the Android import
+        writes it); empty without one."""
+        path = self.credentials.get("holdings_csv")
+        if not path or not Path(path).expanduser().is_file():
+            return {}
+        with Path(path).expanduser().open(newline="", encoding="utf-8-sig") as fh:
+            header = fh.readline()
+            fh.seek(0)
+            rows = csv.DictReader(fh, delimiter=";" if header.count(";") > header.count(",") else ",")
+            pairs = ({(k or "").strip().lower(): (v or "").strip() for k, v in r.items()} for r in rows)
+            return {r["isin"].upper(): r["symbol"] for r in pairs if r.get("isin") and r.get("symbol")}
 
 
 class TradeRepublicBroker(HoldingsFileBroker):
