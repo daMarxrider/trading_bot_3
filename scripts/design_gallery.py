@@ -230,7 +230,7 @@ def mockup_links(out: Path) -> list[tuple[str, str]]:
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         m = re.search(r"<title>(.*?)</title>", text, re.S)
-        links.append(((m.group(1).strip() if m else f.stem), os.path.relpath(f, out)))
+        links.append(((m.group(1).strip() if m else f.stem), Path(os.path.relpath(f, out)).as_posix()))  # a URL: forward slashes on Windows too
     return links
 
 
