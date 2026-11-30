@@ -1991,19 +1991,20 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                                                        autocompletion=complete.brokers)] = ["scalable"]):
     """Portfolio value, allocation and dividend metrics (current yield, annual yield, yield on cost)."""
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import KINDS, build_portfolio, yf_describe
 
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
     t = Table(title="portfolio")
-    cols = ["symbol", "quantity", "price", "value", "weight", "current yield", "annual yield", "YoC", "income/yr"]
+    cols = ["symbol", "type", "quantity", "price", "value", "weight", "current yield", "annual yield", "YoC",
+            "income/yr"]
     for c in cols:
         t.add_column(c, justify="left" if c == "symbol" else "right")
     pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
     for h in sorted(pf.holdings, key=lambda h: -h.value):
-        t.add_row(h.symbol, f"{h.quantity:g}", f"{h.price:,.2f}", f"{h.value:,.2f}", pct(h.value / pf.total_value),
+        t.add_row(h.symbol, KINDS.get(h.kind, h.kind), f"{h.quantity:g}", f"{h.price:,.2f}", f"{h.value:,.2f}", pct(h.value / pf.total_value),
                   pct(h.current_yield), pct(h.annual_yield), pct(h.yield_on_cost), f"{h.annual_income:,.2f}")
     console.print(t)
     console.print(f"total [bold]{pf.total_value:,.2f}[/] · income/yr {pf.annual_income:,.2f} · "
@@ -2062,7 +2063,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     from tradebot import fundamentals
     from tradebot.core.models import AssetClass
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import build_portfolio, yf_describe
 
     if by not in ("year", "month", "holding"):
         raise typer.BadParameter("use year, month or holding", param_hint="--by")
@@ -2071,7 +2072,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings and fetching their dividends ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
         stocks = [h for h in pf.holdings if h.asset_class is AssetClass.STOCK]
         snaps = fundamentals.load_many([h.symbol for h in stocks if fundamentals.supported(h.symbol)])
     pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
@@ -2227,7 +2228,7 @@ def portfolio_analytics(
     risk shares and rebalancing suggestions toward a target allocation."""
     from tradebot.data import MarketDataEngine
     from tradebot.journal import Journal
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import build_portfolio, yf_describe
     from tradebot.portfolio_analytics import analyse, parse_targets
 
     try:  # before any broker is contacted: a typo fails at once
@@ -2244,7 +2245,7 @@ def portfolio_analytics(
     since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
     start = min(since, first - pd.Timedelta(days=5)) if first is not None else since
     with console.status("pricing holdings and loading history ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
         out = analyse(lambda s: engine.get_ohlc(s, "1d", start=start)["close"], pf, fills, benchmark, targets,
                       tolerance / 100)
     _print_analytics(out, plot, benchmark)

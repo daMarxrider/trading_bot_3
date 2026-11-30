@@ -223,7 +223,7 @@ def _offline_cli(monkeypatch, snaps):
     monkeypatch.setattr(
         portfolio,
         "build_portfolio",
-        lambda pos, price: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
+        lambda pos, price, **kw: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
     )
     monkeypatch.setattr(
         fund, "load_many", lambda symbols, *a, **k: {s: snaps[s] for s in symbols if s in snaps}

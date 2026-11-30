@@ -50,6 +50,8 @@ data class Fundamentals(
     val dividendRate: Double? = null,
     /** Paid per share during the last 12 months (`DividendInfo.trailing_annual`). */
     val trailingDividendRate: Double? = null,
+    /** Yahoo's quote type: EQUITY, ETF, MUTUALFUND, CRYPTOCURRENCY, ... (desktop `Fundamentals.quote_type`, #285). */
+    val quoteType: String = "",
 ) {
     /** (label, value, kind) of the shown fields in the desktop's order; kind is ratio, pct or money. */
     val fields: List<Triple<String, Double?, String>>
@@ -128,6 +130,7 @@ object FundamentalsParser {
             marketCap = sd?.get("marketCap").raw() ?: pr?.get("marketCap").raw(),
             dividendRate = rate,
             trailingDividendRate = sd?.get("trailingAnnualDividendRate").raw(),
+            quoteType = r.text("price", "quoteType").orEmpty(),
         )
     }
 
@@ -317,7 +320,7 @@ class FundamentalsClient(
             symbol,
             Fundamentals(s("name"), s("sector"), s("currency"), n("pe"), n("forwardPe"), n("ps"), n("profitMargin"), n("operatingMargin"),
                 n("revenueGrowth"), n("earningsGrowth"), n("dividendYield"), n("marketCap"),
-                n("dividendRate"), n("trailingDividendRate")),
+                n("dividendRate"), n("trailingDividendRate"), s("quoteType")),
             o.getValue("e").jsonArray.map {
                 val a = it.jsonArray
                 CorporateEvent(Day.parse(a[0].jsonPrimitive.content)!!, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content, a[3].jsonPrimitive.content.toDoubleOrNull())
@@ -331,7 +334,7 @@ class FundamentalsClient(
         val f = s.fundamentals
         store.put(KEY + s.symbol, buildJsonObject {
             put("f", buildJsonObject {
-                put("name", f.name); put("sector", f.sector); put("currency", f.currency)
+                put("name", f.name); put("sector", f.sector); put("currency", f.currency); put("quoteType", f.quoteType)
                 listOf("pe" to f.pe, "forwardPe" to f.forwardPe, "ps" to f.ps, "profitMargin" to f.profitMargin,
                     "operatingMargin" to f.operatingMargin, "revenueGrowth" to f.revenueGrowth, "earningsGrowth" to f.earningsGrowth,
                     "dividendYield" to f.dividendYield, "marketCap" to f.marketCap,

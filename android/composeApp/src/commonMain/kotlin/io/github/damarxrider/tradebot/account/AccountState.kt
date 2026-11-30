@@ -200,6 +200,7 @@ class PortfolioState(
                     q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
                 },
                 dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
+                describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
             )
             summary = s
             missing = miss

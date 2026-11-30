@@ -1,0 +1,99 @@
+{
+ "labels": {
+  "stock": "Stocks",
+  "etf": "ETFs and funds",
+  "crypto": "Crypto"
+ },
+ "cases": [
+  [
+   "stock",
+   "ETF",
+   "Vanguard FTSE All-World UCITS ETF",
+   "etf"
+  ],
+  [
+   "stock",
+   "MUTUALFUND",
+   "Some Fund",
+   "etf"
+  ],
+  [
+   "stock",
+   "EQUITY",
+   "SAP SE",
+   "stock"
+  ],
+  [
+   "stock",
+   "EQUITY",
+   "iShares Inc",
+   "stock"
+  ],
+  [
+   "stock",
+   "CRYPTOCURRENCY",
+   "Bitcoin USD",
+   "crypto"
+  ],
+  [
+   "crypto",
+   "",
+   "",
+   "crypto"
+  ],
+  [
+   "stock",
+   "",
+   "iShares S&P 500 Information Technology Sector (Acc)",
+   "etf"
+  ],
+  [
+   "stock",
+   "",
+   "Vanguard S&P 500 (Dist)",
+   "etf"
+  ],
+  [
+   "stock",
+   "",
+   "CoinShares Physical Bitcoin",
+   "etf"
+  ],
+  [
+   "stock",
+   "",
+   "Xtrackers Nasdaq 100 (Acc)",
+   "etf"
+  ],
+  [
+   "stock",
+   "",
+   "Amundi MSCI World UCITS ETF",
+   "etf"
+  ],
+  [
+   "stock",
+   "",
+   "Amundi SA",
+   "stock"
+  ],
+  [
+   "stock",
+   "",
+   "Invesco Ltd.",
+   "stock"
+  ],
+  [
+   "stock",
+   "",
+   "Bank of China",
+   "stock"
+  ],
+  [
+   "stock",
+   "",
+   "",
+   "stock"
+  ]
+ ]
+}
