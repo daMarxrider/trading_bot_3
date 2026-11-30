@@ -104,7 +104,12 @@ class PublicMarketData(
  * desktop's `symbols.rank`. Binance pairs borrow the coin's name from Yahoo's crypto results ("Solana USD" ->
  * "Solana"), since the pair list has none.
  */
+/** An ISIN: two letters, nine letters or digits, a check digit (IE00B5BMR087). */
+fun isIsin(query: String): Boolean = Regex("[A-Z]{2}[A-Z0-9]{9}[0-9]").matches(query.trim().uppercase())
+
 fun mergeSearch(query: String, pairs: List<SymbolInfo>, yahoo: List<SymbolInfo>): List<SymbolInfo> {
+    // Yahoo matches an ISIN itself; the listings' symbols and names don't contain it, so the text ranking would drop them
+    if (isIsin(query)) return yahoo.distinctBy { it.symbol }.take(PublicMarketData.MAX_RESULTS)
     val coinNames = yahoo.filter { it.category == SymbolCategory.Crypto && it.name.isNotBlank() }
         .associate { it.symbol.substringBefore('/') to it.name.substringBeforeLast(' ').ifBlank { it.name } }
     val named = pairs.map { p -> coinNames[p.symbol.substringBefore('/')]?.let { p.copy(name = it) } ?: p }

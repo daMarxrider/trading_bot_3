@@ -241,6 +241,29 @@ class Journal(private val store: KeyValueStore) {
         return id
     }
 
+    /**
+     * Adds broker fills, skipping those already here: same broker and order id (a re-imported export), or with no
+     * id the same time, symbol, side, amount and price. Returns how many were added.
+     */
+    fun addFills(new: List<Fill>): Int {
+        val ids = fills.filter { it.orderId.isNotEmpty() }.map { it.broker to it.orderId }.toMutableSet()
+        val keys = fills.map { listOf(it.time, it.symbol, it.side, it.amount, it.price) }.toMutableSet()
+        var next = (fills.maxOfOrNull { it.id } ?: 0) + 1
+        val out = fills.toMutableList()
+        var added = 0
+        for (f in new) {
+            if (f.orderId.isNotEmpty() && !ids.add(f.broker to f.orderId)) continue
+            if (f.orderId.isEmpty() && !keys.add(listOf(f.time, f.symbol, f.side, f.amount, f.price))) continue
+            out += f.copy(id = next++)
+            added++
+        }
+        if (added > 0) {
+            fills = out
+            save()
+        }
+        return added
+    }
+
     /** Sets the note and / or the tags of a fill; false when there is no such fill. */
     fun annotate(id: Int, note: String? = null, tags: String? = null): Boolean {
         if (fills.none { it.id == id }) return false
