@@ -144,13 +144,26 @@ private fun readParams(indicator: Indicator, element: JsonElement?): Map<String,
 }
 
 /**
- * Where studies and loadouts live: one entry per chart (the symbol; every timeframe shares it, as on the desktop)
- * and one for the loadouts.
+ * Where studies, the signal, layouts and loadouts live. The studies belong to the chart, not to a symbol: switching
+ * symbol keeps them, as on the desktop (#284, #286). Before that they were kept per symbol ([legacy]), which the
+ * first start migrates from.
  */
 class StudyStore(private val store: KeyValueStore) {
-    fun load(chart: String): ChartStudies = store.get(chartKey(chart))?.let(ChartStudies::fromJson) ?: ChartStudies()
+    /** The chart's studies, or null when none were saved since they became the chart's. */
+    fun loadChart(): ChartStudies? = store.get(KEY_CHART)?.let(ChartStudies::fromJson)
 
-    fun save(chart: String, studies: ChartStudies) = store.put(chartKey(chart), studies.toJson())
+    fun saveChart(studies: ChartStudies) = store.put(KEY_CHART, studies.toJson())
+
+    /** The studies an older version kept for [symbol]. */
+    fun legacy(symbol: String): ChartStudies = store.get(chartKey(symbol))?.let(ChartStudies::fromJson) ?: ChartStudies()
+
+    fun signal(): SignalSpec? = validSignal(readSignalText(store.get(KEY_SIGNAL)))
+
+    fun saveSignal(spec: SignalSpec?) = if (spec == null) store.remove(KEY_SIGNAL) else store.put(KEY_SIGNAL, signalJson(spec).toString())
+
+    fun layouts(): List<Pair<String, Layout>> = readLayouts(store.get(KEY_LAYOUTS))
+
+    fun saveLayouts(layouts: List<Pair<String, Layout>>) = store.put(KEY_LAYOUTS, layoutsJson(layouts))
 
     fun loadouts(): List<Loadout> {
         val text = store.get(KEY_LOADOUTS) ?: return emptyList()
@@ -185,6 +198,9 @@ class StudyStore(private val store: KeyValueStore) {
 
     companion object {
         const val KEY_LOADOUTS = "studies.loadouts"
+        const val KEY_CHART = "studies.chart"
+        const val KEY_SIGNAL = "studies.signal"
+        const val KEY_LAYOUTS = "studies.layouts"
         fun chartKey(chart: String) = "studies.chart.$chart"
     }
 }

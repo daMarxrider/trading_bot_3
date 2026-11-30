@@ -23,10 +23,19 @@ data class FormTarget(
 class StudiesState(store: KeyValueStore) {
     private val studyStore = StudyStore(store)
 
-    /** The chart whose studies [active] holds (its symbol). */
+    /** The symbol on the chart; the studies stay when it changes (#284). */
     var chart by mutableStateOf<String?>(null)
         private set
-    var active by mutableStateOf(ChartStudies())
+    var active by mutableStateOf(studyStore.loadChart() ?: ChartStudies())
+        private set
+    private var loaded = studyStore.loadChart() != null
+
+    /** The chart's signal: a strategy whose buy and sell points are marked (desktop: Signal), or none. */
+    var signal by mutableStateOf(studyStore.signal())
+        private set
+
+    /** Saved layouts of indicators, signal and line style, by name (desktop: Loadouts). */
+    var layouts by mutableStateOf(studyStore.layouts())
         private set
     var loadouts by mutableStateOf(studyStore.loadouts())
         private set
@@ -43,19 +52,56 @@ class StudiesState(store: KeyValueStore) {
     var form by mutableStateOf<FormTarget?>(null)
         private set
 
-    /** Shows [chart]'s saved studies; called whenever the chart's symbol changes. */
+    /**
+     * Called whenever the chart's symbol changes. The studies stay; on the first start after the change to chart-wide
+     * studies, the symbol on screen gives them (its old per-symbol set).
+     */
     fun show(chart: String) {
-        if (chart == this.chart) return
         this.chart = chart
-        active = studyStore.load(chart)
+        if (!loaded) {
+            loaded = true
+            active = studyStore.legacy(chart)
+            studyStore.saveChart(active)
+        }
     }
 
     fun edit(change: (ChartStudies) -> ChartStudies) {
-        val chart = chart ?: return
         val next = change(active)
         if (next == active) return
         active = next
-        studyStore.save(chart, next)
+        loaded = true
+        studyStore.saveChart(next)
+    }
+
+    fun chooseSignal(spec: SignalSpec?) {
+        signal = validSignal(spec)
+        studyStore.saveSignal(signal)
+    }
+
+    /** Saves the chart's setup as [name], replacing a layout of that name in place. */
+    fun saveLayout(name: String, line: Boolean) {
+        val layout = captureLayout(active, signal, line)
+        val at = layouts.indexOfFirst { it.first == name }
+        layouts = if (at < 0) layouts + (name to layout) else layouts.toMutableList().apply { set(at, name to layout) }
+        studyStore.saveLayouts(layouts)
+    }
+
+    fun deleteLayout(name: String) {
+        layouts = layouts.filterNot { it.first == name }
+        studyStore.saveLayouts(layouts)
+    }
+
+    /**
+     * Replaces the indicators and the signal with layout [name]'s; returns its line style and the names this version
+     * doesn't have (skipped), or null when there is no such layout.
+     */
+    fun applyLayout(name: String): Pair<Boolean, List<String>>? {
+        val layout = layouts.firstOrNull { it.first == name }?.second ?: return null
+        val (studies, skipped) = studiesOf(layout)
+        edit { studies }
+        val sig = validSignal(layout.signal)
+        chooseSignal(sig)
+        return layout.line to (skipped + listOfNotNull(layout.signal?.strategyId?.takeIf { sig == null }))
     }
 
     fun openForm(target: FormTarget) {

@@ -240,6 +240,21 @@ fun ChartPage(
             )
         }
     }
+    // the chart's signal (desktop: Signal, #286): ▲ where its position rises, ▼ where it falls, on the real candles
+    val signal = studies.signal
+    val signalPositions = remember(candles, signal, chartType) {
+        val strategy = signal?.strategy
+        if (strategy == null || candles.isEmpty() || chartType == ChartType.Compare || chartType == ChartType.Renko) null
+        else runCatching { strategy.positions(io.github.damarxrider.tradebot.studies.toOhlc(candles), signal.params) }.getOrNull()
+    }
+    val signalLabels = remember(signalPositions, shown, colorsNow) {
+        val pos = signalPositions
+        if (pos == null || pos.size != shown.size) emptyList() else io.github.damarxrider.tradebot.studies.signalChanges(pos).map { (i, buy) ->
+            io.github.damarxrider.tradebot.studies.ChartLabel(
+                i, if (buy) shown[i].low else shown[i].high, if (buy) "▲" else "▼", if (buy) colorsNow.up else colorsNow.down, above = !buy, chip = false,
+            )
+        }
+    }
     val markers = remember(shown, snapshot, econ, showEvents, colorsNow) {
         if (!showEvents) emptyList() else chartMarkers(shown, snapshot?.events.orEmpty(), econ, colorsNow)
     }
@@ -270,6 +285,16 @@ fun ChartPage(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (signal != null && signalPositions != null) {
+                // the desktop's legend line: the signal and its state at the crosshair (else the last candle)
+                val at = crosshair ?: signalPositions.lastIndex
+                val state = io.github.damarxrider.tradebot.studies.signalState(signalPositions, at)
+                val tint = when (state) { "buy", "long" -> LocalTradebotColors.current.up; "sell", "short" -> LocalTradebotColors.current.down; else -> LocalTradebotColors.current.muted }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Signal: ${signal.title} ", color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(state, color = tint, style = LocalTradebotType.current.label)
+                }
             }
             marks?.let { m ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -306,7 +331,7 @@ fun ChartPage(
                         onManualScale = { settings.chooseAutoFit(false) },
                         drawings = if (canDraw) drawings else null,
                         markers = markers,
-                        labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels,
+                        labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels + signalLabels,
                         zones = if (chartType.hidesOverlays) emptyList() else layers.zones,
                         shades = if (chartType.hidesOverlays) emptyList() else layers.shades,
                     )

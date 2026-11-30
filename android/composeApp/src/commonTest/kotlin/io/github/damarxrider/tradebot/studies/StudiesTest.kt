@@ -45,20 +45,31 @@ class StudiesTest {
     }
 
     @Test
-    fun studiesAreSavedPerChart() {
+    fun studiesBelongToTheChartAndStayWhenSwitchingSymbol() {
         val store = MapStore()
         val a = StudiesState(store)
         a.show("BTC/USDT")
         a.edit { it.add("rsi", mapOf("period" to 9.0)) }
-        a.show("AAPL")
-        assertTrue(a.active.studies.isEmpty())
+        a.show("AAPL") // the desktop keeps the chart's indicators on a new symbol (#284, #286)
+        assertEquals(listOf("rsi"), a.active.studies.map { it.indicatorId })
         a.edit { it.add("sma").toggle(1) }
 
         val b = StudiesState(store) // a restart
-        b.show("BTC/USDT")
-        assertEquals(listOf("rsi" to mapOf("period" to 9.0)), b.active.studies.map { it.indicatorId to it.params })
-        b.show("AAPL")
-        assertEquals(listOf(false), b.active.studies.map { it.visible })
+        b.show("MSFT")
+        assertEquals(listOf("rsi" to false, "sma" to true), b.active.studies.map { it.indicatorId to it.visible })
+    }
+
+    @Test
+    fun theFirstStartMigratesTheSymbolOnScreensOldSet() {
+        val store = MapStore()
+        store.put(StudyStore.chartKey("AAPL"), ChartStudies().add("ema", mapOf("period" to 50.0)).toJson())
+        store.put(StudyStore.chartKey("BTC/USDT"), ChartStudies().add("rsi").toJson())
+        val s = StudiesState(store)
+        s.show("AAPL")
+        assertEquals(listOf("ema"), s.active.studies.map { it.indicatorId })
+        s.show("BTC/USDT") // later switches keep it, the other old set is not swapped in
+        assertEquals(listOf("ema"), s.active.studies.map { it.indicatorId })
+        assertEquals(listOf("ema"), StudiesState(store).active.studies.map { it.indicatorId }, "saved as the chart's")
     }
 
     @Test

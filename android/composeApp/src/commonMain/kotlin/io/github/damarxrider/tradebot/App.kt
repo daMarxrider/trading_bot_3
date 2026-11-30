@@ -250,7 +250,7 @@ fun App(
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
             if (screener.builderOpen) ScreenBuilderScreen(screener, universes)
             if (scanner.setupOpen) ScanSetupScreen(scanner, markets.watchlists)
-            if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
+            if (studies.listOpen) ActiveStudiesScreen(studies, drawings, chartSettings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)

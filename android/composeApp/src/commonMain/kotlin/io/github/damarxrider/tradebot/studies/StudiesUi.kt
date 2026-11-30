@@ -400,8 +400,9 @@ fun studySubtitle(studies: List<Study>, study: Study, error: String?): String = 
  * this order, panes stack in it), the eye hides one without losing its settings, tapping opens its form.
  */
 @Composable
-fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
+fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, chart: io.github.damarxrider.tradebot.chart.ChartSettings? = null) {
     val colors = LocalTradebotColors.current
+    var message by remember { mutableStateOf<String?>(null) }
     PlatformBackHandler(enabled = true) { state.listOpen = false }
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
@@ -414,12 +415,18 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
         val studies = state.active.studies
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             if (studies.isEmpty()) {
-                SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
+                SheetNote("No indicators on the chart. Tap + to add one; they stay when you switch symbol.")
             } else {
                 SubHeader("Indicators")
                 ReorderableStudies(state, studies)
             }
+            SignalSection(state)
+            LayoutsSection(state, chart) { message = it }
             if (drawings != null && drawings.items.isNotEmpty()) DrawingsRow(drawings)
+        }
+        message?.let { text ->
+            androidx.compose.runtime.LaunchedEffect(text) { kotlinx.coroutines.delay(4000); message = null }
+            Text(text, Modifier.fillMaxWidth().background(colors.surfaceTop).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
         }
     }
 }
