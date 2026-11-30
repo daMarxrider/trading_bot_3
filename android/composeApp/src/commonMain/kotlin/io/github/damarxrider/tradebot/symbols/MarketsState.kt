@@ -38,7 +38,7 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
             ?: watchlists.lists.first().entries.firstOrNull() ?: SymbolInfo("BTC/USDT", "Bitcoin", "Binance"),
     )
         private set
-    var timeframe by mutableStateOf(Timeframe.entries.firstOrNull { it.name == store.get(KEY_TIMEFRAME) } ?: Timeframe.H1)
+    var timeframe by mutableStateOf(Timeframe.entries.firstOrNull { it.name == store.get(KEY_TIMEFRAME) } ?: Timeframe.D1) // the desktop's default (#286)
         private set
 
     /** Latest quote per symbol; rows read it, so a new price redraws only the rows showing that symbol. */
