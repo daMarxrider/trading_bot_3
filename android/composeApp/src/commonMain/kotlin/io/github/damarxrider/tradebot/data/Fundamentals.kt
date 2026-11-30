@@ -73,8 +73,14 @@ data class Snapshot(
     val events: List<CorporateEvent> = emptyList(),
     val fetched: Long = 0,
     val error: String = "",
+    /** Payment date of the next dividend, when Yahoo has it (desktop `Snapshot.dividend_pay`, #270). */
+    val dividendPay: Day? = null,
 ) {
     fun nextEarnings(today: Day): Day? = events.filter { it.kind == "earnings" && it.day >= today }.minOfOrNull { it.day }
+
+    /** The first event of [kind] on or after [today] (desktop `Snapshot.next_event`). */
+    fun nextEvent(kind: String, today: Day): CorporateEvent? =
+        events.filter { it.kind == kind && it.day >= today }.minWithOrNull(compareBy({ it.day }, { it.label }))
     val earnings: List<Day> get() = events.filter { it.kind == "earnings" }.map { it.day }
 }
 
@@ -137,6 +143,9 @@ object FundamentalsParser {
         cal?.get("exDividendDate").raw()?.let { out += CorporateEvent(dayOf(it), "dividend", "Ex-dividend") }
         return out.toList()
     }
+
+    /** The next dividend's payment date from quoteSummary's calendarEvents (Yahoo's `dividendDate`). */
+    fun parseDividendPay(r: JsonObject): Day? = r.module("calendarEvents")?.get("dividendDate").raw()?.let { dayOf(it) }
 
     /** Splits and dividends from the chart endpoint's `events` (events=div,splits). */
     fun parseChartEvents(events: JsonObject?): List<CorporateEvent> {
@@ -287,6 +296,7 @@ class FundamentalsClient(
                 FundamentalsParser.parseFundamentals(r),
                 FundamentalsParser.combine(FundamentalsParser.parseSummaryEvents(r), FundamentalsParser.parseChartEvents(chart)),
                 now(),
+                dividendPay = FundamentalsParser.parseDividendPay(r),
             )
             write(snap)
             snap
@@ -310,6 +320,7 @@ class FundamentalsClient(
                 CorporateEvent(Day.parse(a[0].jsonPrimitive.content)!!, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content, a[3].jsonPrimitive.content.toDoubleOrNull())
             },
             o.getValue("t").jsonPrimitive.content.toLong(),
+            dividendPay = (o["p"] as? JsonPrimitive)?.content?.let { Day.parse(it) },
         )
     }.getOrNull()
 
@@ -325,6 +336,7 @@ class FundamentalsClient(
             })
             put("e", buildJsonArray { s.events.forEach { e -> add(buildJsonArray { add(JsonPrimitive(e.day.toString())); add(JsonPrimitive(e.kind)); add(JsonPrimitive(e.label)); add(JsonPrimitive(e.value?.toString() ?: "")) }) } })
             put("t", s.fetched.toString())
+            s.dividendPay?.let { put("p", it.toString()) }
         }.toString())
     }
 

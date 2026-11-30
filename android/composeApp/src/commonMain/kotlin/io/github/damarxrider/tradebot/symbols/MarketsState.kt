@@ -72,8 +72,20 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
 
     fun chart(info: SymbolInfo) {
         symbol = info
+        focusTime = null
         store.put(KEY_SYMBOL, info.symbol)
         editWatchlists { it.opened(info) }
+    }
+
+    /** A time the chart should open at instead of the newest candles (a dividend in the Calendar, #270); null = newest. */
+    var focusTime by mutableStateOf<Long?>(null)
+        private set
+
+    /** The daily chart of [info] around [day]. */
+    fun chartAt(info: SymbolInfo, day: io.github.damarxrider.tradebot.data.Day) {
+        chart(info)
+        chooseTimeframe(Timeframe.D1)
+        focusTime = day.epochDay * 86_400_000L
     }
 
     fun chooseTimeframe(tf: Timeframe) {

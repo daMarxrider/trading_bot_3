@@ -86,7 +86,8 @@ private val PANE_GAP = 6.dp
  * Candlestick chart with volume, price axis, time labels and last-price tag (mockup "chart" A). Pinch zooms around
  * the fingers, a drag pans, a long-press shows a crosshair and reports the candle under it through [onCrosshair]
  * (null when released). Gestures and the viewport live in snapshot state read only while drawing, so panning
- * redraws without recomposing. [resetKey] (symbol + timeframe) jumps back to the newest candles when it changes.
+ * redraws without recomposing. [resetKey] (symbol + timeframe) jumps back to the newest candles when it changes, or to
+ * [focusTime] when that is set.
  */
 @Composable
 fun CandleChart(
@@ -107,6 +108,7 @@ fun CandleChart(
     labels: List<ChartLabel> = emptyList(),
     zones: List<ZoneBand> = emptyList(),
     shades: List<ShadeRun> = emptyList(),
+    focusTime: Long? = null,
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -131,7 +133,12 @@ fun CandleChart(
     LaunchedEffect(autoFit) { if (autoFit) manual = null }
 
     LaunchedEffect(resetKey, candles.size) {
-        viewport = viewport?.follow(shownCount, candles.size) ?: if (candles.isEmpty()) null else ChartViewport.latest(candles.size, startWidth)
+        viewport = viewport?.follow(shownCount, candles.size) ?: when {
+            candles.isEmpty() -> null
+            // open at [focusTime]: that candle about a third from the right edge
+            focusTime != null -> ChartViewport(startWidth, minOf(candles.size + 2f, candles.indexOfLast { it.time <= focusTime }.coerceAtLeast(0) + 20f))
+            else -> ChartViewport.latest(candles.size, startWidth)
+        }
         shownCount = candles.size
     }
 

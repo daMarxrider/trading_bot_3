@@ -1,0 +1,543 @@
+{
+ "export": "\ufeffdate;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency\n2024-12-16;02:00:00;Executed;D5;Acme Corp;Cash;Distribution;US0000000001;;;1.234,50;0,00;-185,18;EUR\n2024-11-20;02:00:00;Executed;R1;Fund;Security;Reinvestment_Distribution;IE0000000002;0,5;20,00;-10,00;0,00;0,00;EUR\n2024-11-20;02:00:00;Executed;D4;Fund;Cash;Distribution;IE0000000002;;;10,00;0,00;0,00;EUR\n2024-09-16;02:00:00;Executed;D3;Acme Corp;Cash;Distribution;US0000000001;;;40,00;0,50;6,00;EUR\n2024-09-10;02:00:00;Pending;D9;Acme Corp;Cash;Distribution;US0000000001;;;99,00;0,00;0,00;EUR\n2024-06-17;02:00:00;Executed;D2;Acme Corp;Cash;Dividend;US0000000001;;;40,00;0,00;6,00;EUR\n2024-06-01;09:00:00;Executed;B1;Acme Corp;Security;Buy;US0000000001;100;30,00;-3.000,00;0,99;;EUR\n2024-02-29;02:00:00;Executed;D0;Acme Corp;Cash;Distribution;US0000000001;;;12,00;0,00;1,80;USD\n2023-12-15;02:00:00;Executed;D1;Acme Corp;Cash;Distribution;US0000000001;;;35,00;0,00;5,25;EUR\n2023-07-31;02:00:00;Executed;DEP;Deposit;Cash;Deposit;;;;5.000,00;0,00;;EUR\n",
+ "distributions": [
+  [
+   "2023-12-15",
+   "US0000000001",
+   "Acme Corp",
+   35.0,
+   5.25,
+   0.0,
+   "EUR",
+   29.75
+  ],
+  [
+   "2024-02-29",
+   "US0000000001",
+   "Acme Corp",
+   12.0,
+   1.8,
+   0.0,
+   "USD",
+   10.2
+  ],
+  [
+   "2024-06-17",
+   "US0000000001",
+   "Acme Corp",
+   40.0,
+   6.0,
+   0.0,
+   "EUR",
+   34.0
+  ],
+  [
+   "2024-09-16",
+   "US0000000001",
+   "Acme Corp",
+   40.0,
+   6.0,
+   0.5,
+   "EUR",
+   33.5
+  ],
+  [
+   "2024-11-20",
+   "IE0000000002",
+   "Fund",
+   10.0,
+   0.0,
+   0.0,
+   "EUR",
+   10.0
+  ],
+  [
+   "2024-12-16",
+   "US0000000001",
+   "Acme Corp",
+   1234.5,
+   185.18,
+   0.0,
+   "EUR",
+   1049.32
+  ]
+ ],
+ "received": {
+  "month": [
+   [
+    "2023-12",
+    "EUR",
+    35.0,
+    5.25,
+    29.75,
+    1
+   ],
+   [
+    "2024-02",
+    "USD",
+    12.0,
+    1.8,
+    10.2,
+    1
+   ],
+   [
+    "2024-06",
+    "EUR",
+    40.0,
+    6.0,
+    34.0,
+    1
+   ],
+   [
+    "2024-09",
+    "EUR",
+    40.0,
+    6.5,
+    33.5,
+    1
+   ],
+   [
+    "2024-11",
+    "EUR",
+    10.0,
+    0.0,
+    10.0,
+    1
+   ],
+   [
+    "2024-12",
+    "EUR",
+    1234.5,
+    185.18,
+    1049.32,
+    1
+   ]
+  ],
+  "year": [
+   [
+    "2023",
+    "EUR",
+    35.0,
+    5.25,
+    29.75,
+    1
+   ],
+   [
+    "2024",
+    "EUR",
+    1324.5,
+    197.68,
+    1126.82,
+    4
+   ],
+   [
+    "2024",
+    "USD",
+    12.0,
+    1.8,
+    10.2,
+    1
+   ]
+  ],
+  "holding": [
+   [
+    "Acme Corp",
+    "EUR",
+    1349.5,
+    202.93,
+    1146.57,
+    4
+   ],
+   [
+    "Acme Corp",
+    "USD",
+    12.0,
+    1.8,
+    10.2,
+    1
+   ],
+   [
+    "Fund",
+    "EUR",
+    10.0,
+    0.0,
+    10.0,
+    1
+   ]
+  ]
+ },
+ "so_far": {
+  "2024-09-16": [
+   77.7,
+   0
+  ],
+  "2024-12-31": [
+   1137.02,
+   29.75
+  ],
+  "2025-02-28": [
+   0,
+   0
+  ],
+  "2024-02-29": [
+   10.2,
+   0
+  ],
+  "2024-03-01": [
+   10.2,
+   0
+  ]
+ },
+ "next": {
+  "2025-03-01": {
+   "QTR": [
+    "2025-05-09",
+    null,
+    0.25,
+    true
+   ],
+   "ANN": [
+    "2025-05-09",
+    "2025-05-15",
+    0.25,
+    false
+   ],
+   "OLDPAY": [
+    "2025-03-10",
+    null,
+    0.26,
+    false
+   ],
+   "MONTHLY": [
+    "2025-03-29",
+    null,
+    0.2685,
+    true
+   ],
+   "ONCE": null,
+   "NONE": null,
+   "TIE": null,
+   "HALF": [
+    "2025-04-01",
+    null,
+    2.0,
+    true
+   ]
+  },
+  "2025-09-01": {
+   "QTR": null,
+   "ANN": [
+    "2025-11-07",
+    null,
+    0.25,
+    true
+   ],
+   "OLDPAY": [
+    "2025-09-10",
+    null,
+    0.26,
+    true
+   ],
+   "MONTHLY": null,
+   "ONCE": null,
+   "NONE": null,
+   "TIE": null,
+   "HALF": null
+  },
+  "2025-01-15": {
+   "QTR": [
+    "2025-02-07",
+    null,
+    0.25,
+    true
+   ],
+   "ANN": [
+    "2025-02-07",
+    "2025-05-15",
+    0.25,
+    false
+   ],
+   "OLDPAY": [
+    "2025-03-10",
+    null,
+    0.26,
+    false
+   ],
+   "MONTHLY": [
+    "2025-01-30",
+    null,
+    0.2685,
+    false
+   ],
+   "ONCE": null,
+   "NONE": null,
+   "TIE": null,
+   "HALF": [
+    "2025-04-01",
+    null,
+    2.0,
+    true
+   ]
+  },
+  "2024-12-31": {
+   "QTR": [
+    "2025-02-07",
+    null,
+    0.25,
+    true
+   ],
+   "ANN": [
+    "2025-02-07",
+    "2025-05-15",
+    0.25,
+    false
+   ],
+   "OLDPAY": [
+    "2025-03-10",
+    null,
+    0.26,
+    false
+   ],
+   "MONTHLY": [
+    "2025-01-30",
+    null,
+    0.2685,
+    false
+   ],
+   "ONCE": null,
+   "NONE": null,
+   "TIE": null,
+   "HALF": [
+    "2024-12-31",
+    null,
+    2.0,
+    false
+   ]
+  }
+ },
+ "upcoming": [
+  [
+   "OLDPAY",
+   10.0,
+   "EUR",
+   2.6,
+   "2025-03-10",
+   null,
+   0.26,
+   false
+  ],
+  [
+   "MONTHLY",
+   10.0,
+   "USD",
+   2.685,
+   "2025-03-29",
+   null,
+   0.2685,
+   true
+  ],
+  [
+   "HALF",
+   10.0,
+   "EUR",
+   20.0,
+   "2025-04-01",
+   null,
+   2.0,
+   true
+  ],
+  [
+   "ANN",
+   10.0,
+   "USD",
+   2.5,
+   "2025-05-09",
+   "2025-05-15",
+   0.25,
+   false
+  ],
+  [
+   "QTR",
+   10.0,
+   "USD",
+   2.5,
+   "2025-05-09",
+   null,
+   0.25,
+   true
+  ]
+ ],
+ "calendar": [
+  [
+   "2024-10-28",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   false,
+   "Ex-dividend 0.2685 USD"
+  ],
+  [
+   "2024-10-30",
+   "QTR",
+   "earnings",
+   null,
+   "",
+   false,
+   "Earnings"
+  ],
+  [
+   "2024-11-08",
+   "ANN",
+   "ex",
+   0.25,
+   "USD",
+   false,
+   "Ex-dividend 0.25 USD"
+  ],
+  [
+   "2024-11-08",
+   "OLDPAY",
+   "ex",
+   0.25,
+   "EUR",
+   false,
+   "Ex-dividend 0.25 EUR"
+  ],
+  [
+   "2024-11-08",
+   "ONCE",
+   "ex",
+   0.25,
+   "EUR",
+   false,
+   "Ex-dividend 0.25 EUR"
+  ],
+  [
+   "2024-11-08",
+   "QTR",
+   "ex",
+   0.25,
+   "USD",
+   false,
+   "Ex-dividend 0.25 USD"
+  ],
+  [
+   "2024-11-28",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   false,
+   "Ex-dividend 0.2685 USD"
+  ],
+  [
+   "2024-12-28",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   false,
+   "Ex-dividend 0.2685 USD"
+  ],
+  [
+   "2024-12-31",
+   "HALF",
+   "ex",
+   2.0,
+   "EUR",
+   false,
+   "Ex-dividend 2 EUR"
+  ],
+  [
+   "2025-01-29",
+   "QTR",
+   "earnings",
+   null,
+   "",
+   false,
+   "Earnings"
+  ],
+  [
+   "2025-01-30",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   false,
+   "Ex-dividend 0.2685 USD"
+  ],
+  [
+   "2025-02-07",
+   "ANN",
+   "ex",
+   0.25,
+   "USD",
+   false,
+   "Ex-dividend 0.25 USD"
+  ],
+  [
+   "2025-02-27",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   false,
+   "Ex-dividend 0.2685 USD"
+  ],
+  [
+   "2025-03-10",
+   "OLDPAY",
+   "ex",
+   0.26,
+   "EUR",
+   false,
+   "Ex-dividend 0.26 EUR"
+  ],
+  [
+   "2025-03-29",
+   "MONTHLY",
+   "ex",
+   0.2685,
+   "USD",
+   true,
+   "Ex-dividend 0.2685 USD (estimated)"
+  ],
+  [
+   "2025-04-01",
+   "HALF",
+   "ex",
+   2.0,
+   "EUR",
+   true,
+   "Ex-dividend 2 EUR (estimated)"
+  ],
+  [
+   "2025-05-09",
+   "ANN",
+   "ex",
+   0.25,
+   "USD",
+   false,
+   "Ex-dividend 0.25 USD"
+  ],
+  [
+   "2025-05-09",
+   "QTR",
+   "ex",
+   0.25,
+   "USD",
+   true,
+   "Ex-dividend 0.25 USD (estimated)"
+  ],
+  [
+   "2025-05-15",
+   "ANN",
+   "pay",
+   0.25,
+   "USD",
+   false,
+   "Dividend paid 0.25 USD"
+  ]
+ ]
+}

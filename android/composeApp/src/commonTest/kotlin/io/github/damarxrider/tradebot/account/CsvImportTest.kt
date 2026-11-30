@@ -181,7 +181,8 @@ date;time;status;reference;description;assetType;type;isin;shares;price;amount;f
         assertEquals("", importer.tickers["IE00B1W57M07"], "nothing found: priced by ISIN unless the user types one")
         importer.tickers["IE00B1W57M07"] = "BIC.DE"
         importer.import()
-        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), and added 6 of the 6 trades to the Journal.", importer.done)
+        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), with 1 dividend received, and added 6 of the 6 trades to the Journal.", importer.done)
+        assertEquals(listOf(56.78), portfolio.distributions.map { it.net }, "the FTSE 100 distribution, kept for the Dividends tab (#270)")
         assertEquals(listOf("BIC.DE", "SXR8.DE", "US0000000001"), parseHoldings(portfolio.holdingsText(ManualBroker.Scalable)!!).map { it.symbol }.sorted())
         assertEquals(6, journal.journal.fills.size, "trades without a ticker are kept under their ISIN")
 
@@ -191,7 +192,8 @@ date;time;status;reference;description;assetType;type;isin;shares;price;amount;f
         importer.resolve()
         assertEquals(listOf("US0000000001"), market.searched, "remembered tickers aren't searched again; the one without a ticker is")
         importer.import()
-        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), and added 0 of the 6 trades to the Journal (6 already there).", importer.done)
+        assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), with 1 dividend received, and added 0 of the 6 trades to the Journal (6 already there).", importer.done)
+        assertEquals(1, portfolio.distributions.size, "a second import replaces the dividends, not doubles them")
         assertEquals(6, journal.journal.fills.size)
         val sell = journal.journal.fills.single { it.orderId == "SCALSELL1" }
         assertEquals(Triple("SXR8.DE", 2.0, 520.0), Triple(sell.symbol, sell.amount, sell.price))

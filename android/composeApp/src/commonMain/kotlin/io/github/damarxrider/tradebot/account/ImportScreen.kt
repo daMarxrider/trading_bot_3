@@ -153,6 +153,8 @@ class ImportState(
                 val mapped = s.holdings.filter { tickers[it.isin].orEmpty().isNotBlank() }
                 mapped.forEach { store.put("isin.${it.isin}", tickers.getValue(it.isin).trim()) } // remembered for the next import
                 if (s.holdings.isNotEmpty()) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
+                val received = distributions(s.rows)
+                portfolio.saveDistributions(received) // the whole export: replaces the last import's
                 var added = 0
                 var trades = 0
                 var noTicker = 0
@@ -173,6 +175,7 @@ class ImportState(
                 val byIsin = s.holdings.size - mapped.size
                 done = "Imported ${s.holdings.size} position${if (s.holdings.size == 1) "" else "s"} into Scalable Capital" +
                     (if (byIsin > 0) " ($byIsin without a ticker, priced by ISIN)" else "") +
+                    (if (received.isEmpty()) "" else ", with ${received.size} dividend${if (received.size == 1) "" else "s"} received") +
                     (if (!addToJournal) "." else {
                         val notes = listOfNotNull(
                             (trades - added).takeIf { it > 0 }?.let { "$it already there" },
