@@ -55,7 +55,7 @@ import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.ChangeText
-import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.ScrollTabs
 import io.github.damarxrider.tradebot.ui.LineChart
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.SymbolAvatar
@@ -72,18 +72,26 @@ fun money(v: Double): String {
     return (if (neg) "−" else "") + whole + "." + (cents % 100).toString().padStart(2, '0')
 }
 
-/** The Portfolio page: holdings (mockup A), allocation (B), performance against a benchmark (C). */
+/** The Portfolio page: holdings (mockup A), allocation (B), performance against a benchmark (C), dividends (#270). */
 @Composable
-fun PortfolioPage(state: PortfolioState, orders: OrderState, markets: MarketsState, onOpenSymbol: (String) -> Unit, modifier: Modifier = Modifier) {
+fun PortfolioPage(
+    state: PortfolioState,
+    orders: OrderState,
+    markets: MarketsState,
+    onOpenSymbol: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    onOpenAt: (String, Day) -> Unit = { symbol, _ -> onOpenSymbol(symbol) },
+) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(state) { if (state.summary == null) state.load() }
     Column(modifier) {
-        FixedTabs(listOf("Holdings", "Allocation", "Performance"), tab, onSelect = { tab = it })
+        ScrollTabs(listOf("Holdings", "Allocation", "Performance", "Dividends"), tab, onSelect = { tab = it })
         when (tab) {
             0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load() } }
             1 -> Allocation(state)
-            else -> PerformanceView(state, markets)
+            2 -> PerformanceView(state, markets)
+            else -> DividendsView(state, onOpenSymbol, onOpenAt)
         }
     }
 }
@@ -141,17 +149,6 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
         }
         if (state.missing.isNotEmpty()) {
             Text("No price for ${state.missing.keys.joinToString()}: left out of the total.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = type.label)
-        }
-        if (s != null && s.annualIncome > 0) {
-            SubHeader("Dividends")
-            KpiGrid(
-                listOf<Pair<String, @Composable () -> Unit>>(
-                    "Income per year" to { Big(money(s.annualIncome)) },
-                    "Current yield" to { Big(formatFixed(s.currentYield * 100, 2) + " %") },
-                    "Trailing yield" to { Big(formatFixed(s.annualYield * 100, 2) + " %") },
-                    "Yield on cost" to { Big(s.yieldOnCost?.let { formatFixed(it * 100, 2) + " %" } ?: "—") },
-                ),
-            )
         }
         if (state.keys.connected.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {

@@ -1,14 +1,17 @@
 # Portfolio
 
-The **💼 Portfolio** page shows what you hold at one or more brokers: total equity, allocation donuts (by holding and
-by asset class), and dividend metrics. The terminal twin is `tradebot portfolio`.
+The **💼 Portfolio** page shows what you hold at one or more brokers in three tabs: **Holdings** (total equity, gain,
+allocation donuts by holding and by asset class, the holdings table), **Dividends** (income, dividends received and
+the upcoming ex-dates) and **Analytics**. The terminal twins are `tradebot portfolio`, `tradebot dividends` and
+`tradebot portfolio-analytics`.
 
 ## Using the page
 
 1. Tick the **brokers** to include (one checkbox per registered broker). The page needs their credentials or holdings
    file, see [Brokers and live trading](live-trading.md#brokers) and [Settings](settings.md).
 2. **Load portfolio**.
-3. Read the key figures and the table. **Double-click a holding** to open it in the [Chart](chart.md).
+3. Read the key figures and the table. **Double-click a holding** to open it in the [Chart](chart.md), on the
+   Holdings tab and in the Dividends tab's income table.
 
 The portfolio's symbols also feed the symbol suggestions and the [News page](news.md).
 
@@ -17,6 +20,7 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 | Figure | Meaning |
 |---|---|
 | Total equity | Value of all holdings |
+| Cost basis, unrealised gain | What the holdings with an average cost cost you, and what they're worth more (▲) or less (▼) now |
 | Current dividend yield | Forward annual dividend divided by the price |
 | Annual (trailing) yield | Dividends paid in the last 12 months divided by the price |
 | Yield on cost | Forward annual dividend divided by your average purchase price |
@@ -31,6 +35,57 @@ tradebot positions --broker kucoin      # balances at one broker
 
 Scalable Capital and Trade Republic have no trading API: their holdings come from a CSV
 (`symbol,quantity,avg_cost`), set with `holdings_csv` under `[brokers.scalable]`.
+
+## Dividends
+
+The **Dividends** tab has the dividend figures above, what you received this year against the same days of last year,
+the dividends received per month (this year next to last, net with the tax on top) or per year, the ex-dividend dates
+of the next 90 days with the expected payments (a dashed date is estimated), and income and received per holding.
+
+The tab has three views. **Overview** is the above. **History** shows per year what the shares you held on each
+ex-date were entitled to (outlined bars) next to what the broker paid (filled), with gross, tax and net in a table.
+**Growth & projection** lists each holding's dividend per share since its first payment with the average yearly
+growth over 5, 10 and 15 years, and projects your dividends 1 to 30 years ahead (10 by default) with each growing at
+its 5, 10 or 15-year average. The details are below.
+
+`tradebot dividends` shows the same as three tables:
+
+| Table | What it shows |
+|---|---|
+| Dividend income | Per holding: current yield, trailing yield, yield on cost, expected income per year, the next ex-dividend date and the payment expected then (shares × the amount per share) |
+| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net |
+| Upcoming | The ex-dividend dates of the next `--days` days (default 90), with the payment date when it's announced |
+
+Received needs the broker's transactions. For Scalable Capital, export them in the web broker (Transactions,
+Export CSV) and set the file as `transactions_csv` under `[brokers.scalable]`. The cash `Distribution` rows count;
+reinvested distributions buy shares and aren't counted a second time. Tax is the export's `tax` column.
+
+The next ex-dividend date is the one Yahoo Finance announces. Without one, it's estimated from the payment history
+(the last ex-date plus the median gap between the last five) and marked `~`; a stock whose last dividend is more than
+two such gaps old has stopped paying and shows none. The amount per share is the announced one, else the last paid.
+
+```sh
+tradebot dividends --by month
+tradebot dividends --broker scalable --days 365
+```
+
+### History, growth and projection
+
+| Option | What it shows |
+|---|---|
+| `--history` | Per year, the dividends you were **entitled to**: Yahoo's dividend per share times the shares you held the day before each ex-date, rebuilt from the dates of the transactions. Securities you sold count for the ex-dates while you held them. Next to it, what the broker actually paid (gross and net) |
+| `--growth` | Each holding's dividend per share by year, as far back as Yahoo has it, and its average yearly growth (compound) over the last 5, 10 and 15 complete years; the portfolio's average weighted by income |
+| `--project 10 --period 5` | The next 10 years of dividends from today's holdings, each growing at its own average of the last 5 (or 10, 15) years. A holding with less history grows at the portfolio's average |
+
+The history needs dated transactions, which only Scalable's export has so far (other sources: #277). A sold
+security is looked up by its ISIN on Yahoo (a euro listing first) and remembered in `isin_tickers.json` in the cache
+folder; one that isn't found is named and counts only with what was received. A projection is arithmetic on past
+growth, not a forecast: companies cut dividends.
+
+```sh
+tradebot dividends --history --growth
+tradebot dividends --project 15 --period 10
+```
 
 ## Analytics
 

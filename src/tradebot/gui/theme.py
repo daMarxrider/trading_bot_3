@@ -107,6 +107,13 @@ QLabel#KpiValue {{ font-size: 16px; font-weight: 600; }}
 QLabel#KpiText {{ font-size: 13px; font-weight: 500; }}
 QLabel#ModeChip[state="bots"] {{ border-color: {warn}; color: {warn}; }}
 QLabel#Muted, QLabel#KpiLabel {{ color: {muted}; }}
+QLabel#KpiNote {{ color: {muted}; font-size: 12px; }}
+QLabel#DateTile {{ border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
+QLabel#DateTile[estimated="true"] {{ border-style: dashed; }}
+QFrame#Segmented {{ border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
+QFrame#Segmented QToolButton {{ background: transparent; border: none; border-radius: 0;
+    padding: 3px 10px; color: {muted}; }}
+QFrame#Segmented QToolButton:checked {{ background: {selection}; color: {text}; font-weight: 500; }}
 QPushButton {{ background: {input_bg}; border: 1px solid {panel_border}; border-radius: {radius_sm}px; padding: 6px 14px; }}
 QPushButton:hover {{ border-color: {accent}; }}
 QPushButton:checked, QPushButton#Primary {{ background: {accent}; color: {accent_ink}; border-color: {accent}; }}

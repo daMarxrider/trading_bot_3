@@ -5,6 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +41,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -222,6 +226,41 @@ fun rememberPriceFlash(price: Double?): Color {
         }
     }
     return colors.accentContainer.copy(alpha = alpha.value)
+}
+
+/**
+ * Tabs that scroll sideways when they don't fit (four Portfolio tabs at 360 dp with a large font, #270): each as wide as
+ * its label, the selected one scrolled into view; otherwise as [FixedTabs].
+ */
+@Composable
+fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val colors = LocalTradebotColors.current
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    val starts = remember(labels) { IntArray(labels.size) }
+    LaunchedEffect(selected) { scroll.animateScrollTo((starts.getOrElse(selected) { 0 } - 48).coerceAtLeast(0)) }
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp)) {
+            labels.forEachIndexed { i, label ->
+                val on = i == selected
+                Box(
+                    Modifier.height(48.dp).widthIn(min = 72.dp)
+                        .onGloballyPositioned { starts[i] = it.positionInParent().x.toInt() }
+                        .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
+                        .drawBehind {
+                            if (on) {
+                                val h = 3.dp.toPx()
+                                drawRect(colors.accent, Offset(0f, size.height - h), Size(size.width, h))
+                            }
+                        }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = if (on) colors.accent else colors.muted, style = LocalTradebotType.current.tab, maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+    }
 }
 
 /** Mockup `.tabs.fixed`: equal-width tabs, 48 dp, accent with a 3 dp underline when selected. */

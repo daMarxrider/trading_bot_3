@@ -2010,6 +2010,181 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
 
 
+@app.command()
+def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggregate",
+                                                       autocompletion=complete.brokers)] = ["scalable"],
+              by: Annotated[str, typer.Option(help="Group the dividends received by year, month or holding",
+                                              autocompletion=complete.choices(("year", ""), ("month", ""),
+                                                                              ("holding", "")))] = "year",
+              days: Annotated[int, typer.Option(help="Upcoming dividends within this many days")] = 90,
+              history: Annotated[bool, typer.Option("--history", help="Per year: the dividends the shares held on "
+                                                    "each ex-date were entitled to, sold securities included, "
+                                                    "against what the broker paid")] = False,
+              growth: Annotated[bool, typer.Option("--growth", help="Dividend per share by year of each holding and "
+                                                   "its average yearly growth over 5, 10 and 15 years")] = False,
+              project: Annotated[int, typer.Option(help="Project the holdings' dividends this many years ahead "
+                                                   "(0 = no projection)")] = 0,
+              period: Annotated[int, typer.Option(help="With --project: grow each dividend at its average rate "
+                                                  "of the last 5, 10 or 15 years")] = 10):
+    """Dividends of the portfolio (#270): income and yields per holding, the dividends received, and the upcoming
+    ex-dividend dates with the expected payments; with ``--history``, ``--growth`` and ``--project`` also the past
+    years by the shares held on each ex-date, the dividend growth, and a projection.
+
+    Received and the history need the broker's transaction export: Scalable Capital's (web broker, Transactions,
+    Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated
+    from the payment history, not announced. A projection is arithmetic on past growth, not a forecast."""
+    from tradebot import dividends as dv
+    from tradebot import fundamentals
+    from tradebot.core.models import AssetClass
+    from tradebot.data import MarketDataEngine
+    from tradebot.portfolio import build_portfolio
+
+    if by not in ("year", "month", "holding"):
+        raise typer.BadParameter("use year, month or holding", param_hint="--by")
+    if period not in dv.PERIODS:
+        raise typer.BadParameter("use 5, 10 or 15", param_hint="--period")
+    engine = MarketDataEngine()
+    positions_ = _positions(broker, engine)
+    with console.status("pricing holdings and fetching their dividends ..."):
+        pf = build_portfolio(positions_, engine.latest_price)
+        stocks = [h for h in pf.holdings if h.asset_class is AssetClass.STOCK]
+        snaps = fundamentals.load_many([h.symbol for h in stocks if fundamentals.supported(h.symbol)])
+    pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
+    nexts = {u.symbol: u for u in dv.upcoming([(h.symbol, h.quantity) for h in stocks], snaps, days=366)}
+    t = Table(title="dividend income")
+    for c in ("symbol", "shares", "yield", "trailing", "YoC", "income/yr", "next ex-date", "expected"):
+        t.add_column(c, justify="left" if c == "symbol" else "right", no_wrap=c == "next ex-date",
+                     min_width=11 if c == "next ex-date" else None)
+    for h in sorted(stocks, key=lambda h: -h.annual_income):
+        u = nexts.get(h.symbol)
+        t.add_row(h.symbol, f"{h.quantity:g}", pct(h.current_yield), pct(h.annual_yield), pct(h.yield_on_cost),
+                  f"{h.annual_income:,.2f}",
+                  f"{u.next.ex_day:%Y-%m-%d}" + ("~" if u.next.estimated else "") if u else "–",
+                  f"{u.amount:,.2f}" if u and u.amount else "–")
+    console.print(t)
+    console.print(f"income/yr [bold]{pf.annual_income:,.2f}[/] · yield {pct(pf.current_yield)} · "
+                  f"trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+
+    received = []
+    for name in broker:
+        b = create_broker(name, data=engine)
+        if hasattr(b, "distributions"):
+            try:
+                received += b.distributions()
+            except (OSError, ValueError) as exc:
+                console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
+    if received:
+        r = Table(title=f"dividends received by {by}")
+        for c in (by, "payments", "gross", "tax", "net"):
+            r.add_column(c, justify="left" if c == by else "right")
+        for row in dv.received_by(received, by):
+            r.add_row(row.key, str(row.count), f"{row.gross:,.2f} {row.currency}", f"{row.tax:,.2f}",
+                      f"[bold]{row.net:,.2f}[/]")
+        console.print(r)
+    else:
+        console.print("[dim]dividends received: set transactions_csv under [brokers.scalable] to Scalable's "
+                      "transaction export[/]")
+
+    soon = [u for u in nexts.values() if (u.next.ex_day - pd.Timestamp.now().date()).days <= days]
+    if soon:
+        up = Table(title=f"upcoming dividends (next {days} days)")
+        for c in ("ex-date", "paid", "symbol", "per share", "shares", "expected"):
+            up.add_column(c, justify="left" if c in ("ex-date", "paid", "symbol") else "right")
+        for u in sorted(soon, key=lambda u: u.next.ex_day):
+            n = u.next
+            up.add_row(f"{n.ex_day:%Y-%m-%d}" + ("~" if n.estimated else ""),
+                       f"{n.pay_day:%Y-%m-%d}" if n.pay_day else "–", u.symbol,
+                       f"{n.per_share:.4g} {u.currency}".strip() if n.per_share else "–", f"{u.shares:g}",
+                       f"{u.amount:,.2f}" if u.amount else "–")
+        console.print(up)
+    else:
+        console.print(f"[dim]no ex-dividend dates in the next {days} days[/]")
+    if history:
+        _dividend_history(broker, engine, received)
+    if growth or project:
+        growths = {s: dv.growth(snap) for s, snap in snaps.items()}
+        if growth:
+            _dividend_growth(growths, {h.symbol: h.annual_income for h in stocks})
+        if project:
+            _dividend_projection({h.symbol: h.annual_income for h in stocks}, growths, period, project)
+
+
+def _dividend_history(brokers: list[str], engine, received: list) -> None:
+    """Per year: entitled by the shares held on each ex-date (sold securities too) against received."""
+    from tradebot import dividends as dv
+    from tradebot import fundamentals, isin
+
+    changes, known = [], {}
+    for name in brokers:
+        b = create_broker(name, data=engine)
+        if hasattr(b, "share_changes"):
+            try:
+                changes += b.share_changes()
+                known |= b.isin_tickers()
+            except (OSError, ValueError) as exc:
+                console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
+    if not changes:
+        console.print("[dim]dividend history: needs the dated transactions; set transactions_csv under "
+                      "[brokers.scalable] to Scalable's transaction export[/]")
+        return
+    with console.status("looking up the dividends of every security held ..."):
+        tickers = isin.resolve([c.isin for c in changes], known)
+        snaps = fundamentals.load_many([t for t in set(tickers.values()) if fundamentals.supported(t)])
+    ents = dv.entitlements(changes, tickers, snaps)
+    t = Table(title="dividend history (by the shares held on each ex-date)")
+    for c in ("year", "entitled", "received gross", "received net"):
+        t.add_column(c, justify="right")
+    for r in dv.history(ents, received):
+        t.add_row(str(r.year), f"{r.entitled:,.2f}", f"{r.received_gross:,.2f}", f"{r.received_net:,.2f}")
+    console.print(t)
+    console.print("[dim]entitled: Yahoo's dividend per share x the shares held the day before each ex-date, gross, "
+                  "in the listing's currency; received: what the broker booked[/]")
+    if missing := dv.unresolved(changes, tickers, snaps):
+        what = "1 security" if len(missing) == 1 else f"{len(missing)} securities"
+        console.print(f"[yellow]no dividend data for {what}, counted by what was received only:[/] "
+                      f"{escape(', '.join(missing))}")
+
+
+def _dividend_growth(growths: dict, income: dict[str, float]) -> None:
+    from tradebot import dividends as dv
+
+    t = Table(title="dividend growth (dividend per share by year, average yearly growth)")
+    for c in ("symbol", "since", "last year", *(f"{n} years" for n in dv.PERIODS)):
+        t.add_column(c, justify="left" if c == "symbol" else "right")
+
+    def rate(v):
+        if v is None:
+            return "–"
+        return f"[green]▲ {v * 100:+.1f} %[/]" if v > 0 else f"[red]▼ {v * 100:+.1f} %[/]" if v < 0 else "0.0 %"
+
+    for s, g in sorted(growths.items()):
+        if g.dps:
+            last = max(g.dps)
+            t.add_row(s, str(min(g.dps)), f"{g.dps[last]:.4g} ({last})", *(rate(g.rates[n]) for n in dv.PERIODS))
+        else:
+            t.add_row(s, "–", "no dividends", *("–" for _ in dv.PERIODS))
+    t.add_row("[bold]portfolio[/]", "", "weighted by income",
+              *(rate(dv.average_growth(growths.values(), income, n)) for n in dv.PERIODS))
+    console.print(t)
+
+
+def _dividend_projection(income: dict[str, float], growths: dict, period: int, years: int) -> None:
+    from tradebot import dividends as dv
+
+    rows, assumed = dv.projection(income, growths, period, years)
+    t = Table(title=f"projected dividends, each growing at its {period}-year average")
+    for c in ("year", "dividends", "vs today"):
+        t.add_column(c, justify="right")
+    now = sum(income.values())
+    for r in rows:
+        t.add_row(str(r.year), f"{r.total:,.2f}", f"{(r.total / now - 1) * 100:+.1f} %" if now else "–")
+    console.print(t)
+    if assumed:
+        console.print(f"[dim]less than {period} years of history, grown at the portfolio's average: "
+                      f"{escape(', '.join(assumed))}[/]")
+    console.print("[dim]arithmetic on past growth with today's holdings, not a forecast: dividends can be cut[/]")
+
+
 @app.command("portfolio-analytics")
 def portfolio_analytics(
     broker: Annotated[list[str], typer.Option(help="Broker(s) to aggregate",
@@ -2309,12 +2484,21 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
                                                  autocompletion=complete.choices(("low", "all"), ("medium", "medium+"),
                                                                                  ("high", "high only")))] = "high",
              country: Annotated[Optional[str], typer.Option(help="Only this currency, e.g. USD or EUR")] = None,
-             refresh: Annotated[bool, typer.Option(help="Fetch the calendar again now")] = False):
+             refresh: Annotated[bool, typer.Option(help="Fetch the calendar again now")] = False,
+             dividends: Annotated[bool, typer.Option("--dividends", help="Also list the ex-dividend and payment "
+                                                     "dates of the watchlists' stocks and of --broker's holdings")] = False,
+             earnings: Annotated[bool, typer.Option("--earnings", help="Also list the earnings dates of the same "
+                                                    "stocks")] = False,
+             broker: Annotated[Optional[list[str]], typer.Option(help="With --dividends or --earnings: also these "
+                                                                      "brokers' holdings",
+                                                                 autocompletion=complete.brokers)] = None):
     """Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact.
 
     From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the
     Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with
-    ``tradebot backtest ... --flat-around-events 2``."""
+    ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and
+    announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~);
+    ``--earnings`` the earnings dates."""
     from tradebot import economic
 
     if impact not in economic.IMPACTS:
@@ -2325,8 +2509,11 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
                                min_impact=impact)
     if country:
         events = [e for e in events if e.country.upper() == country.upper()]
+    kinds = tuple(k for k, on in (("dividends", dividends), ("earnings", earnings)) if on)
+    if kinds:
+        _company_calendar(now - pd.Timedelta(days=back), now + pd.Timedelta(days=days), broker or [], kinds)
     if not events:
-        console.print("[yellow]no events in this period[/]")
+        console.print("[yellow]no economic events in this period[/]")
         return
     t = Table(title="economic calendar (UTC)")
     for col in ("time", "country", "impact", "event", "forecast", "previous"):
@@ -2335,6 +2522,35 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
         colour = {"high": "red", "medium": "yellow", "low": "dim"}[e.impact]
         t.add_row(f"{e.time:%Y-%m-%d %H:%M}" + ("~" if e.approx else ""), e.country, f"[{colour}]{e.impact}[/]",
                   e.title, e.forecast, e.previous)
+    console.print(t)
+
+
+def _company_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str], kinds: tuple[str, ...]) -> None:
+    from tradebot import dividends as dv
+    from tradebot import fundamentals
+    from tradebot.config import watchlists
+    from tradebot.data import MarketDataEngine
+
+    held = [p.symbol for p in _positions(brokers, MarketDataEngine())] if brokers else []
+    symbols = [s for s in dict.fromkeys(held + [s for w in watchlists().values() for s in w])
+               if fundamentals.supported(s)]
+    if not symbols:
+        console.print("[yellow]no stocks in the watchlists or holdings for the company dates[/]")
+        return
+    with console.status(f"fetching the dates of {len(symbols)} stocks ..."):
+        snaps = fundamentals.load_many(symbols)
+    rows = dv.calendar_rows(snaps, start.date(), end.date(), kinds=kinds)
+    if not rows:
+        console.print(f"[yellow]no {' or '.join(kinds)} dates in this period[/]")
+        return
+    t = Table(title=" and ".join(kinds) + " dates")
+    for col in ("day", "symbol", "event", "per share"):
+        t.add_column(col, justify="right" if col == "per share" else "left")
+    for r in rows:
+        what = {"ex": "ex-dividend", "pay": "payment", "earnings": "earnings"}[r.kind]
+        t.add_row(f"{r.day:%Y-%m-%d}" + ("~" if r.estimated else ""), r.symbol,
+                  f"[bold]{what}[/]" if r.day >= pd.Timestamp.now().date() else f"[dim]{what}[/]",
+                  f"{r.per_share:.4g} {r.currency}".strip() if r.per_share else "–")
     console.print(t)
 
 

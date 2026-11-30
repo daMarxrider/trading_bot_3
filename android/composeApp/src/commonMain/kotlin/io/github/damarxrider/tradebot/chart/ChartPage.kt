@@ -294,7 +294,8 @@ fun ChartPage(
                     shown.isNotEmpty() -> CandleChart(
                         candles = shown,
                         timeframe = timeframe,
-                        resetKey = listOf(symbol, timeframe, chartType, divisor),
+                        resetKey = listOf(symbol, timeframe, chartType, divisor, state.focusTime),
+                        focusTime = state.focusTime,
                         onCrosshair = { crosshair = it },
                         modifier = Modifier.fillMaxSize(),
                         overlays = overlays,
