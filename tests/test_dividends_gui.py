@@ -14,6 +14,7 @@ pytest.importorskip("pyqtgraph")
 from PyQt6.QtWidgets import QApplication
 
 from tradebot import fundamentals as fund
+from tradebot import isin as isin_mod
 from tradebot.core.models import AssetClass
 from tradebot.fundamentals import Event, Fundamentals, Snapshot
 from tradebot.gui.theme import ThemeManager
@@ -21,7 +22,7 @@ from tradebot.gui.views import PortfolioView
 from tradebot.portfolio import DividendInfo, Holding, PortfolioSummary
 
 from .conftest import assert_usable
-from .test_dividends import EXPORT
+from .test_dividends import EXPORT, TRADES
 
 TODAY = date.today()
 SOON = TODAY + timedelta(days=10)
@@ -45,11 +46,13 @@ def make_view(tmp_path, monkeypatch, theme="graphite", transactions=True):
     monkeypatch.setenv("TRADEBOT_CONFIG", str(config))
     if transactions:
         tx = tmp_path / "t.csv"
-        tx.write_text(EXPORT, encoding="utf-8")
+        tx.write_text(EXPORT + TRADES.split("\n", 1)[1], encoding="utf-8")
         config.write_text(f'[brokers.scalable]\ntransactions_csv = "{tx.as_posix()}"\n',
                           encoding="utf-8")
     monkeypatch.setattr("tradebot.gui.views.run_async", lambda work, done, err=None: done(work()))
-    monkeypatch.setattr(fund, "load_many", lambda symbols, *a, **k: {s: SNAPS[s] for s in symbols})
+    monkeypatch.setattr(fund, "load_many",
+                        lambda symbols, *a, **k: {s: SNAPS[s] for s in symbols if s in SNAPS})
+    monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: {"US0000000001": ["ACME"]}.get(i, []))
     themes = ThemeManager(user_dir=tmp_path / "themes")
     themes.apply(theme)
     v = PortfolioView(object(), themes)
@@ -125,6 +128,70 @@ def test_the_dividends_tab_fits_in_both_themes(app, tmp_path, monkeypatch, theme
                 assert label.isVisible() and label.width() >= label.sizeHint().width(), label.text()
         for i in (0, 1):
             assert_usable(d.by.button(i))
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_history_counts_the_shares_held_on_each_ex_date_and_names_unknown_securities(
+        app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    h = v.dividends.history
+    try:
+        v.dividends.views.button(1).click()
+        assert v.dividends.stack.currentIndex() == 1 and h.currentIndex() == 1
+        df = h.model.df.set_index("year")
+        assert list(df.index) == sorted(df.index, reverse=True), "newest year first"
+        # the trades leave 100 ACME shares (50 + 50 + 100 - 100); the ex-date 80 days ago pays 0.5
+        assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(50.0)
+        assert df.at["2024", "received gross"] == pytest.approx(40 + 40 + 10 + 1234.5)
+        assert "Other Co" in h.note.text(), "a security without a ticker is named"
+    finally:
+        v.deleteLater()
+
+
+def test_growth_and_projection(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    g = v.dividends.growth
+    try:
+        v.dividends.views.button(2).click()
+        assert list(g.model.df["symbol"]) == ["ACME", "Portfolio"]
+        assert "since" in g.model.df.columns and "10 years" in g.model.df.columns
+        assert "Load the portfolio" not in g.summary.text()
+        assert "not a forecast" in g.summary.text()
+        g.years.setValue(3)
+        g.period.button(0).click()
+        assert str(TODAY.year + 3) in g.summary.text()
+    finally:
+        v.deleteLater()
+
+
+def test_without_transactions_history_explains_where_the_dates_come_from(app, tmp_path,
+                                                                        monkeypatch):
+    v = make_view(tmp_path, monkeypatch, transactions=False)
+    try:
+        assert v.dividends.history.currentIndex() == 0
+        assert "Transactions CSV" in v.dividends.history.empty.text.text()
+    finally:
+        v.deleteLater()
+
+
+@pytest.mark.parametrize("theme", ["graphite", "paper"])
+@pytest.mark.parametrize("size", [(1440, 900), (1024, 640)])
+def test_the_history_and_growth_pages_fit(app, tmp_path, monkeypatch, theme, size):
+    v = make_view(tmp_path, monkeypatch, theme)
+    d = v.dividends
+    try:
+        v.resize(size[0] - 192, size[1])
+        v.pages.setCurrentWidget(d)
+        v.show()
+        for i in (1, 2):
+            d.views.button(i).click()
+            app.processEvents()
+            assert v.minimumSizeHint().width() <= size[0] - 192
+            for b in d.views.buttons() + d.growth.period.buttons():
+                if b.isVisible():
+                    assert_usable(b)
     finally:
         v.close()
         v.deleteLater()

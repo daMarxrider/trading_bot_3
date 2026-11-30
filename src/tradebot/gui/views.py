@@ -801,25 +801,30 @@ class PortfolioView(QWidget):
     def _load_dividends(self, pf, brokers: list[str]):
         """The Dividends tab's data (#270): the stocks' dividend dates and the dividends the brokers
         booked. A broker whose transactions can't be read is named in the status bar."""
-        from tradebot import fundamentals
+        from tradebot import fundamentals, isin
 
         stocks = [h.symbol for h in pf.holdings
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
 
         def work():
-            dists, failed = [], []
+            dists, changes, known, failed = [], [], {}, []
             for name in brokers:
                 b = create_broker(name, data=self.engine)
-                if hasattr(b, "distributions"):
+                if hasattr(b, "transactions"):
                     try:
                         dists += b.distributions()
+                        changes += b.share_changes()
+                        known |= b.isin_tickers()
                     except (OSError, ValueError) as exc:
                         failed.append(f"{name}: {exc}")
-            return fundamentals.load_many(stocks), dists, failed
+            # every security ever held, sold ones too, for the history (#270)
+            tickers = isin.resolve([c.isin for c in changes], known)
+            symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}
+            return fundamentals.load_many(sorted(symbols)), dists, (changes, tickers), failed
 
         def done(out):
-            snaps, dists, failed = out
-            self.dividends.set_data(pf, snaps, dists)
+            snaps, dists, timeline, failed = out
+            self.dividends.set_data(pf, snaps, dists, timeline=timeline)
             if failed:
                 self.status.emit("dividends received: " + "; ".join(failed))
 

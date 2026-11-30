@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 
 from tradebot import dividends as dv
 from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_mark
+from tradebot.gui.dividend_history import GrowthPage, HistoryPage
 from tradebot.gui.theme import ThemeManager, qcolor
 
 DASH, TIMES = chr(0x2013), chr(0xD7)  #: en dash for a missing figure; the "x" of "0.51 USD x 25"
@@ -264,7 +265,7 @@ class DividendsView(QWidget):
         bottom.addWidget(per_holding, 1)
         body = QWidget()
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(0, 12, 0, 0)
+        lay.setContentsMargins(0, 8, 0, 0)
         lay.setSpacing(12)
         lay.addWidget(kpi_strip(self.kpis.values()))
         lay.addLayout(top, 3)
@@ -274,9 +275,24 @@ class DividendsView(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(body)
         body.setAutoFillBackground(False)
+        # Overview | History | Growth & projection (#270, the user's pick)
+        self.history = HistoryPage(themes)
+        self.growth = GrowthPage(themes)
+        seg, self.views = segmented("Overview", "History", "Growth && projection")  # && shows "&"
+        self.stack = QStackedWidget()
+        self.stack.addWidget(scroll)
+        for page in (self.history, self.growth):  # these scroll in a small window too
+            pane = QScrollArea(objectName="Pane", widgetResizable=True)
+            pane.setFrameShape(QFrame.Shape.NoFrame)
+            pane.setWidget(page)
+            page.setAutoFillBackground(False)
+            self.stack.addWidget(pane)
+        self.views.idClicked.connect(self.stack.setCurrentIndex)
+        self.history.setMinimumHeight(520)
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+        outer.setContentsMargins(0, 12, 0, 0)
+        outer.addWidget(seg, 0, Qt.AlignmentFlag.AlignLeft)
+        outer.addWidget(self.stack, 1)
         themes.changed.connect(lambda _: self._last and self.set_data(*self._last))
         self._refresh_legend()
 
@@ -355,11 +371,21 @@ class DividendsView(QWidget):
         self.received_note.setText(f"net and tax, {today.year} against {today.year - 1}"
                                    if self.chart.by == "month" else "net and tax per year")
 
-    def set_data(self, pf, snaps: dict, dists: list[dv.Distribution], today: date | None = None):
-        """``pf``: the loaded PortfolioSummary; ``snaps``: fundamentals by symbol of its stocks;
-        ``dists``: the cash distributions the brokers booked."""
+    def set_data(self, pf, snaps: dict, dists: list[dv.Distribution], today: date | None = None,
+                 timeline: tuple[list[dv.ShareChange], dict[str, str]] | None = None):
+        """``pf``: the loaded PortfolioSummary; ``snaps``: fundamentals by symbol of its stocks (and
+        of every security in the timeline); ``dists``: the cash distributions the brokers booked;
+        ``timeline``: the dated share changes and ISIN -> symbol."""
         today = today or date.today()
-        self._last = (pf, snaps, dists, today)
+        changes, tickers = timeline or ([], {})
+        self._last = (pf, snaps, dists, today, (changes, tickers))
+        ents = dv.entitlements(changes, tickers, snaps, today)
+        self.history.set_data(dv.history(ents, dists), dv.unresolved(changes, tickers, snaps),
+                              bool(changes))
+        stock_income = {h.symbol: h.annual_income for h in pf.holdings
+                        if h.asset_class.value == "stock"}
+        self.growth.set_data({s: dv.growth(snaps[s], today) for s in stock_income if s in snaps},
+                             stock_income, today)
         self._set_kpis(pf, dists, today)
         self._received_note(today)
         self.chart.set_data(dists, today)

@@ -42,6 +42,12 @@ The **Dividends** tab has the dividend figures above, what you received this yea
 the dividends received per month (this year next to last, net with the tax on top) or per year, the ex-dividend dates
 of the next 90 days with the expected payments (a dashed date is estimated), and income and received per holding.
 
+The tab has three views. **Overview** is the above. **History** shows per year what the shares you held on each
+ex-date were entitled to (outlined bars) next to what the broker paid (filled), with gross, tax and net in a table.
+**Growth & projection** lists each holding's dividend per share since its first payment with the average yearly
+growth over 5, 10 and 15 years, and projects your dividends 1 to 30 years ahead (10 by default) with each growing at
+its 5, 10 or 15-year average. The details are below.
+
 `tradebot dividends` shows the same as three tables:
 
 | Table | What it shows |
