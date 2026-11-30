@@ -28,6 +28,8 @@ import io.github.damarxrider.tradebot.scripts.ScriptEditor
 import io.github.damarxrider.tradebot.scripts.ScriptStore
 import io.github.damarxrider.tradebot.scripts.ScriptsPage
 import io.github.damarxrider.tradebot.scripts.ScriptsState
+import io.github.damarxrider.tradebot.account.ImportScreen
+import io.github.damarxrider.tradebot.account.ImportState
 import io.github.damarxrider.tradebot.account.Journal
 import io.github.damarxrider.tradebot.account.JournalPage
 import io.github.damarxrider.tradebot.account.JournalState
@@ -90,6 +92,9 @@ fun App(
     /** A symbol to open on the chart at once (a tapped alert notification); [onLaunchSymbolHandled] clears it. */
     launchSymbol: String? = null,
     onLaunchSymbolHandled: () -> Unit = {},
+    /** A CSV shared to the app from another one (#269); [onSharedCsvHandled] clears it. */
+    sharedCsv: String? = null,
+    onSharedCsvHandled: () -> Unit = {},
 ) {
     val http = remember { createHttpClient() }
     DisposableEffect(http) { onDispose { http.close() } }
@@ -123,9 +128,17 @@ fun App(
     val journal = remember(store) { JournalState(Journal(store)) }
     val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
     val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
+    val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal) }
+    LaunchedEffect(sharedCsv) {
+        if (sharedCsv != null) {
+            importer.open(sharedCsv)
+            onSharedCsvHandled()
+        }
+    }
     SideEffect {
         backtest.fundamentals = eventSources.fundamentals
         portfolio.fundamentals = eventSources.fundamentals
+        portfolio.onCsv = { text, broker -> importer.open(text, broker) }
         orders.onRecorded = { journal.changed() }
         backtest.economic = eventSources.economic
     }
@@ -220,6 +233,7 @@ fun App(
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)
+            ImportScreen(importer)
             ScriptEditor(scripts)
             OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(

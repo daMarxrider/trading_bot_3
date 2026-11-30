@@ -40,6 +40,9 @@ class PortfolioState(
 ) {
     var fundamentals: FundamentalsClient? = null
 
+    /** Opens a picked CSV in the import screen, which tells holdings files from broker exports (#269). */
+    var onCsv: ((String, ManualBroker) -> Unit)? = null
+
     var summary by mutableStateOf<PortfolioSummary?>(null)
         private set
     var loading by mutableStateOf(false)

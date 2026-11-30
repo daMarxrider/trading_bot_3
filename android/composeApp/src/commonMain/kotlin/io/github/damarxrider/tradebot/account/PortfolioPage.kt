@@ -183,8 +183,12 @@ private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {
         var message by remember { mutableStateOf<String?>(null) }
         val open = rememberOpenTextFile { text ->
             if (text != null) {
-                message = state.importHoldings(b, text)
-                if (message == null) reload()
+                val route = state.onCsv
+                if (route != null) route(text, b) // the import screen recognises holdings files and Scalable's export
+                else {
+                    message = state.importHoldings(b, text)
+                    if (message == null) reload()
+                }
             }
         }
         val has = state.holdingsText(b) != null
