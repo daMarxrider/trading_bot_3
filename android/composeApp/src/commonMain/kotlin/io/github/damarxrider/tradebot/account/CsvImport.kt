@@ -75,18 +75,36 @@ fun effectOf(r: ScalableRow): Effect {
         r.isin.isEmpty() -> Effect.None // cash: deposits, withdrawals, interest
         t in setOf("distribution", "taxes", "tax", "fee", "fees", "interest", "dividend", "deposit", "withdrawal") -> Effect.None
         "sell" in t || "verkauf" in t -> Effect.Sell
-        "buy" in t || "savings plan" in t || "sparplan" in t || "kauf" in t || "staking" in t -> Effect.Buy
-        "transfer" in t || "übertrag" in t -> if ((r.shares ?: 0.0) < 0 || (r.amount ?: 0.0) > 0) Effect.TransferOut else Effect.TransferIn
-        else -> Effect.Unknown // corporate actions and anything new: listed for the user, not guessed
+        // reinvested distributions buy (often fractional) shares like a buy
+        "buy" in t || "savings plan" in t || "sparplan" in t || "kauf" in t || "staking" in t || "reinvest" in t -> Effect.Buy
+        // transfers (a custody move: all out, all back in) and corporate actions (conversions, exchanges, spin-offs)
+        // carry the sign in `shares`: negative goes out, positive comes in
+        "transfer" in t || "übertrag" in t || "corporate" in t || "kapitalmaßnahme" in t ->
+            if ((r.shares ?: 0.0) < 0) Effect.TransferOut else Effect.TransferIn
+        else -> Effect.Unknown // anything new: listed for the user, not guessed
     }
 }
 
-/** Reads Scalable's export; a row that can't be read throws naming its line. */
+/** "3.150" (German thousands, no decimals) and "-1,54321" when [german], else dot decimals. */
+fun scalableNumber(text: String, german: Boolean): Double? {
+    val t = text.trim().replace("\u00A0", "").replace(" ", "")
+    if (t.isEmpty()) return null
+    return (if (german) t.replace(".", "").replace(',', '.') else t.replace(",", "")).toDoubleOrNull()
+}
+
+private val NUMBER_COLUMNS = listOf("shares", "price", "amount", "fee", "tax")
+
+/**
+ * Reads Scalable's export; a row that can't be read throws naming its line. Numbers are German throughout a file
+ * that writes any decimal comma ("3.150" is then three thousand, not three), as Scalable's export does. `shares` keeps
+ * its sign: transfers and corporate actions are negative going out.
+ */
 fun parseScalable(text: String): List<ScalableRow> {
     val rows = parseCsv(text.removePrefix("﻿"), delimiterOf(text))
     require(rows.isNotEmpty()) { "The file is empty." }
     val head = rows[0].map { it.trim().lowercase() }
     fun col(r: List<String>, name: String) = head.indexOf(name).let { if (it < 0 || it >= r.size) "" else r[it].trim() }
+    val german = rows.drop(1).any { r -> NUMBER_COLUMNS.any { ',' in col(r, it) } }
     return rows.drop(1).mapIndexed { i, r ->
         val line = i + 2
         val date = col(r, "date")
@@ -98,11 +116,11 @@ fun parseScalable(text: String): List<ScalableRow> {
             }.getOrElse { throw IllegalArgumentException("Line $line: '$date $clock' is not a date.") }
         }
         fun num(name: String): Double? = col(r, name).let { s ->
-            if (s.isEmpty()) null else europeanNumber(s) ?: throw IllegalArgumentException("Line $line: $name '$s' is not a number.")
+            if (s.isEmpty()) null else scalableNumber(s, german) ?: throw IllegalArgumentException("Line $line: $name '$s' is not a number.")
         }
         ScalableRow(
             line, time, col(r, "status"), col(r, "reference"), col(r, "description"), col(r, "assettype"), col(r, "type"),
-            col(r, "isin").uppercase(), num("shares")?.let { abs(it) }, num("price"), num("amount"), num("fee"), num("tax"), col(r, "currency"),
+            col(r, "isin").uppercase(), num("shares"), num("price"), num("amount"), num("fee"), num("tax"), col(r, "currency"),
         )
     }
 }
@@ -128,16 +146,41 @@ class ScalableImport(val rows: List<ScalableRow>) {
             var costKnown = true
         }
         val acc = LinkedHashMap<String, Acc>()
-        // the export lists the newest first; within one timestamp the file's later line is the earlier booking
-        for (r in executed.sortedWith(compareBy({ it.time }, { -it.line }))) {
+        // shares and cost moved out by a transfer, waiting to come back (same ISIN): the cost carries over
+        val awayByIsin = HashMap<String, Pair<Double, Double>>()
+        // cost moved out by a corporate action on a day (one share class converted into another): that day's incoming line takes it
+        val awayByDay = HashMap<Long, Double>()
+        fun day(t: Long) = t / 86_400_000L
+        fun outgoing(r: ScalableRow) = effectOf(r).let { it == Effect.TransferOut || it == Effect.Sell }
+        // oldest first; at one timestamp outgoing before incoming, then the file's later line (the earlier booking)
+        for (r in executed.sortedWith(compareBy({ it.time }, { if (outgoing(it)) 0 else 1 }, { -it.line }))) {
             val e = effectOf(r)
             if (e == Effect.None || e == Effect.Unknown) continue
-            val shares = r.shares ?: continue
+            val shares = abs(r.shares ?: continue)
             val a = acc.getOrPut(r.isin) { Acc(r.description, r.assetType, r.currency) }
+            val corporate = r.type.contains("corporate", ignoreCase = true) || r.type.contains("kapitalma", ignoreCase = true)
             when (e) {
-                Effect.Buy, Effect.TransferIn -> {
+                Effect.Buy -> {
                     val paid = r.amount?.let { abs(it) } ?: r.price?.let { it * shares }
                     if (paid == null) a.costKnown = false else a.cost += paid + (r.fee?.let { abs(it) } ?: 0.0)
+                    a.qty += shares
+                }
+                Effect.TransferIn -> {
+                    val away = awayByIsin[r.isin]
+                    val carried = awayByDay[day(r.time)]
+                    when {
+                        away != null && away.first > 1e-9 -> { // back after a transfer out: the original cost
+                            val q = minOf(shares, away.first)
+                            val c = away.second * q / away.first
+                            awayByIsin[r.isin] = (away.first - q) to (away.second - c)
+                            a.cost += c
+                        }
+                        corporate && carried != null && carried > 0 -> { // a conversion or exchange: the outgoing line's cost
+                            a.cost += carried
+                            awayByDay.remove(day(r.time))
+                        }
+                        else -> a.cost += r.amount?.let { abs(it) } ?: r.price?.let { it * shares } ?: 0.0 // spin-offs: as booked (often 0)
+                    }
                     a.qty += shares
                 }
                 Effect.Sell, Effect.TransferOut -> {
@@ -145,6 +188,10 @@ class ScalableImport(val rows: List<ScalableRow>) {
                     val q = minOf(shares, a.qty)
                     a.cost -= avg * q
                     a.qty -= q
+                    if (e == Effect.TransferOut) {
+                        if (corporate) awayByDay[day(r.time)] = (awayByDay[day(r.time)] ?: 0.0) + avg * q
+                        else awayByIsin[r.isin] = (awayByIsin[r.isin] ?: (0.0 to 0.0)).let { (n, c) -> (n + q) to (c + avg * q) }
+                    }
                 }
                 else -> Unit
             }
@@ -176,9 +223,12 @@ fun plainNumber(v: Double): String {
     return if ('e' in s) io.github.damarxrider.tradebot.ui.formatFixed(v, 10).replace(",", "").trimEnd('0').trimEnd('.') else s.removeSuffix(".0")
 }
 
-/** The rebuilt positions as a holdings file (symbol;quantity;avg_cost), with [tickers] by ISIN; unmapped ones left out. */
+/**
+ * The rebuilt positions as a holdings file (symbol;quantity;avg_cost;isin). The symbol is the ticker from [tickers];
+ * without one it is the ISIN itself, priced by ISIN (Tradegate) and shown without a chart.
+ */
 fun holdingsFile(holdings: List<RebuiltHolding>, tickers: Map<String, String>): String =
-    (listOf("symbol;quantity;avg_cost") + holdings.mapNotNull { h ->
-        val t = tickers[h.isin]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        "$t;${plainNumber(h.quantity)};${h.avgCost?.let { plainNumber(kotlin.math.round(it * 1e6) / 1e6) }.orEmpty()}"
+    (listOf("symbol;quantity;avg_cost;isin") + holdings.map { h ->
+        val t = tickers[h.isin]?.trim()?.takeIf { it.isNotEmpty() } ?: h.isin
+        "$t;${plainNumber(h.quantity)};${h.avgCost?.let { plainNumber(kotlin.math.round(it * 1e6) / 1e6) }.orEmpty()};${h.isin}"
     }).joinToString("\n", postfix = "\n")

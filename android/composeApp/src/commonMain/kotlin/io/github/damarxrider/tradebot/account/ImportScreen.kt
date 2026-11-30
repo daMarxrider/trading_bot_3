@@ -57,7 +57,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** A CSV to import (#269): shared to the app from another one (Scalable's export) or picked in Portfolio. */
-class ImportState(private val store: KeyValueStore, private val market: MarketData, private val portfolio: PortfolioState, private val journal: JournalState) {
+class ImportState(
+    private val store: KeyValueStore,
+    private val market: MarketData,
+    private val portfolio: PortfolioState,
+    private val journal: JournalState,
+    private val http: io.ktor.client.HttpClient,
+) {
     var text by mutableStateOf<String?>(null)
         private set
     var kind by mutableStateOf(CsvKind.Unknown)
@@ -100,21 +106,37 @@ class ImportState(private val store: KeyValueStore, private val market: MarketDa
         text = null
     }
 
-    /** Looks up a ticker for every rebuilt holding: a remembered choice, a crypto code, else Yahoo by ISIN (euro listing first). */
+    /**
+     * A ticker for every rebuilt holding, by its ISIN only (never by name): a remembered choice; a crypto code; the
+     * ISIN's euro listings from OpenFIGI (Xetra first), the first one Yahoo has a price for; else Yahoo's search by
+     * ISIN (euro listing first). None found: the field stays empty and the position is priced by its ISIN.
+     */
     suspend fun resolve() {
         val s = scalable ?: return
         resolving = true
         try {
-            for (h in s.holdings) {
-                if (h.isin in tickers) continue
-                val ticker = store.get("isin.${h.isin}") ?: cryptoTicker(h.isin) ?: try {
-                    pickListing(market.search(h.isin))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: MarketDataException) {
-                    null
-                }
-                tickers[h.isin] = ticker.orEmpty()
+            val todo = s.holdings.filter { it.isin !in tickers }
+            val remembered = todo.associate { it.isin to (store.get("isin.${it.isin}") ?: cryptoTicker(it.isin)) }
+            val open = todo.filter { remembered[it.isin] == null }.map { it.isin }
+            val figi = if (open.isEmpty()) emptyMap() else io.github.damarxrider.tradebot.data.OpenFigiClient(http).listings(open)
+            for (h in todo) {
+                tickers[h.isin] = remembered[h.isin] ?: run {
+                    val candidates = io.github.damarxrider.tradebot.data.OpenFigiClient.euroCandidates(figi[h.isin].orEmpty())
+                    val priced = if (candidates.isEmpty()) emptyMap() else try {
+                        market.quotes(candidates)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: MarketDataException) {
+                        emptyMap()
+                    }
+                    candidates.firstOrNull { priced[it]?.price?.let { p -> p > 0 } == true } ?: try {
+                        pickListing(market.search(h.isin))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: MarketDataException) {
+                        null
+                    }
+                }.orEmpty()
             }
         } finally {
             resolving = false
@@ -129,7 +151,6 @@ class ImportState(private val store: KeyValueStore, private val market: MarketDa
             CsvKind.ScalableTransactions -> {
                 val s = scalable ?: return
                 val mapped = s.holdings.filter { tickers[it.isin].orEmpty().isNotBlank() }
-                if (mapped.isEmpty() && s.holdings.isNotEmpty()) { error = "Enter a ticker for at least one position."; return }
                 mapped.forEach { store.put("isin.${it.isin}", tickers.getValue(it.isin).trim()) } // remembered for the next import
                 if (s.holdings.isNotEmpty()) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
                 var added = 0
@@ -137,20 +158,21 @@ class ImportState(private val store: KeyValueStore, private val market: MarketDa
                 var noTicker = 0
                 if (addToJournal) {
                     val fills = s.trades.mapNotNull { r ->
-                        val ticker = (tickers[r.isin] ?: store.get("isin.${r.isin}"))?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        // the journal's symbol: the ticker, else the ISIN (as the holding)
+                        val ticker = ((tickers[r.isin] ?: store.get("isin.${r.isin}"))?.trim()?.takeIf { it.isNotEmpty() } ?: r.isin).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                         val shares = r.shares ?: return@mapNotNull null
                         val price = r.price ?: r.amount?.let { kotlin.math.abs(it) / shares } ?: return@mapNotNull null
                         Fill(0, r.time, "live", "scalable", "", ticker, if (effectOf(r) == Effect.Sell) "sell" else "buy", shares, price, r.fee?.let { kotlin.math.abs(it) } ?: 0.0,
                             orderId = r.reference, status = r.status.lowercase(), note = r.description, tags = "scalable import")
                     }
                     trades = fills.size
-                    noTicker = s.trades.size - fills.size
+                    noTicker = 0
                     added = journal.journal.addFills(fills)
                     journal.changed()
                 }
-                val skipped = s.holdings.size - mapped.size
-                done = "Imported ${mapped.size} position${if (mapped.size == 1) "" else "s"} into Scalable Capital" +
-                    (if (skipped > 0) " ($skipped without a ticker left out)" else "") +
+                val byIsin = s.holdings.size - mapped.size
+                done = "Imported ${s.holdings.size} position${if (s.holdings.size == 1) "" else "s"} into Scalable Capital" +
+                    (if (byIsin > 0) " ($byIsin without a ticker, priced by ISIN)" else "") +
                     (if (!addToJournal) "." else {
                         val notes = listOfNotNull(
                             (trades - added).takeIf { it > 0 }?.let { "$it already there" },
@@ -247,11 +269,15 @@ private fun ScalablePart(state: ImportState) {
     )
     if (s.unknown.isNotEmpty()) {
         Text(
-            "Left out, check these positions: " + s.unknown.groupBy { it.type }.entries.joinToString("; ") { (t, rs) ->
-                "${rs.size} × $t (line ${rs.take(3).joinToString(", ") { "${it.line}" }}${if (rs.size > 3) ", …" else ""})"
-            } + ". tradebot doesn't know what they do to a position yet.",
-            Modifier.padding(16.dp), color = colors.warn, style = type.secondary,
+            "Left out: ${s.unknown.size} booking${if (s.unknown.size == 1) "" else "s"} of a kind tradebot doesn't know yet. Check these positions:",
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), color = colors.warn, style = type.secondary,
         )
+        s.unknown.forEach { r ->
+            Text(
+                "Line ${r.line}, ${formatTime(r.time, TimeStyle.Date)}: ${r.type} · ${r.description} (${r.isin}) · shares ${r.shares?.let { formatAmount(it) } ?: "–"} · amount ${r.amount?.let { formatPrice(it) } ?: "–"}",
+                Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.warn, style = type.label,
+            )
+        }
     }
     SubHeader("Positions now")
     if (s.holdings.isEmpty()) Text("No open positions after these bookings.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
@@ -268,15 +294,15 @@ private fun ScalablePart(state: ImportState) {
             if (t == null && state.resolving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             else OutlinedTextField(
                 t.orEmpty(), { state.tickers[h.isin] = it.trim().uppercase() }, singleLine = true,
-                placeholder = { Text("ticker") }, isError = t.isNullOrBlank(),
+                placeholder = { Text("by ISIN") },
                 modifier = Modifier.width(132.dp),
             )
         }
     }
     if (s.holdings.any { state.tickers[it.isin].isNullOrBlank() } && !state.resolving) {
-        Text("No listing was found for the empty ones: type the Yahoo ticker (e.g. VWCE.DE), or leave them empty to skip them.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
+        Text("No ticker for the empty ones: they're priced by their ISIN (Tradegate, in euros) and have no chart. Type a Yahoo ticker (e.g. VWCE.DE) to chart them.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
     }
-    Text("Tickers are euro listings where Yahoo has one (Xetra first); the choice is remembered for the next import.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
+    Text("Prices come by ISIN first (Tradegate, in euros). Tickers, for charts, are the ISIN's euro listings (Xetra first); the choice is remembered for the next import.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Also add the ${s.trades.size} trades to the Journal", color = colors.text, style = type.body)

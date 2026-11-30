@@ -132,7 +132,13 @@ class PortfolioState(
                     syncs += BrokerSync(b.title, e.message ?: "unreadable", true)
                 }
             }
-            val symbols = positions.filter { it.symbol !in STABLECOINS }.map { priceSymbol(it) }.distinct()
+            // by ISIN first (Tradegate, in euros: the exact security the broker books), else the ticker on Yahoo
+            val tradegate = io.github.damarxrider.tradebot.data.TradegateClient(http)
+            val byIsin = coroutineScope {
+                positions.map { it.isin }.filter { it.isNotEmpty() }.distinct().map { isin -> async { isin to tradegate.quote(isin) } }.awaitAll()
+            }.mapNotNull { (isin, q) -> q?.let { isin to it } }.toMap()
+            val isinOf = positions.filter { it.isin.isNotEmpty() }.associate { priceSymbol(it) to it.isin }
+            val symbols = positions.filter { it.symbol !in STABLECOINS && it.isin !in byIsin && !io.github.damarxrider.tradebot.data.isIsin(it.symbol) }.map { priceSymbol(it) }.distinct()
             val quotes = if (symbols.isEmpty()) emptyMap() else try {
                 market.quotes(symbols)
             } catch (e: MarketDataException) {
@@ -140,7 +146,10 @@ class PortfolioState(
             }
             val (s, miss) = buildPortfolio(
                 positions,
-                price = { sym -> quotes[sym]?.let { it.price to it.changePercent } ?: throw MarketDataException("no quote") },
+                price = { sym ->
+                    val q = isinOf[sym]?.let { byIsin[it] } ?: quotes[sym]
+                    q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
+                },
                 dividends = { sym ->
                     fundamentals?.load(sym)?.fundamentals?.let { f -> DividendInfo(f.dividendRate ?: 0.0, f.trailingDividendRate ?: 0.0) } ?: DividendInfo()
                 },
