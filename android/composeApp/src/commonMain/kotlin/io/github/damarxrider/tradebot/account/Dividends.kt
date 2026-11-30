@@ -11,6 +11,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.round
 
 /*
@@ -194,4 +195,121 @@ fun calendarRows(snaps: Map<String, Snapshot>, start: Day, end: Day, today: Day,
         if ("earnings" in kinds) snap.events.filter { it.kind == "earnings" && it.day >= start && it.day <= end }.forEach { rows += CompanyDate(it.day, symbol, "earnings") }
     }
     return rows.sortedWith(compareBy({ it.day }, { it.symbol }, { KIND_ORDER.indexOf(it.kind) }))
+}
+
+// -- history: what the shares held on each ex-date were entitled to (desktop dividends.py, #270) ------------------
+
+/** Shares of a security bought (+) or sold (-), moved in or out, on a day. */
+data class ShareChange(val day: Day, val isin: String, val name: String, val shares: Double)
+
+/** The dated share changes of an export's executed rows, oldest first: every security ever held, sold ones too. */
+fun shareChanges(rows: List<ScalableRow>): List<ShareChange> = rows.mapNotNull { r ->
+    if (!r.status.trim().equals("Executed", ignoreCase = true) || (r.shares ?: 0.0) == 0.0) return@mapNotNull null
+    val sign = when (effectOf(r)) {
+        Effect.Buy, Effect.TransferIn -> 1.0
+        Effect.Sell, Effect.TransferOut -> -1.0
+        else -> return@mapNotNull null
+    }
+    ShareChange(Day.ofMillis(r.time), r.isin, r.description, sign * abs(r.shares!!))
+}.sortedWith(compareBy({ it.day }, { it.isin }))
+
+/** Shares of [isin] held at the close before [exDay]: those that get its dividend. */
+fun sharesOn(changes: List<ShareChange>, isin: String, exDay: Day): Double =
+    maxOf(0.0, changes.filter { it.isin == isin && it.day < exDay }.sumOf { it.shares })
+
+/** A dividend the shares held on its ex-date were entitled to (gross, before tax). */
+data class Entitlement(val day: Day, val isin: String, val symbol: String, val name: String, val shares: Double, val perShare: Double, val currency: String) {
+    val amount: Double get() = shares * perShare
+}
+
+/** Every past dividend of every security in [changes] while it was held; [tickers] maps ISIN to the symbol of [snaps]. */
+fun entitlements(changes: List<ShareChange>, tickers: Map<String, String>, snaps: Map<String, Snapshot>, today: Day): List<Entitlement> {
+    val names = LinkedHashMap<String, String>()
+    changes.forEach { names[it.isin] = it.name }
+    val out = mutableListOf<Entitlement>()
+    for ((isin, name) in names) {
+        val snap = snaps[tickers[isin].orEmpty()] ?: continue
+        for ((day, value) in paid(snap)) {
+            if (day > today) continue
+            val q = sharesOn(changes, isin, day)
+            if (q > 1e-9) out += Entitlement(day, isin, snap.symbol, name, q, value, snap.fundamentals.currency)
+        }
+    }
+    return out.sortedWith(compareBy({ it.day }, { it.symbol }))
+}
+
+/** Names of the securities whose dividends can't be looked up (no ticker or no data). */
+fun unresolved(changes: List<ShareChange>, tickers: Map<String, String>, snaps: Map<String, Snapshot>): List<String> =
+    changes.filter { tickers[it.isin].orEmpty() !in snaps }.map { it.name.ifEmpty { it.isin } }.distinct().sorted()
+
+/** A year of the history: entitled by the shares held, and what the broker paid. */
+data class YearRow(val year: Int, val entitled: Double, val receivedGross: Double, val receivedNet: Double)
+
+/** Entitled and received per calendar year, oldest first (summed over currencies). */
+fun history(ents: List<Entitlement>, dists: List<Distribution>): List<YearRow> {
+    val years = sortedMapOf<Int, DoubleArray>()
+    ents.forEach { years.getOrPut(it.day.year) { DoubleArray(3) }[0] += it.amount }
+    dists.forEach { d -> years.getOrPut(d.day.year) { DoubleArray(3) }.let { it[1] += d.gross; it[2] += d.net } }
+    return years.map { (y, v) -> YearRow(y, v[0], v[1], v[2]) }
+}
+
+// -- growth and projection --------------------------------------------------------------------------------------
+
+/** The periods (years) the average growth is given for. */
+val PERIODS = listOf(5, 10, 15)
+
+/** Dividend per share by calendar year, from the first payment to the last complete year; a year without one is 0. */
+fun annualDps(snap: Snapshot, today: Day): Map<Int, Double> {
+    val paid = paid(snap).filter { it.first.year < today.year }
+    if (paid.isEmpty()) return emptyMap()
+    val out = sortedMapOf<Int, Double>()
+    for (y in paid.first().first.year until today.year) out[y] = 0.0
+    paid.forEach { (d, v) -> out[d.year] = out.getValue(d.year) + v }
+    return out
+}
+
+/** Average yearly growth (CAGR) over the last [years] complete years; null when shorter or either end is 0. */
+fun growthRate(dps: Map<Int, Double>, years: Int): Double? {
+    if (dps.isEmpty()) return null
+    val last = dps.keys.max()
+    val a = dps[last - years] ?: return null
+    val b = dps.getValue(last)
+    if (a <= 0 || b <= 0) return null
+    return (b / a).pow(1.0 / years) - 1
+}
+
+data class Growth(val symbol: String, val dps: Map<Int, Double>, val rates: Map<Int, Double?>) {
+    /** Each year's growth against the year before (null after a year without a payment). */
+    val yearly: Map<Int, Double?>
+        get() = dps.filterKeys { (it - 1) in dps }.mapValues { (y, v) -> dps.getValue(y - 1).takeIf { it != 0.0 }?.let { v / it - 1 } }
+}
+
+fun growth(snap: Snapshot, today: Day): Growth {
+    val dps = annualDps(snap, today)
+    return Growth(snap.symbol, dps, PERIODS.associateWith { growthRate(dps, it) })
+}
+
+/** The portfolio's average growth over [period] years: the holdings' rates weighted by [weights] (income per year). */
+fun averageGrowth(growths: Collection<Growth>, weights: Map<String, Double>, period: Int): Double? {
+    val pairs = growths.mapNotNull { g -> g.rates[period]?.let { r -> (weights[g.symbol] ?: 0.0).takeIf { it > 0 }?.let { r to it } } }
+    val total = pairs.sumOf { it.second }
+    return if (total != 0.0) pairs.sumOf { it.first * it.second } / total else null
+}
+
+data class ProjectedYear(val year: Int, val total: Double, val bySymbol: Map<String, Double>)
+
+/**
+ * The current holdings' dividends for the next [years] calendar years, each holding's income per year growing at its
+ * own average over [period] years; one with less history at the portfolio's average (named second), or flat when no
+ * holding has a rate.
+ */
+fun projection(income: Map<String, Double>, growths: Map<String, Growth>, period: Int, years: Int, today: Day): Pair<List<ProjectedYear>, List<String>> {
+    val avg = averageGrowth(growths.values, income, period) ?: 0.0
+    val assumed = income.keys.filter { growths[it]?.rates?.get(period) == null }.sorted()
+    val rate = income.keys.associateWith { if (it in assumed) avg else growths.getValue(it).rates.getValue(period)!! }
+    val out = (0 until years).map { k ->
+        val by = income.mapValues { (s, v) -> v * (1 + rate.getValue(s)).pow(k) }
+        ProjectedYear(today.year + 1 + k, by.values.sum(), by)
+    }
+    return out to assumed
 }

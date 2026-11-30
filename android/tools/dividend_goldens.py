@@ -25,18 +25,19 @@ DEFAULTS = {"time": "02:00:00", "status": "Executed", "assetType": "Cash", "shar
             "price": "", "fee": "0,00", "tax": "0,00", "currency": "EUR"}
 
 
-def row(day: str, ref: str, name: str, kind: str, isin: str, amount: str, **cells: str) -> str:
-    """One line of the export; ``cells`` override the defaults (fee, tax, currency, ...)."""
-    given = {"date": day, "reference": ref, "description": name, "type": kind, "isin": isin,
-             "amount": amount}
+def row(*fields: str, **cells: str) -> str:
+    """One line of the export from (date, reference, description, type, isin, amount); ``cells``
+    override the defaults (fee, tax, currency, ...)."""
+    given = dict(zip(("date", "reference", "description", "type", "isin", "amount"), fields,
+                     strict=True))
     return ";".join({**DEFAULTS, **given, **cells}[c] for c in COLUMNS)
 
 
 ACME, FUND = "US0000000001", "IE0000000002"
 ROWS = [
     row("2024-12-16", "D5", "Acme Corp", "Distribution", ACME, "1.234,50", tax="-185,18"),
-    row("2024-11-20", "R1", "Fund", "Reinvestment_Distribution", FUND, "-10,00", assetType="Security",
-        shares="0,5", price="20,00"),
+    row("2024-11-20", "R1", "Fund", "Reinvestment_Distribution", FUND, "-10,00", 
+        assetType="Security", shares="0,5", price="20,00"),
     row("2024-11-20", "D4", "Fund", "Distribution", FUND, "10,00"),
     row("2024-09-16", "D3", "Acme Corp", "Distribution", ACME, "40,00", fee="0,50", tax="6,00"),
     row("2024-09-10", "D9", "Acme Corp", "Distribution", ACME, "99,00", status="Pending"),
@@ -78,6 +79,70 @@ def snapshots() -> dict[str, Snapshot]:
     }
 
 
+TRADES = [
+    row("2024-09-02", "S2", "Acme Corp", "Sell", ACME, "4.500,00", fee="0,99", 
+        assetType="Security", shares="100", price="45,00", time="09:00:00"),
+    row("2024-05-04", "T2", "Acme Corp", "Security transfer", ACME, "1.000,00", 
+        assetType="Security", shares="20", time="09:00:00"),
+    row("2024-05-03", "T1", "Acme Corp", "Security transfer", ACME, "-1.000,00", 
+        assetType="Security", shares="-20", time="09:00:00"),
+    row("2024-03-01", "B2", "Acme Corp", "Savings plan", ACME, "-1.550,00", 
+        assetType="Security", shares="50", price="31,00", time="09:00:00"),
+    row("2024-01-10", "B1", "Acme Corp", "Buy", ACME, "-1.500,00", fee="0,99", 
+        assetType="Security", shares="50", price="30,00", time="09:00:00"),
+    row("2023-06-01", "B3", "Fund", "Buy", FUND, "-100,00", fee="0,99", 
+        assetType="Security", shares="10", price="10,00", time="09:00:00"),
+    row("2023-01-02", "X1", "Gone Co", "Buy", "US0000000009", "-50,00", 
+        assetType="Security", shares="5", price="10,00", time="09:00:00"),
+    row("2023-01-02", "C1", "Gone Co", "Corporate action", "US0000000009", "0,00",
+        assetType="Security", shares="-5", time="10:00:00"),
+    row("2023-01-02", "Z1", "Odd", "Something new", "US0000000010", "0,00", 
+        assetType="Security", shares="1", time="11:00:00"),
+]
+
+
+def yearly(first, values, symbol, currency="USD"):
+    events = [Event(date(first + i, 6, 1), "dividend", "", v) for i, v in enumerate(values) if v]
+    return Snapshot(symbol, Fundamentals(currency=currency), events)
+
+
+def history_goldens(dists):
+    text = "\n".join([HEADER, *TRADES]) + "\n"
+    changes = dv.share_changes(parse_scalable(text))
+    snaps = {"ACME": snapshots()["QTR"],
+             "FUND": yearly(2020, [0.5, 0.6, 0.7, 0.8, 0.9], "FUND", "EUR")}
+    tickers = {ACME: "ACME", FUND: "FUND"}
+    ents = dv.entitlements(changes, tickers, snaps, date(2025, 3, 1))
+    today = date(2026, 11, 30)
+    growths = {"G": dv.growth(yearly(2008, [1.07 ** i for i in range(19)], "G"), today),
+               "CUT": dv.growth(yearly(2015, [1, 1.1, 1.2, 0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6],
+                                       "CUT"), today),
+               "SHORT": dv.growth(yearly(2021, [2, 2.1, 2.2, 2.3, 2.4], "SHORT"), today)}
+    income = {"G": 300.0, "CUT": 100.0, "SHORT": 50.0, "NONE": 20.0}
+    return {
+        "trades": text,
+        "changes": [[c.day.isoformat(), c.isin, c.name, c.shares] for c in changes],
+        "shares_on": [[i, d, dv.shares_on(changes, i, date.fromisoformat(d))]
+                      for i in (ACME, FUND) for d in ("2024-01-10", "2024-01-11", "2024-05-04",
+                                                     "2024-05-05", "2024-12-01")],
+        "entitlements": [[e.day.isoformat(), e.isin, e.symbol, e.name, e.shares, e.per_share,
+                          e.currency, e.amount] for e in ents],
+        "unresolved": dv.unresolved(changes, tickers, snaps),
+        "history": [[r.year, r.entitled, r.received_gross, r.received_net]
+                    for r in dv.history(ents, dists)],
+        "growth": {s: {"dps": {str(y): v for y, v in g.dps.items()},
+                       "rates": {str(n): r for n, r in g.rates.items()},
+                       "yearly": {str(y): v for y, v in g.yearly.items()}}
+                   for s, g in growths.items()},
+        "average": {str(n): dv.average_growth(growths.values(), income, n) for n in dv.PERIODS},
+        "projection": {str(n): (lambda p: {"years": [[y.year, y.total, y.by_symbol] for y in p[0]],
+                                           "assumed": p[1]})(
+                           dv.projection(income, growths, n, years=5, today=today))
+                       for n in dv.PERIODS},
+        "growth_snapshots": "yearly(first, values) at 1 June; see history_goldens()",
+    }
+
+
 def nxt(n):
     return None if n is None else [n.ex_day.isoformat(), n.pay_day and n.pay_day.isoformat(),
                                    n.per_share, n.estimated]
@@ -108,6 +173,7 @@ def main():
                                                date(2025, 3, 1),
                                                kinds=("dividends", "earnings"))],
     }
+    out |= history_goldens(dists)
     OUT.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {OUT}: {len(dists)} distributions, {len(out['calendar'])} calendar rows")
 

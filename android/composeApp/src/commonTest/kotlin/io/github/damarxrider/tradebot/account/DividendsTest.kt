@@ -9,6 +9,7 @@ import io.github.damarxrider.tradebot.indicators.list
 import io.github.damarxrider.tradebot.indicators.obj
 import io.github.damarxrider.tradebot.indicators.parseJson
 import io.github.damarxrider.tradebot.indicators.readTestResource
+import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -125,5 +126,76 @@ class DividendsTest {
         )
         want.zip(got).forEach { (w, g) -> assertEquals(num(w[3]), g.perShare) }
         assertEquals(listOf("earnings"), calendarRows(snaps, d("2024-10-01"), d("2025-06-30"), d("2025-03-01"), setOf("earnings")).map { it.kind }.distinct())
+    }
+
+    // -- history, growth, projection (#270) --------------------------------------------------------------------
+
+    private val changes by lazy { shareChanges(parseScalable(golden["trades"] as String)) }
+
+    private fun yearly(first: Int, values: List<Double>, symbol: String, cur: String = "USD") =
+        Snapshot(symbol, Fundamentals(currency = cur), values.mapIndexedNotNull { i, v -> if (v == 0.0) null else ev("${first + i}-06-01", v) })
+
+    @Test
+    fun theShareChangesAndSharesHeldMatchTheDesktop() {
+        val want = golden["changes"].list().map { it.list() }
+        assertEquals(want.map { listOf(it[0], it[1], it[2], it[3]) }, changes.map { listOf(it.day.toString(), it.isin, it.name, it.shares) })
+        golden["shares_on"].list().map { it.list() }.forEach { (isin, day, q) ->
+            assertEquals(q as Double, sharesOn(changes, isin as String, d(day as String)), 1e-12, "$isin on $day")
+        }
+    }
+
+    @Test
+    fun entitlementsAndTheHistoryMatchTheDesktop() {
+        val snaps = mapOf("ACME" to snaps.getValue("QTR"), "FUND" to yearly(2020, listOf(0.5, 0.6, 0.7, 0.8, 0.9), "FUND", "EUR"))
+        val tickers = mapOf("US0000000001" to "ACME", "IE0000000002" to "FUND")
+        val ents = entitlements(changes, tickers, snaps, d("2025-03-01"))
+        val want = golden["entitlements"].list().map { it.list() }
+        assertEquals(want.map { listOf(it[0], it[1], it[2], it[3], it[6]) }, ents.map { listOf(it.day.toString(), it.isin, it.symbol, it.name, it.currency) })
+        want.zip(ents).forEach { (w, e) -> listOf(w[4] to e.shares, w[5] to e.perShare, w[7] to e.amount).forEach { (a, b) -> assertEquals(a as Double, b, 1e-9) } }
+        assertEquals(golden["unresolved"].list(), unresolved(changes, tickers, snaps))
+        val rows = history(ents, dists)
+        val wantRows = golden["history"].list().map { it.list() }
+        assertEquals(wantRows.map { (it[0] as Double).toInt() }, rows.map { it.year })
+        wantRows.zip(rows).forEach { (w, r) -> listOf(w[1] to r.entitled, w[2] to r.receivedGross, w[3] to r.receivedNet).forEach { (a, b) -> assertEquals(a as Double, b, 1e-9) } }
+    }
+
+    private val growths by lazy {
+        val today = d("2026-11-30")
+        mapOf(
+            "G" to growth(yearly(2008, (0 until 19).map { 1.07.pow(it) }, "G"), today),
+            "CUT" to growth(yearly(2015, listOf(1.0, 1.1, 1.2, 0.0, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6), "CUT"), today),
+            "SHORT" to growth(yearly(2021, listOf(2.0, 2.1, 2.2, 2.3, 2.4), "SHORT"), today),
+        )
+    }
+
+    private fun near(want: Any?, got: Double?, what: String) =
+        if (want == null) assertNull(got, what) else assertEquals(want as Double, got!!, 1e-9, what)
+
+    @Test
+    fun growthMatchesTheDesktop() {
+        for ((symbol, w) in golden["growth"].obj()) {
+            val g = growths.getValue(symbol)
+            val o = w.obj()
+            assertEquals(o["dps"].obj().keys.map { it.toInt() }, g.dps.keys.toList(), symbol)
+            o["dps"].obj().forEach { (y, v) -> near(v, g.dps[y.toInt()], "$symbol dps $y") }
+            o["rates"].obj().forEach { (n, v) -> near(v, g.rates[n.toInt()], "$symbol rate $n") }
+            assertEquals(o["yearly"].obj().keys.map { it.toInt() }, g.yearly.keys.toList(), symbol)
+            o["yearly"].obj().forEach { (y, v) -> near(v, g.yearly[y.toInt()], "$symbol yearly $y") }
+        }
+    }
+
+    @Test
+    fun theAverageAndTheProjectionMatchTheDesktop() {
+        val income = mapOf("G" to 300.0, "CUT" to 100.0, "SHORT" to 50.0, "NONE" to 20.0)
+        golden["average"].obj().forEach { (n, v) -> near(v, averageGrowth(growths.values, income, n.toInt()), "average $n") }
+        for ((n, w) in golden["projection"].obj()) {
+            val (years, assumed) = projection(income, growths, n.toInt(), 5, d("2026-11-30"))
+            assertEquals(w.obj()["assumed"].list(), assumed, "assumed $n")
+            w.obj()["years"].list().map { it.list() }.zip(years).forEach { (wy, y) ->
+                assertEquals((wy[0] as Double).toInt(), y.year)
+                near(wy[1], y.total, "total ${y.year} ($n)")
+                wy[2].obj().forEach { (s, v) -> near(v, y.bySymbol.getValue(s), "$s ${y.year} ($n)") }
+            }
+        }
     }
 }
