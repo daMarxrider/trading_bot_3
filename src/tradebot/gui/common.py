@@ -98,6 +98,13 @@ def up_down_mark(value: float) -> str:
     return "▲" if value > 0 else "▼"
 
 
+def signed_html(value: float, t, suffix: str = "") -> str:
+    """``▲ +1,234.56`` (and ``suffix``) as rich text in the up or down colour; plain when 0."""
+    colour = t.up if value > 0 else t.down if value < 0 else t.text
+    mark = f"{up_down_mark(value)} " if value else ""
+    return f"<span style='color:{colour}'>{mark}{value:+,.2f}{suffix}</span>"
+
+
 class DataFrameModel(QAbstractTableModel):
     """Read-only, sortable view of a DataFrame with per-column formatters.
 

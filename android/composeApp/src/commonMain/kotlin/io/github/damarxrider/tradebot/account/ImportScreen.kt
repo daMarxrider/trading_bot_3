@@ -165,6 +165,7 @@ class ImportState(
                 val sold = changes.map { it.isin }.distinct().filter { it !in tickers && store.get("isin.$it") == null }
                 lookUp(sold).forEach { (isin, t) -> if (t.isNotBlank()) store.put("isin.$isin", t) }
                 portfolio.saveShareChanges(changes)
+                portfolio.saveRealisations(s.realisations)
                 var added = 0
                 var trades = 0
                 var noTicker = 0

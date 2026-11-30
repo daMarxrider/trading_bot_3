@@ -64,6 +64,9 @@ import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
 
+/** "+7,298" / "−1,204": a part of the total return, whole units, always signed. */
+internal fun signed0(v: Double): String = (if (v < 0) "−" else "+") + money(kotlin.math.round(kotlin.math.abs(v))).substringBefore('.')
+
 /** Money as the page shows it: "48,213.70". */
 fun money(v: Double): String {
     val neg = v < 0
@@ -115,6 +118,18 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                         ChangeText(day / (total - day) * 100, decimals = 2, style = type.secondary)
                         Text("  today · ${money(day)}", color = colors.muted, style = type.label)
                     }
+                }
+                // as Scalable's "since purchase" counts it (#282); for all brokers, as the export covers them
+                val tr = state.totalReturn
+                if (tr != null && state.brokerFilter == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Since purchase  ", color = colors.muted, style = type.label)
+                        ChangeText(tr.total, decimals = 2, suffix = "", style = type.secondary)
+                    }
+                    Text(
+                        "${signed0(tr.unrealised)} open · ${signed0(tr.realised)} sold · ${signed0(tr.dividends)} dividends",
+                        color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)

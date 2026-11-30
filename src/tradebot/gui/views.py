@@ -75,7 +75,7 @@ from tradebot.gui.common import (
     run_async,
     shortfall,
     tooltip,
-    up_down_mark,
+    signed_html,
 )
 from tradebot.gui.chart import PriceAxis, visible_y_range
 from tradebot.gui.dividends import DASH, DividendsView
@@ -613,6 +613,12 @@ class DonutChart(QWidget):
         p.end()
 
 
+TOTAL_RETURN_TIP = ("What the portfolio has made since the first purchase, as Scalable Capital's "
+                    "\"since purchase\" counts it: the current positions' gain (open), what "
+                    "sales realised after fees (sold), and the dividends after tax. Realised "
+                    "gains need the dated transactions (Transactions CSV in Settings, Brokers).")
+
+
 class PortfolioView(QWidget):
     open_symbol = pyqtSignal(str)
     status = pyqtSignal(str)
@@ -654,6 +660,10 @@ class PortfolioView(QWidget):
         self.kpis = {k: Kpi(label) for k, label in (
             ("value", "Total equity"), ("cost", "Cost basis"), ("gain", "Unrealised gain"))}
         self.kpis["gain"].value.setTextFormat(Qt.TextFormat.RichText)
+        # as Scalable's "since purchase" counts it (#282): unrealised + realised + dividends
+        self.kpis["total"] = Kpi("Total return since purchase", DASH)
+        self.kpis["total"].value.setTextFormat(Qt.TextFormat.RichText)
+        self.kpis["total"].setToolTip(TOTAL_RETURN_TIP)
         self.donut = DonutChart(self.themes)
         self.by_class = DonutChart(self.themes)
         self.model = DataFrameModel(formats={
@@ -787,10 +797,9 @@ class PortfolioView(QWidget):
         cost = sum(h.cost for h in with_cost)
         self.kpis["cost"].set(f"{cost:,.2f}" if with_cost else DASH)
         gain = sum(h.value for h in with_cost) - cost
-        colour = t.up if gain > 0 else t.down if gain < 0 else t.text
-        mark = f"{up_down_mark(gain)} " if gain else ""
-        self.kpis["gain"].set(f"<span style='color:{colour}'>{mark}{gain:+,.2f}"
-                              f" ({gain / cost * 100:+.1f} %)</span>" if cost else DASH)
+        pct_of = f" ({gain / cost * 100:+.1f} %)" if cost else ""
+        self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
+        self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
         self.by_class.set_weights(pf.allocation("asset_class"))
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
@@ -798,35 +807,58 @@ class PortfolioView(QWidget):
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
         self._load_dividends(pf, [n for n, cb in self.checks.items() if cb.isChecked()])
 
+    def _show_total_return(self, pf, sales, dists):
+        """Total return since purchase (#282): unrealised + realised + dividends after tax; a dash
+        without the dated transactions (``sales`` None), which realised gains need."""
+        from tradebot.ledger import total_return
+
+        if sales is None:
+            self.kpis["total"].set(DASH, "needs the transactions CSV")
+            return
+        held = [(h.value, h.cost) for h in pf.holdings if h.cost]
+        r = total_return(held, sales, sum(d.net for d in dists))
+        t = self.themes.current
+        self.kpis["total"].set(signed_html(r.total, t),
+                               f"{r.unrealised:+,.0f} open · {r.realised:+,.0f} sold · "
+                               f"{r.dividends:+,.0f} dividends")
+
     def _load_dividends(self, pf, brokers: list[str]):
         """The Dividends tab's data (#270): the stocks' dividend dates and the dividends the brokers
         booked. A broker whose transactions can't be read is named in the status bar."""
+        from tradebot import dividends as dv
         from tradebot import fundamentals, isin
+        from tradebot.ledger import Ledger
 
         stocks = [h.symbol for h in pf.holdings
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
 
         def work():
-            dists, changes, known, failed = [], [], {}, []
+            dists, changes, sales, known, failed, dated = [], [], [], {}, [], False
             for name in brokers:
                 b = create_broker(name, data=self.engine)
                 if hasattr(b, "transactions"):
                     try:
-                        dists += b.distributions()
-                        changes += b.share_changes()
+                        rows = b.transactions()  # read once: dividends, history, realised (#282)
                         known |= b.isin_tickers()
                     except (OSError, ValueError) as exc:
                         failed.append(f"{name}: {exc}")
+                        continue
+                    dated = dated or bool(rows)
+                    dists += dv.distributions(rows)
+                    changes += dv.share_changes(rows)
+                    sales += Ledger(rows).realisations
             # every security ever held, sold ones too, for the history (#270)
             tickers = isin.resolve([c.isin for c in changes], known)
             symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}
-            return fundamentals.load_many(sorted(symbols)), dists, (changes, tickers), failed
+            snaps = fundamentals.load_many(sorted(symbols))
+            return snaps, dists, (changes, tickers), (sales if dated else None), failed
 
         def done(out):
-            snaps, dists, timeline, failed = out
+            snaps, dists, timeline, sales, failed = out
             self.dividends.set_data(pf, snaps, dists, timeline=timeline)
+            self._show_total_return(pf, sales, dists)
             if failed:
-                self.status.emit("dividends received: " + "; ".join(failed))
+                self.status.emit("transactions: " + "; ".join(failed))
 
         run_async(work, done, lambda e: self.status.emit(f"dividends failed: {e}"))
 

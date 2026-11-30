@@ -21,6 +21,7 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 |---|---|
 | Total equity | Value of all holdings |
 | Cost basis, unrealised gain | What the holdings with an average cost cost you, and what they're worth more (▲) or less (▼) now |
+| Total return since purchase | What the portfolio has made since the first purchase, as Scalable Capital's "since purchase" counts it: the unrealised gain (open), what sales realised after fees (sold), and the dividends after tax. Needs the dated transactions (`transactions_csv`); transfers and corporate actions move cost without realising anything |
 | Current dividend yield | Forward annual dividend divided by the price |
 | Annual (trailing) yield | Dividends paid in the last 12 months divided by the price |
 | Yield on cost | Forward annual dividend divided by your average purchase price |

@@ -2008,6 +2008,31 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     console.print(t)
     console.print(f"total [bold]{pf.total_value:,.2f}[/] · income/yr {pf.annual_income:,.2f} · "
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_total_return(broker, engine, pf)
+
+
+def _print_total_return(brokers: list[str], engine, pf) -> None:
+    """Total return since purchase (#282): unrealised + realised + dividends after tax, from the
+    brokers' dated transactions; nothing without them."""
+    from tradebot.dividends import distributions
+    from tradebot.ledger import Ledger, total_return
+
+    rows = []
+    for name in brokers:
+        b = create_broker(name, data=engine)
+        if hasattr(b, "transactions"):
+            try:
+                rows += b.transactions()
+            except (OSError, ValueError) as exc:
+                console.print(f"[yellow]no total return: can't read the transactions of {name}:[/] {escape(str(exc))}")
+                return
+    if not rows:
+        return
+    r = total_return([(h.value, h.cost) for h in pf.holdings if h.cost], Ledger(rows).realisations,
+                     sum(d.net for d in distributions(rows)))
+    colour, mark = ("green", "▲") if r.total > 0 else ("red", "▼") if r.total < 0 else ("dim", "")
+    console.print(f"since purchase [{colour}]{mark} {r.total:+,.2f}[/] · open {r.unrealised:+,.2f} · "
+                  f"sold {r.realised:+,.2f} · dividends after tax {r.dividends:+,.2f}")
 
 
 @app.command()

@@ -89,6 +89,23 @@ class PortfolioState(
     fun tickersOf(isins: Collection<String>): Map<String, String> =
         isins.mapNotNull { i -> store.get("isin.$i")?.takeIf { it.isNotBlank() }?.let { i to it } }.toMap()
 
+    /** What sales realised, from the transaction export (#282). */
+    var realisations by mutableStateOf(readRealisations(store.get(KEY_REALISED)))
+        private set
+
+    fun saveRealisations(list: List<Realisation>) {
+        realisations = list
+        store.put(KEY_REALISED, writeRealisations(list))
+    }
+
+    /** Total return since purchase, or null without the dated transactions (realised gains need them). */
+    val totalReturn: TotalReturn?
+        get() {
+            val s = summary ?: return null
+            if (shareChanges.isEmpty()) return null
+            return totalReturn(s.holdings.mapNotNull { h -> h.cost?.let { h.value to it } }, realisations, distributions.sumOf { it.net })
+        }
+
     fun saveShareChanges(list: List<ShareChange>) {
         shareChanges = list
         store.put(KEY_CHANGES, writeShareChanges(list))
@@ -239,6 +256,7 @@ class PortfolioState(
         const val KEY_TARGETS = "portfolio.targets"
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"
         const val KEY_CHANGES = "portfolio.changes.scalable"
+        const val KEY_REALISED = "portfolio.realised.scalable"
 
         /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
         fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol

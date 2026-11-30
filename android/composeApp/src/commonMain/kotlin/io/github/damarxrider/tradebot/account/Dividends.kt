@@ -58,6 +58,33 @@ fun readDistributions(text: String?): List<Distribution> = if (text == null) emp
     }
 }.getOrDefault(emptyList())
 
+/** The realisations as stored: a JSON array of [day, isin, name, shares, proceeds, cost] (#282). */
+fun writeRealisations(list: List<Realisation>): String = buildJsonArray {
+    list.forEach { x ->
+        add(buildJsonArray {
+            add(JsonPrimitive(x.day.toString())); add(JsonPrimitive(x.isin)); add(JsonPrimitive(x.name))
+            add(JsonPrimitive(x.shares)); add(JsonPrimitive(x.proceeds)); add(JsonPrimitive(x.cost))
+        })
+    }
+}.toString()
+
+/** The stored realisations; none when nothing is stored or the text is unreadable. */
+fun readRealisations(text: String?): List<Realisation> = if (text == null) emptyList() else runCatching {
+    Json.parseToJsonElement(text).jsonArray.map { e ->
+        val a = (e as JsonArray).map { it.jsonPrimitive.content }
+        Realisation(Day.parse(a[0])!!, a[1], a[2], a[3].toDouble(), a[4].toDouble(), a[5].toDouble())
+    }
+}.getOrDefault(emptyList())
+
+/** Return since purchase (#282, desktop `ledger.TotalReturn`): the current gain, what sales realised, dividends after tax. */
+data class TotalReturn(val unrealised: Double, val realised: Double, val dividends: Double) {
+    val total: Double get() = unrealised + realised + dividends
+}
+
+/** [positions]: (value, cost) of each current holding whose cost is known. */
+fun totalReturn(positions: List<Pair<Double, Double>>, realisations: List<Realisation>, dividendsNet: Double): TotalReturn =
+    TotalReturn(positions.sumOf { it.first - it.second }, realisations.sumOf { it.gain }, dividendsNet)
+
 /** The share changes as stored: a JSON array of [day, isin, name, shares]. */
 fun writeShareChanges(list: List<ShareChange>): String = buildJsonArray {
     list.forEach { c ->

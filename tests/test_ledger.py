@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 daMarxrider
+"""Positions rebuilt from Scalable's export, realised gains and the total return (#282).
+
+The fixtures are the Android CsvImportTest's (made-up rows), so both rebuilds face the same cases.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from tradebot.brokers.scalable_csv import parse_scalable
+from tradebot.ledger import Ledger, total_return
+
+DATA = Path(__file__).parent / "data" / "scalable"
+#: the Android CsvImportTest's EXPORT and PATTERNS
+EXPORT = (DATA / "export.csv").read_text(encoding="utf-8")
+PATTERNS = (DATA / "patterns.csv").read_text(encoding="utf-8")
+
+
+def test_holdings_are_rebuilt_as_the_android_import_does():
+    h = {x.isin: x for x in Ledger(parse_scalable(EXPORT)).holdings}
+    assert set(h) == {"IE00B5BMR087", "IE00B1W57M07", "US0000000001"}
+    assert h["IE00B5BMR087"].quantity == pytest.approx(3.0)
+    assert h["IE00B5BMR087"].avg_cost == pytest.approx((900.99 + 1440.99) / 5)
+    assert (h["US0000000001"].quantity, h["US0000000001"].avg_cost) == (10.0, 0.0)
+    assert h["IE00B1W57M07"].avg_cost == pytest.approx(21.395)
+
+
+def test_sales_realise_proceeds_after_the_fee_minus_the_average_cost():
+    ledger = Ledger(parse_scalable(EXPORT))
+    gains = {x.isin: x for x in ledger.realisations}
+    sp = gains["IE00B5BMR087"]  # 2 of 5 sold at 1,040.00 with 0.99 fee; average 468.396
+    assert (sp.shares, sp.proceeds) == (2.0, pytest.approx(1039.01))
+    assert sp.gain == pytest.approx(1039.01 - 2 * (900.99 + 1440.99) / 5)
+    assert gains["LU0000000002"].gain == pytest.approx(5.0), "bought at 50, sold at 55, no fees"
+    assert ledger.realised == pytest.approx(sp.gain + 5.0)
+
+
+def test_transfers_and_conversions_realise_nothing_and_keep_the_cost():
+    ledger = Ledger(parse_scalable(PATTERNS))
+    h = {x.isin: x for x in ledger.holdings}
+    bank = h["XS00TEST0031"]
+    assert bank.quantity == pytest.approx(3150 + 12.5)
+    assert bank.avg_cost == pytest.approx((1003.40 + 0.99 + 463.565 + 0.99 + 10.15375) / 3162.5)
+    assert "DE00TEST0013" not in h and "DE00TEST0021" not in h and "US00TEST0012" not in h
+    # the only sale: the converted class, carrying the preference shares' cost (55.37 + 0.99 bought,
+    # moved out and back, + 33.5324 reinvested, converted)
+    (sale,) = ledger.realisations
+    assert sale.isin == "DE00TEST0021"
+    assert sale.cost == pytest.approx(55.37 + 0.99 + 33.5324)
+    assert sale.proceeds == pytest.approx(77.5772 - 0.99)
+
+
+def test_total_return_adds_the_current_gain_the_realised_and_the_dividends():
+    ledger = Ledger(parse_scalable(EXPORT))
+    tr = total_return([(1500.0, 1405.188), (80.0, 74.989475)], ledger.realisations, 56.78)
+    assert tr.unrealised == pytest.approx(94.812 + 5.010525)
+    assert tr.total == pytest.approx(tr.unrealised + ledger.realised + 56.78)
+
+
+def test_the_portfolio_command_prints_the_total_return(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from tradebot import data, portfolio
+    from tradebot.cli.main import app
+    from tradebot.portfolio import DividendInfo
+
+    holdings, tx = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text("symbol,quantity,avg_cost\nSXR8.DE,3,468.396\n", encoding="utf-8")
+    tx.write_text(EXPORT, encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[brokers.scalable]\nholdings_csv = "{holdings.as_posix()}"\n'
+                      f'transactions_csv = "{tx.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(config))
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+
+    class Engine:
+        def latest_price(self, symbol):
+            return 500.0
+
+    real = portfolio.build_portfolio
+    monkeypatch.setattr(data, "MarketDataEngine", Engine)
+    monkeypatch.setattr(portfolio, "build_portfolio",
+                        lambda pos, price: real(pos, price, lambda s: DividendInfo()))
+    out = CliRunner().invoke(app, ["portfolio"], terminal_width=200)
+    assert out.exit_code == 0, out.output
+    realised = Ledger(parse_scalable(EXPORT)).realised
+    total = 3 * (500 - 468.396) + realised + 56.78
+    assert "since purchase" in out.output and f"{total:+,.2f}" in out.output
