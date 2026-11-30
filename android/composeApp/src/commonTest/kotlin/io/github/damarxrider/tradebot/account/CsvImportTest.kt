@@ -5,6 +5,7 @@ import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.brokers.BrokerKeys
 import io.github.damarxrider.tradebot.SecretStore
 import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.MarketData
 import io.github.damarxrider.tradebot.data.OrderBook
 import io.github.damarxrider.tradebot.data.Quote
@@ -194,6 +195,8 @@ date;time;status;reference;description;assetType;type;isin;shares;price;amount;f
         importer.import()
         assertEquals("Imported 3 positions into Scalable Capital (1 without a ticker, priced by ISIN), with 1 dividend received, and added 0 of the 6 trades to the Journal (6 already there).", importer.done)
         assertEquals(1, portfolio.distributions.size, "a second import replaces the dividends, not doubles them")
+        assertTrue("LU0000000002" in portfolio.shareChanges.map { it.isin }, "the sold Old Fund stays in the history's timeline")
+        assertEquals(0.0, sharesOn(portfolio.shareChanges, "LU0000000002", Day(2024, 1, 1)), "bought and sold by then")
         assertEquals(6, journal.journal.fills.size)
         val sell = journal.journal.fills.single { it.orderId == "SCALSELL1" }
         assertEquals(Triple("SXR8.DE", 2.0, 520.0), Triple(sell.symbol, sell.amount, sell.price))

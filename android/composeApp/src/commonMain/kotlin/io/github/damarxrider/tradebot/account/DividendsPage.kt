@@ -66,7 +66,31 @@ internal fun DividendsView(state: PortfolioState, onOpenSymbol: (String) -> Unit
     val today = state.today()
     val stocks = s?.holdings.orEmpty().filter { it.assetClass == AssetClass.Stock }
     val nexts = upcoming(stocks.map { it.symbol to it.quantity }, state.snapshots, today, days = 366).associateBy { it.symbol }
+    var view by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
+        // Overview | History | Growth (#270, the user's pick)
+        ChipRow(listOf("Overview", "History", "Growth"), view) { view = it }
+        when (view) {
+            1 -> HistoryView(state)
+            2 -> GrowthView(state)
+            else -> Overview(state, stocks, nexts, today, onOpenSymbol, onOpenAt)
+        }
+    }
+}
+
+@Composable
+private fun Overview(
+    state: PortfolioState,
+    stocks: List<Holding>,
+    nexts: Map<String, Upcoming>,
+    today: Day,
+    onOpenSymbol: (String) -> Unit,
+    onOpenAt: (String, Day) -> Unit,
+) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val s = state.summary
+    Column {
         if (s != null) {
             KpiGrid(
                 listOf<Pair<String, @Composable () -> Unit>>(

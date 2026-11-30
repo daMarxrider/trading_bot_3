@@ -115,13 +115,20 @@ class ImportState(
         val s = scalable ?: return
         resolving = true
         try {
-            val todo = s.holdings.filter { it.isin !in tickers }
-            val remembered = todo.associate { it.isin to (store.get("isin.${it.isin}") ?: cryptoTicker(it.isin)) }
-            val open = todo.filter { remembered[it.isin] == null }.map { it.isin }
-            val figi = if (open.isEmpty()) emptyMap() else io.github.damarxrider.tradebot.data.OpenFigiClient(http).listings(open)
-            for (h in todo) {
-                tickers[h.isin] = remembered[h.isin] ?: run {
-                    val candidates = io.github.damarxrider.tradebot.data.OpenFigiClient.euroCandidates(figi[h.isin].orEmpty())
+            tickers.putAll(lookUp(s.holdings.map { it.isin }.filter { it !in tickers }))
+        } finally {
+            resolving = false
+        }
+    }
+
+    /** Tickers of [isins] as [resolve] finds them; "" for one nothing is found for. */
+    private suspend fun lookUp(isins: List<String>): Map<String, String> {
+        val remembered = isins.associateWith { store.get("isin.$it") ?: cryptoTicker(it) }
+        val open = isins.filter { remembered[it] == null }
+        val figi = if (open.isEmpty()) emptyMap() else io.github.damarxrider.tradebot.data.OpenFigiClient(http).listings(open)
+        return isins.associateWith { isin ->
+                remembered[isin] ?: run {
+                    val candidates = io.github.damarxrider.tradebot.data.OpenFigiClient.euroCandidates(figi[isin].orEmpty())
                     val priced = if (candidates.isEmpty()) emptyMap() else try {
                         market.quotes(candidates)
                     } catch (e: CancellationException) {
@@ -130,16 +137,13 @@ class ImportState(
                         emptyMap()
                     }
                     candidates.firstOrNull { priced[it]?.price?.let { p -> p > 0 } == true } ?: try {
-                        pickListing(market.search(h.isin))
+                        pickListing(market.search(isin))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: MarketDataException) {
                         null
                     }
                 }.orEmpty()
-            }
-        } finally {
-            resolving = false
         }
     }
 
@@ -155,6 +159,12 @@ class ImportState(
                 if (s.holdings.isNotEmpty()) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
                 val received = distributions(s.rows)
                 portfolio.saveDistributions(received) // the whole export: replaces the last import's
+                // the dividend history needs every security ever held, sold ones too (#270): their tickers are looked up
+                // and remembered like the holdings'
+                val changes = shareChanges(s.rows)
+                val sold = changes.map { it.isin }.distinct().filter { it !in tickers && store.get("isin.$it") == null }
+                lookUp(sold).forEach { (isin, t) -> if (t.isNotBlank()) store.put("isin.$isin", t) }
+                portfolio.saveShareChanges(changes)
                 var added = 0
                 var trades = 0
                 var noTicker = 0

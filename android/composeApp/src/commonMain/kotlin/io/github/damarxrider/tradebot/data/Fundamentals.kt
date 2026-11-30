@@ -278,7 +278,10 @@ class FundamentalsClient(
         val url = URLBuilder(baseUrl).apply {
             appendPathSegments("v8", "finance", "chart", symbol)
             parameters.append("interval", "1mo")
-            parameters.append("range", "max")
+            // explicit dates, not range=max: for a long history Yahoo answers range=max with 3-month bars and drops
+            // the dividends after 2004 (KO: 169 events, none 2005-2025); 1950 to now gives them all (#270)
+            parameters.append("period1", "-631152000")
+            parameters.append("period2", (now() / 1000).toString())
             parameters.append("events", "div,splits")
         }.build()
         return http.getJson(SOURCE, url).obj?.get("chart")?.obj?.get("result")?.arr?.firstOrNull()?.obj?.get("events")?.obj

@@ -58,6 +58,21 @@ fun readDistributions(text: String?): List<Distribution> = if (text == null) emp
     }
 }.getOrDefault(emptyList())
 
+/** The share changes as stored: a JSON array of [day, isin, name, shares]. */
+fun writeShareChanges(list: List<ShareChange>): String = buildJsonArray {
+    list.forEach { c ->
+        add(buildJsonArray { add(JsonPrimitive(c.day.toString())); add(JsonPrimitive(c.isin)); add(JsonPrimitive(c.name)); add(JsonPrimitive(c.shares)) })
+    }
+}.toString()
+
+/** The stored share changes; none when nothing is stored or the text is unreadable. */
+fun readShareChanges(text: String?): List<ShareChange> = if (text == null) emptyList() else runCatching {
+    Json.parseToJsonElement(text).jsonArray.map { e ->
+        val a = (e as JsonArray).map { it.jsonPrimitive.content }
+        ShareChange(Day.parse(a[0])!!, a[1], a[2], a[3].toDouble())
+    }
+}.getOrDefault(emptyList())
+
 /** A cash dividend or fund distribution; reinvestments (`Reinvestment_Distribution`) buy shares and aren't counted again. */
 fun isDistribution(r: ScalableRow): Boolean = r.type.trim().lowercase() in setOf("distribution", "dividend")
 
