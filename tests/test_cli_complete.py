@@ -177,3 +177,17 @@ def test_cache_dir_per_os(monkeypatch):
     assert os_cache_dir() == Path("~/Library/Caches/tradebot").expanduser()
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", "/custom")  # overrides the OS default
     assert os_cache_dir() == Path("/custom")
+
+
+def test_an_isin_completes_to_its_listings_although_they_dont_start_with_it(monkeypatch):
+    from tradebot import symbols
+    from tradebot.cli import complete
+
+    monkeypatch.setattr("tradebot.config.watchlist", lambda: ["AAPL"])
+    found = [symbols.SymbolMatch("APC.DE", "Apple Inc", "XETRA", "stock", "WKN 865985"),
+             symbols.SymbolMatch("865985.HK", "", "HKSE", "stock")]
+    monkeypatch.setattr(symbols, "cli_symbol_search",
+                        lambda local, cache_dir: symbols.SymbolSearch(local, remote=[lambda q: found]))
+    got = complete.symbols("865985")
+    assert [v for v, _ in got] == ["APC.DE"], "the WKN's listing; a ticker merely like it is left out"
+    assert "WKN 865985" in got[0][1]

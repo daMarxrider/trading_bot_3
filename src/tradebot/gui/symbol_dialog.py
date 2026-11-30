@@ -43,7 +43,16 @@ from tradebot.core.models import split_pair
 from tradebot.gui.common import last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
-from tradebot.symbols import CATEGORIES, SymbolMatch, SymbolSearch, category, rank, symbol_name
+from tradebot.symbols import (
+    CATEGORIES,
+    SymbolMatch,
+    SymbolSearch,
+    category,
+    rank,
+    score,
+    share_class,
+    symbol_name,
+)
 
 RECENT_KEY = "symbols.recent"
 RECENT_MAX = 15
@@ -262,9 +271,17 @@ WIDTHS = {STAR: 30, SYMBOL: 128, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIV
 
 
 def type_label(m: SymbolMatch) -> str:
+    """"Stock", "ETF · Dist" (the share class, #263), "Yield"."""
     if category(m) == "bonds":
         return "Yield"
-    return KIND_LABELS.get(m.kind) or CATEGORY_LABELS.get(category(m), "")
+    kind = KIND_LABELS.get(m.kind) or CATEGORY_LABELS.get(category(m), "")
+    return " · ".join(p for p in (kind, share_class(m)) if p)
+
+
+def name_label(m: SymbolMatch, names: dict[str, str]) -> str:
+    """The name, and the ISIN or WKN the row was found by (#263): the reason it is listed."""
+    name = m.name or names.get(m.symbol, "")
+    return f"{name} · {m.via}" if m.via and name else name or m.via
 
 
 class SymbolTableModel(QAbstractTableModel):
@@ -311,7 +328,7 @@ class SymbolTableModel(QAbstractTableModel):
             if col == SYMBOL:
                 return m.symbol
             if col == NAME:
-                return m.name or d.names.get(m.symbol, "")
+                return name_label(m, d.names)
             if col == TYPE:
                 return type_label(m)
             if col == EXCHANGE:
@@ -368,7 +385,7 @@ class SymbolTableModel(QAbstractTableModel):
             if column in (LAST, DAY):  # rows without a price go last either way
                 v = q and (q[0] if column == LAST else q[1])
                 return (v is None, v if v is not None else 0)
-            text = {SYMBOL: m.symbol, NAME: m.name or names.get(m.symbol, ""), TYPE: type_label(m),
+            text = {SYMBOL: m.symbol, NAME: name_label(m, names), TYPE: type_label(m),
                     EXCHANGE: m.exchange}[column]
             return (not text, text.lower())
 
@@ -659,7 +676,8 @@ class SymbolDialog(Palette, QDialog):
         own = [details.get(m.symbol, m) for m in local]  # the user's symbols, with the source's name and type
         seen = {m.symbol for m in own}
         merged = own + [m for m in remote if m.symbol not in seen]
-        return sorted(merged, key=lambda m: rank(q, m))  # stable: on a tie the user's own symbol comes first
+        # stable: on a tie the user's own symbol comes first
+        return sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
 
     def _refresh(self):
         q = self.query.text().strip()

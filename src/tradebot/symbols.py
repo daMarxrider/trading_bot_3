@@ -7,6 +7,12 @@
 * local symbols (watchlist, portfolio): instant and offline, always ranked first
 * Yahoo search by ticker or company name (stocks, ETFs, indices, funds)
 * the spot pairs of a crypto exchange (ccxt ``load_markets``, loaded once and cached)
+* an ISIN or WKN (#263): OpenFIGI's listings of that security, Xetra and the other euro venues
+  first, then the US line; Yahoo's own answer to an ISIN is kept too. A WKN is only a hint (six
+  characters are often a ticker as well), so the other sources still answer.
+
+ETFs and funds carry their share class (:func:`share_class`: accumulating or distributing, from the
+name), and a name search lists each class once before a second listing of the same class.
 
 Remote sources are slow, so :meth:`SymbolSearch.local` answers immediately and
 :meth:`SymbolSearch.search` adds the network results; errors there are swallowed,
@@ -22,9 +28,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable
@@ -51,12 +58,61 @@ class SymbolMatch:
     name: str = ""
     exchange: str = ""
     kind: str = ""
+    #: why it matched when the query names no part of it: "ISIN US0378331005", "WKN 865985"
+    via: str = ""
+    #: the share class when the name doesn't say it ("Dist": it paid dividends in the last year)
+    share: str = ""
 
     @property
     def label(self) -> str:
-        """``AAPL — Apple Inc. · NASDAQ``"""
-        details = " · ".join(p for p in (self.exchange, self.kind) if p)
-        return " — ".join(p for p in (self.symbol, self.name) if p) + (f" · {details}" if details else "")
+        """``AAPL — Apple Inc. · NASDAQ · stock``; ``VWRL.AS — Vanguard FTSE All-World UCITS ETF ·
+        Amsterdam · ETF · Dist``; then the ISIN or WKN it was found by."""
+        parts = (self.exchange, self.kind, share_class(self), self.via)
+        details = " · ".join(p for p in parts if p)
+        head = " — ".join(p for p in (self.symbol, self.name) if p)
+        return head + (f" · {details}" if details else "")
+
+
+_ACC = re.compile(r"\((?:acc|a|c)\)"
+                  r"|\b(?:acc|accumulating|accumulation|thesaurierend|capitali[sz]ation)\b",
+                  re.IGNORECASE)
+_DIST = re.compile(r"\((?:dist|d|dis|inc)\)"
+                   r"|\b(?:dist|distributing|distribution|ausschüttend|dis)\b", re.IGNORECASE)
+
+
+def share_class(match: SymbolMatch) -> str:
+    """``"Acc"`` or ``"Dist"`` for an ETF or fund whose name says which share class it is (#263),
+    else ``""``. Only the Dist class pays dividends; the two are separate instruments."""
+    if match.kind not in ("ETF", "fund"):
+        return ""
+    if match.share:
+        return match.share
+    if _DIST.search(match.name):
+        return "Dist"
+    if _ACC.search(match.name):
+        return "Acc"
+    return ""
+
+
+def is_isin(query: str) -> bool:
+    """``US0378331005``: two letters, nine letters or digits, and a check digit that passes Luhn
+    over the letters as numbers (A = 10), so a random twelve-character word doesn't count."""
+    q = query.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}[A-Z0-9]{9}[0-9]", q):
+        return False
+    digits = "".join(str(int(c, 36)) for c in q)
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch) * (2 if i % 2 else 1)
+        total += d - 9 if d > 9 else d
+    return total % 10 == 0
+
+
+def is_wkn(query: str) -> bool:
+    """``865985``, ``A0RPWH``: six digits or capitals without I and O, at least one a digit. Only a
+    hint: plenty of tickers look like that too."""
+    q = query.strip().upper()
+    return bool(re.fullmatch(r"[0-9A-HJ-NP-Z]{6}", q)) and any(c.isdigit() for c in q)
 
 
 def category(match: SymbolMatch) -> str:
@@ -94,6 +150,12 @@ def rank(query: str, match: SymbolMatch) -> int | None:
     if q in symbol or q in name:
         return 3
     return None
+
+
+def score(query: str, match: SymbolMatch) -> int | None:
+    """:func:`rank`, with a match found by the ISIN or WKN typed ahead of every text match (#263):
+    its name and ticker don't contain the query, and a WKN's digits may be a ticker as well."""
+    return -1 if match.via else rank(query, match)
 
 
 def yahoo_search(query: str, limit: int = 12) -> list[SymbolMatch]:
@@ -240,11 +302,18 @@ class CryptoPairs:
 
 class SymbolSearch:
     def __init__(self, local: Callable[[], Iterable[str]] = list,
-                 remote: Iterable[Callable[[str], list[SymbolMatch]]] | None = None, limit: int = 15):
-        """``local`` returns the user's own symbols; ``remote`` sources take the query and may raise."""
+                 remote: Iterable[Callable[[str], list[SymbolMatch]]] | None = None,
+                 limit: int = 15, payouts: Callable[[str], bool | None] | None = None):
+        """``local`` returns the user's own symbols; ``remote`` sources take the query and may
+        raise. ``payouts`` tells whether an ETF paid dividends in the last year (None: unknown),
+        for the class of the few top ETFs whose name doesn't say it; without it: no label."""
+        self.payouts = payouts
         self.local_symbols = local
         # exchange pairs before Yahoo, so "sol" offers the tradable SOL/USDT ahead of Yahoo's SOL/USD
-        self.remote = list(remote) if remote is not None else [_crypto_source(), yahoo_search]
+        default = [openfigi_search, _crypto_source(), yahoo_search]
+        self.remote = list(remote) if remote is not None else default
+        if remote is None and payouts is None:
+            self.payouts = _remembered(yahoo_paid_dividends)
         self.limit = limit
 
     def local(self, query: str) -> list[SymbolMatch]:
@@ -265,7 +334,39 @@ class SymbolSearch:
                 found += source(query)
             except Exception as exc:  # offline or rate limited: local suggestions still work
                 log.debug("symbol search source failed: %s", exc)
-        return self._ranked(query, found)
+        if is_isin(query):
+            # the name and ticker don't contain the ISIN: what a source found for it is the answer
+            isin = query.strip().upper()
+            found = [m if m.via else replace(m, via=f"ISIN {isin}")
+                     for m in found if m.via or (m.kind != "crypto" and rank(query, m) is None)]
+            # Yahoo's name reads better than OpenFIGI's abbreviation ("Vang Ftse Aw Usdd")
+            named = next((m.name for m in found if m.name and m.symbol not in _FIGI_SEEN), "")
+            if named:
+                found = [replace(m, name=named) if m.symbol in _FIGI_SEEN else m for m in found]
+        out = self._classes(_classes_first(_unique(self._ranked(query, found))))
+        if is_isin(query):  # one ISIN is one share class: what one listing shows holds for all
+            known = next((c for m in out if (c := share_class(m))), "")
+            if known:
+                out = [replace(m, share=known) if m.kind in ("ETF", "fund") else m for m in out]
+        return out
+
+    def _classes(self, matches: list[SymbolMatch], top: int = 4) -> list[SymbolMatch]:
+        """The share class of the first ``top`` ETFs whose name doesn't say it, by their payouts."""
+        if self.payouts is None:
+            return matches
+        out, asked = [], 0
+        for m in matches:
+            if m.kind in ("ETF", "fund") and not share_class(m) and asked < top:
+                asked += 1
+                try:
+                    paid = self.payouts(m.symbol)
+                except Exception as exc:  # unknown: no label, rather than a guess
+                    log.debug("payouts of %s unknown: %s", m.symbol, exc)
+                    paid = None
+                if paid:
+                    m = replace(m, share="Dist")
+            out.append(m)
+        return out
 
     def browse(self, category_key: str) -> list[SymbolMatch]:
         """Every symbol a source lists without a query (only the crypto pairs do); slow the first time."""
@@ -281,8 +382,116 @@ class SymbolSearch:
         return out
 
     def _ranked(self, query: str, matches: list[SymbolMatch]) -> list[SymbolMatch]:
-        scored = [(r, i, m) for i, m in enumerate(matches) if (r := rank(query, m)) is not None]
+        scored = [(r, i, m) for i, m in enumerate(matches) if (r := score(query, m)) is not None]
         return [m for _, _, m in sorted(scored, key=lambda t: t[:2])]  # stable: source order breaks ties
+
+
+def _unique(matches: list[SymbolMatch]) -> list[SymbolMatch]:
+    """The first match of each symbol (an ISIN's listing can come from OpenFIGI and Yahoo)."""
+    seen: set[str] = set()
+    return [m for m in matches if not (m.symbol in seen or seen.add(m.symbol))]
+
+
+def _fund_class(m: SymbolMatch) -> str:
+    """A key shared by the listings of one ETF or fund share class: the name without the
+    currency and exchange noise Yahoo adds, and the class."""
+    name = re.sub(r"\b(?:USD|EUR|GBP|CHF)\b|[^a-z0-9 ]", " ", m.name.lower())
+    name = re.sub(r"\b(?:acc|accumulating|dist|distributing|ac|di|a|d)\b", " ", name)
+    return " ".join(name.split()[:6]) + "|" + share_class(m)
+
+
+def _classes_first(matches: list[SymbolMatch]) -> list[SymbolMatch]:
+    """Each ETF/fund share class once before a second listing of the same class (#263), so five
+    exchange listings of the Acc class don't hide the Dist class; stocks keep their order."""
+    seen: set[str] = set()
+    first, later = [], []
+    for m in matches:
+        if m.kind not in ("ETF", "fund") or not m.name:
+            first.append(m)
+            continue
+        key = _fund_class(m)
+        (later if key in seen else first).append(m)
+        seen.add(key)
+    return first + later
+
+
+#: OpenFIGI exchange codes the app's data covers -> (Yahoo suffix, display name); euro venues
+#: first, Xetra first, as the ISIN lookup ranks them (``isin.EURO_VENUES``)
+FIGI_VENUES = {"GY": (".DE", "XETRA"), "GF": (".F", "Frankfurt"), "GS": (".SG", "Stuttgart"),
+               "GM": (".MU", "Munich"), "GD": (".DU", "Düsseldorf"), "GB": (".BE", "Berlin"),
+               "GH": (".HM", "Hamburg"), "GI": (".HA", "Hanover"), "FP": (".PA", "Paris"),
+               "NA": (".AS", "Amsterdam"), "IM": (".MI", "Milan"), "BB": (".BR", "Brussels"),
+               "SM": (".MC", "Madrid"), "PL": (".LS", "Lisbon"), "AV": (".VI", "Vienna"),
+               "FH": (".HE", "Helsinki"), "ID": (".IR", "Dublin"), "US": ("", "US")}
+_FIGI_KINDS = {"Common Stock": "stock", "ADR": "stock", "Preference": "stock", "ETP": "ETF",
+               "Mutual Fund": "fund", "Open-End Fund": "fund", "Closed-End Fund": "fund"}
+#: listings offered per security: the best euro venues and the US line are enough to pick from
+FIGI_MAX = 3
+
+
+#: symbols last built from OpenFIGI's names, so an ISIN search can give them Yahoo's name instead
+_FIGI_SEEN: set[str] = set()
+_UPPER_WORDS = {"SE", "AG", "NV", "SA", "PLC", "ETF", "UCITS", "USD", "EUR", "GBP", "MSCI", "FTSE",
+                "S&P", "ADR", "KGAA", "SPA", "ASA", "AB", "OYJ", "II", "III", "ETC", "ETN"}
+
+
+_TITLE_WORDS = {"INC", "LTD", "CO", "THE", "AND", "OF", "NEW", "ONE", "ALL"}
+
+
+def _figi_name(name: str) -> str:
+    """OpenFIGI writes names in capitals: ``SAP SE`` stays (short words read as initials),
+    ``APPLE INC`` reads ``Apple Inc``."""
+    return " ".join(w if w in _UPPER_WORDS or (len(w) <= 3 and w not in _TITLE_WORDS) else w.title()
+                    for w in name.split())
+
+
+def yahoo_paid_dividends(symbol: str, timeout: float = 3.0) -> bool | None:
+    """Whether ``symbol`` paid a dividend in the last year (Yahoo's chart events); None: unknown."""
+    import requests
+
+    resp = requests.get(f"https://query2.finance.yahoo.com/v8/finance/chart/{symbol}",
+                        params={"range": "1y", "interval": "1mo", "events": "div"},
+                        headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
+    resp.raise_for_status()
+    result = (resp.json().get("chart") or {}).get("result") or []
+    if not result:
+        return None
+    return bool((result[0].get("events") or {}).get("dividends"))
+
+
+def figi_matches(payload: list, via: str) -> list[SymbolMatch]:
+    """OpenFIGI's listings of one identifier as matches: Xetra and the other euro venues, then the
+    US line (``FIGI_VENUES``), at most :data:`FIGI_MAX`; OpenFIGI's names, title-cased."""
+    data = payload[0].get("data") if payload and isinstance(payload[0], dict) else None
+    rows = [d for d in data or []
+            if isinstance(d, dict) and d.get("ticker") and d.get("exchCode") in FIGI_VENUES]
+    order = list(FIGI_VENUES)
+    rows.sort(key=lambda d: order.index(d["exchCode"]))
+    out = []
+    for d in rows:
+        suffix, exchange = FIGI_VENUES[d["exchCode"]]
+        symbol = d["ticker"].replace("/", "-") + suffix
+        name = _figi_name(d.get("name") or "")
+        _FIGI_SEEN.add(symbol)
+        kind = (_FIGI_KINDS.get(d.get("securityType") or "")
+                or _FIGI_KINDS.get(d.get("securityType2") or "", ""))
+        out.append(SymbolMatch(symbol, name, exchange, kind or "stock", via))
+    return _unique(out)[:FIGI_MAX]
+
+
+def openfigi_search(query: str) -> list[SymbolMatch]:
+    """The listings of the ISIN or WKN ``query`` (#263); ``[]`` for any other query. Raises when
+    OpenFIGI can't be reached, so the search treats it as unavailable."""
+    from tradebot import isin as isin_mod
+
+    q = query.strip().upper()
+    if is_isin(q):
+        id_type, via = "ID_ISIN", f"ISIN {q}"
+    elif is_wkn(q):
+        id_type, via = "ID_WERTPAPIER", f"WKN {q}"
+    else:
+        return []
+    return figi_matches(isin_mod.openfigi_mapping([q], id_type, timeout=3.0), via)
 
 
 def _crypto_source(cache: Path | None = None) -> Callable[[str], list[SymbolMatch]]:
@@ -324,10 +533,27 @@ def disk_symbol_search(local: Callable[[], Iterable[str]], cache_dir: Path | Non
     Shell completion and the GUI share the files in ``cache_dir`` (the cache folder's ``symbols/``);
     ``cache_dir=None`` (cache switched off) searches online every time.
     """
+    payouts = _remembered(yahoo_paid_dividends)
     if cache_dir is None:
-        return SymbolSearch(local, remote=[_crypto_source(), yahoo])
-    return SymbolSearch(local, remote=[_crypto_source(cache_dir / "crypto_pairs.json"),
-                                       cached_queries(yahoo, cache_dir / "yahoo_search.json")])
+        return SymbolSearch(local, remote=[openfigi_search, _crypto_source(), yahoo],
+                            payouts=payouts)
+    # an ISIN's or WKN's listings hardly change: a month in the cache
+    figi = cached_queries(openfigi_search, cache_dir / "openfigi.json", max_age=30 * 86400.0)
+    return SymbolSearch(local, remote=[figi, _crypto_source(cache_dir / "crypto_pairs.json"),
+                                       cached_queries(yahoo, cache_dir / "yahoo_search.json")],
+                        payouts=payouts)
+
+
+def _remembered(check: Callable[[str], bool | None]) -> Callable[[str], bool | None]:
+    """``check`` with its answers kept for the session (a failure is not kept)."""
+    known: dict[str, bool | None] = {}
+
+    def remembered(symbol: str) -> bool | None:
+        if symbol not in known:
+            known[symbol] = check(symbol)
+        return known[symbol]
+
+    return remembered
 
 
 cli_symbol_search = disk_symbol_search  # the shell completion's name for it

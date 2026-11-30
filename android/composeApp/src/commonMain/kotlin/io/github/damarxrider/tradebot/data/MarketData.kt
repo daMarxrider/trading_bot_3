@@ -46,7 +46,7 @@ fun createHttpClient(): HttpClient = HttpClient {
 
 /** The app's market data: the public sources behind an in-memory cache. */
 fun createMarketData(http: HttpClient): MarketData =
-    CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)))
+    CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http), figi = OpenFigiClient(http)))
 
 /**
  * [shown] with [latest] merged in (desktop `merge_candle`, for whole candles): a candle at a time already shown

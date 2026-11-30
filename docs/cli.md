@@ -190,6 +190,7 @@ TAB completes commands and options, algorithm and indicator names (plugins inclu
 the chosen algorithm with defaults and ranges, `-i name:param=`, `--members`, brokers, timeframes and fixed choices.
 Symbols complete by ticker, case-insensitively: your watchlists first, then crypto pairs (`sol` becomes `SOL/USDT`) and
 stocks/ETFs from Yahoo (`nvd` becomes `NVDA`). Shells match suggestions against what you typed, so unlike the GUI you
-can't find a ticker by company name here. The `tradebot` command must be on your `PATH` (an activated venv,
+can't find a ticker by company name here. An ISIN or WKN is the exception: TAB offers its listings (`865985` ->
+`APC.DE`); bash puts them in place of the typed word, fish and zsh may filter them out. The `tradebot` command must be on your `PATH` (an activated venv,
 `uv tool install`, or the standalone binary). Lookups are cached in the OS cache folder, so after the first TAB a
 completion takes about half a second.
