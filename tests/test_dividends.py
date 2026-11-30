@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 daMarxrider
+"""Dividends of the portfolio (#270): received, next and calendar dates.
+
+Synthetic data, no network."""
+
+from datetime import date, datetime, timedelta
+
+import pytest
+from typer.testing import CliRunner
+
+from tradebot import dividends as dv
+from tradebot import fundamentals as fund
+from tradebot.brokers.scalable_csv import is_scalable_export, parse_scalable
+from tradebot.brokers.stocks import ScalableCapitalBroker
+from tradebot.fundamentals import Event, Fundamentals, Snapshot
+
+#: Scalable's export format (semicolons, comma decimals, dot thousands, newest first); made-up rows
+HEADER = (
+    "date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency"
+)
+EXPORT = "\ufeff" + HEADER + """
+2024-12-16;02:00:00;Executed;D5;Acme Corp;Cash;Distribution;US0000000001;;;1.234,50;0,00;-185,18;EUR
+2024-11-20;02:00:00;Executed;R1;Fund;Security;Reinvestment_Distribution;IE0000000002;0,5;20,00;-10,00;0,00;0,00;EUR
+2024-11-20;02:00:00;Executed;D4;Fund;Cash;Distribution;IE0000000002;;;10,00;0,00;0,00;EUR
+2024-09-16;02:00:00;Executed;D3;Acme Corp;Cash;Distribution;US0000000001;;;40,00;0,00;6,00;EUR
+2024-09-10;02:00:00;Pending;D9;Acme Corp;Cash;Distribution;US0000000001;;;99,00;0,00;0,00;EUR
+2024-06-17;02:00:00;Executed;D2;Acme Corp;Cash;Distribution;US0000000001;;;40,00;0,00;6,00;EUR
+2024-06-01;09:00:00;Executed;B1;Acme Corp;Security;Buy;US0000000001;100;30,00;-3.000,00;0,99;;EUR
+2023-12-15;02:00:00;Executed;D1;Acme Corp;Cash;Distribution;US0000000001;;;35,00;0,00;5,25;EUR
+2023-07-31;02:00:00;Executed;DEP;Deposit;Cash;Deposit;;;;5.000,00;0,00;;EUR
+"""
+
+
+def test_the_export_is_read_with_german_numbers_and_its_header_recognised():
+    rows = parse_scalable(EXPORT)
+    assert is_scalable_export(EXPORT)
+    assert not is_scalable_export("symbol,quantity\nAAPL,1\n")
+    first = rows[0]
+    assert (first.line, first.time, first.isin, first.amount, first.tax) == (
+        2,
+        datetime(2024, 12, 16, 2),
+        "US0000000001",
+        1234.5,
+        -185.18,
+    )
+    assert rows[5].shares is None and rows[6].shares == 100 and rows[6].amount == -3000.0
+
+
+def test_a_cell_that_is_not_a_number_names_its_line():
+    bad = EXPORT.replace("40,00;0,00;6,00", "forty;0,00;6,00", 1)
+    with pytest.raises(ValueError, match="Line 5: amount 'forty'"):
+        parse_scalable(bad)
+
+
+def test_only_executed_cash_distributions_count_as_received():
+    d = dv.distributions(parse_scalable(EXPORT))
+    # the pending one, the reinvestment (a buy of shares), the buy and the deposit are left out
+    assert [x.day for x in d] == [
+        date(2023, 12, 15),
+        date(2024, 6, 17),
+        date(2024, 9, 16),
+        date(2024, 11, 20),
+        date(2024, 12, 16),
+    ]
+    last = d[-1]
+    assert (last.gross, last.tax, last.net) == (1234.5, 185.18, pytest.approx(1049.32))
+
+
+def test_received_is_summed_by_year_month_and_holding():
+    d = dv.distributions(parse_scalable(EXPORT))
+    years = dv.received_by(d, "year")
+    assert [(r.key, r.count) for r in years] == [("2023", 1), ("2024", 4)]
+    assert years[1].gross == pytest.approx(40 + 40 + 10 + 1234.5)
+    assert years[1].tax == pytest.approx(6 + 6 + 185.18)
+    assert years[1].net == pytest.approx(years[1].gross - years[1].tax)
+    assert [r.key for r in dv.received_by(d, "month")] == [
+        "2023-12",
+        "2024-06",
+        "2024-09",
+        "2024-11",
+        "2024-12",
+    ]
+    holdings = dv.received_by(d, "holding")
+    assert [r.key for r in holdings] == ["Acme Corp", "Fund"], "largest net first"
+    assert holdings[0].count == 4
+    with pytest.raises(ValueError):
+        dv.received_by(d, "week")
+
+
+TODAY = date(2025, 3, 1)
+
+
+def snap(days_and_values, *, pay=None, currency="USD", symbol="ACME"):
+    events = [
+        Event(day, "dividend", f"Ex-dividend {v}" if v else "Ex-dividend", v)
+        for day, v in days_and_values
+    ]
+    return Snapshot(symbol, Fundamentals(currency=currency), events, dividend_pay=pay)
+
+
+QUARTERLY = [
+    (date(2024, 2, 9), 0.24),
+    (date(2024, 5, 10), 0.25),
+    (date(2024, 8, 12), 0.25),
+    (date(2024, 11, 8), 0.25),
+]
+
+
+def test_an_announced_ex_date_comes_with_its_payment_date_and_the_last_amount_when_it_has_none():
+    s = snap(
+        [*QUARTERLY, (date(2025, 2, 7), 0.25), (date(2025, 5, 9), None)], pay=date(2025, 5, 15)
+    )
+    n = dv.next_dividend(s, TODAY)
+    assert n == dv.NextDividend(date(2025, 5, 9), date(2025, 5, 15), 0.25, False)
+
+
+def test_a_payment_date_before_the_next_ex_date_is_the_last_payment_and_not_shown():
+    s = snap([*QUARTERLY, (date(2025, 3, 10), 0.26)], pay=date(2025, 2, 14))
+    assert dv.next_dividend(s, TODAY) == dv.NextDividend(date(2025, 3, 10), None, 0.26, False)
+
+
+def test_without_an_announcement_the_next_ex_date_is_estimated_from_the_gaps():
+    n = dv.next_dividend(snap(QUARTERLY), TODAY)
+    # gaps 91, 94, 88 days: median 91 -> 2024-11-08 + 91 = 2025-02-07, which has passed,
+    # + 91 = 2025-05-09
+    assert n == dv.NextDividend(date(2025, 5, 9), None, 0.25, True)
+
+
+def test_a_payer_that_stopped_or_has_paid_once_has_no_next_dividend():
+    assert dv.next_dividend(snap(QUARTERLY), date(2025, 9, 1)) is None  # 297 days > 2 x 91 + 30
+    assert dv.next_dividend(snap([(date(2024, 11, 8), 0.25)]), TODAY) is None
+    assert dv.next_dividend(snap([]), TODAY) is None
+
+
+def test_upcoming_lists_the_holdings_paying_within_the_horizon_with_the_expected_amount():
+    snaps = {
+        "ACME": snap(QUARTERLY),
+        "SOON": snap([(date(2025, 3, 5), 1.5)], symbol="SOON", currency="EUR"),
+        "NONE": snap([], symbol="NONE"),
+    }
+    up = dv.upcoming(
+        [("ACME", 10), ("SOON", 4), ("NONE", 1), ("MISSING", 1)], snaps, TODAY, days=30
+    )
+    assert [(u.symbol, u.amount, u.currency) for u in up] == [("SOON", 6.0, "EUR")]
+    assert [u.symbol for u in dv.upcoming([("ACME", 10), ("SOON", 4)], snaps, TODAY)] == [
+        "SOON",
+        "ACME",
+    ]
+
+
+def test_the_calendar_has_past_and_estimated_ex_dates_and_the_payment_date():
+    snaps = {
+        "ACME": snap(QUARTERLY),
+        "PAYS": snap([(date(2025, 3, 3), 0.5)], pay=date(2025, 3, 20), symbol="PAYS"),
+    }
+    rows = dv.calendar_rows(snaps, date(2024, 11, 1), date(2025, 6, 1), TODAY)
+    assert [(r.day, r.symbol, r.kind, r.estimated) for r in rows] == [
+        (date(2024, 11, 8), "ACME", "ex", False),
+        (date(2025, 3, 3), "PAYS", "ex", False),
+        (date(2025, 3, 20), "PAYS", "pay", False),
+        (date(2025, 5, 9), "ACME", "ex", True),
+    ]
+    assert rows[-1].label == "Ex-dividend 0.25 USD (estimated)"
+    assert rows[2].label == "Dividend paid 0.5 USD"
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+    path = tmp_path / "config.toml"
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(path))
+    return path
+
+
+def test_the_payment_date_survives_the_cache(config):
+    raw = {
+        "info": {"longName": "Acme", "dividendRate": 1.0, "currentPrice": 50.0},
+        "dividends": {date(2024, 11, 8): 0.25},
+        "ex_dividend": date(2025, 5, 9),
+        "dividend_date": date(2025, 5, 15),
+    }
+    assert fund.load("ACME", lambda s: raw).dividend_pay == date(2025, 5, 15)
+    assert fund.load("ACME", lambda s: pytest.fail("served from the cache")).dividend_pay == date(
+        2025, 5, 15
+    )
+
+
+def test_the_scalable_broker_reads_the_received_dividends_from_its_transactions_file(tmp_path):
+    assert ScalableCapitalBroker().distributions() == []
+    f = tmp_path / "transactions.csv"
+    f.write_text(EXPORT, encoding="utf-8")
+    assert len(ScalableCapitalBroker({"transactions_csv": str(f)}).distributions()) == 5
+    with pytest.raises(FileNotFoundError, match="transactions_csv"):
+        ScalableCapitalBroker({"transactions_csv": str(tmp_path / "gone.csv")}).distributions()
+
+
+def _offline_cli(monkeypatch, snaps):
+    from tradebot import data, portfolio
+    from tradebot.portfolio import DividendInfo
+
+    class Engine:
+        def latest_price(self, symbol):
+            return 50.0
+
+    real = portfolio.build_portfolio
+    monkeypatch.setattr(data, "MarketDataEngine", Engine)
+    monkeypatch.setattr(
+        portfolio,
+        "build_portfolio",
+        lambda pos, price: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
+    )
+    monkeypatch.setattr(
+        fund, "load_many", lambda symbols, *a, **k: {s: snaps[s] for s in symbols if s in snaps}
+    )
+
+
+def test_the_dividends_command_shows_income_received_and_upcoming(config, tmp_path, monkeypatch):
+    from tradebot.cli.main import app
+
+    holdings, tx = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text(
+        "symbol,quantity,avg_cost\nACME,10,40\nBTC/USDT,0.1,90000\n", encoding="utf-8"
+    )
+    tx.write_text(EXPORT, encoding="utf-8")
+    config.write_text(
+        f'[brokers.scalable]\nholdings_csv = "{holdings.as_posix()}"\n'
+        f'transactions_csv = "{tx.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    soon = date.today() + timedelta(days=10)
+    _offline_cli(
+        monkeypatch, {"ACME": snap([(date.today() - timedelta(days=80), 0.25), (soon, 0.3)])}
+    )
+    out = CliRunner().invoke(app, ["dividends", "--by", "year"], terminal_width=200)
+    assert out.exit_code == 0, out.output
+    assert "ACME" in out.output and "10.00" in out.output, "income per year: 10 shares x 1.0"
+    assert "2024" in out.output and "1,324.50" in out.output, "the year's gross received"
+    assert out.output.count(f"{soon:%Y-%m-%d}") == 2, "in full in the income table and upcoming"
+    assert "3.00" in out.output, "expected: 10 x 0.3"
+    assert CliRunner().invoke(app, ["dividends", "--by", "week"]).exit_code != 0
+
+
+def test_calendar_dividends_lists_the_watchlist_stocks_dates(config, monkeypatch):
+    from tradebot import economic
+    from tradebot.cli.main import app
+
+    config.write_text('[watchlists]\nMain = ["ACME", "BTC/USDT"]\n', encoding="utf-8")
+    monkeypatch.setattr(economic, "load", lambda *a, **k: [])
+    soon = date.today() + timedelta(days=3)
+    _offline_cli(monkeypatch, {"ACME": snap([(soon, 0.3)], pay=soon + timedelta(days=7))})
+    out = CliRunner().invoke(app, ["calendar", "--dividends"], terminal_width=200)
+    assert out.exit_code == 0, out.output
+    assert f"{soon:%Y-%m-%d}" in out.output and "ex-dividend" in out.output
+    assert f"{soon + timedelta(days=7):%Y-%m-%d}" in out.output and "payment" in out.output
+    assert "BTC/USDT" not in out.output

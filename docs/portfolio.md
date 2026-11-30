@@ -32,6 +32,29 @@ tradebot positions --broker kucoin      # balances at one broker
 Scalable Capital and Trade Republic have no trading API: their holdings come from a CSV
 (`symbol,quantity,avg_cost`), set with `holdings_csv` under `[brokers.scalable]`.
 
+## Dividends
+
+`tradebot dividends` shows three tables for the stocks you hold:
+
+| Table | What it shows |
+|---|---|
+| Dividend income | Per holding: current yield, trailing yield, yield on cost, expected income per year, the next ex-dividend date and the payment expected then (shares × the amount per share) |
+| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net |
+| Upcoming | The ex-dividend dates of the next `--days` days (default 90), with the payment date when it's announced |
+
+Received needs the broker's transactions. For Scalable Capital, export them in the web broker (Transactions,
+Export CSV) and set the file as `transactions_csv` under `[brokers.scalable]`. The cash `Distribution` rows count;
+reinvested distributions buy shares and aren't counted a second time. Tax is the export's `tax` column.
+
+The next ex-dividend date is the one Yahoo Finance announces. Without one, it's estimated from the payment history
+(the last ex-date plus the median gap between the last five) and marked `~`; a stock whose last dividend is more than
+two such gaps old has stopped paying and shows none. The amount per share is the announced one, else the last paid.
+
+```sh
+tradebot dividends --by month
+tradebot dividends --broker scalable --days 365
+```
+
 ## Analytics
 
 Below the table, **Analyze** (and `tradebot portfolio-analytics`) adds four views. Load the portfolio first.

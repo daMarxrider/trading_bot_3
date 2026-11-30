@@ -50,6 +50,19 @@ the calendar grows while you use the app. A feed entry replaces the scheduled on
 `~` dates are rules, not announcements: a shutdown or holiday can move them. CPI dates have no rule and appear when
 the feed lists them.
 
+### Dividend dates
+
+`--dividends` adds a second table with the dividend dates of the stocks in your watchlists, and of the holdings of
+the brokers given with `--broker`:
+
+```sh
+tradebot calendar --dividends --days 60 --back 30 --broker scalable
+```
+
+It lists every ex-dividend date in the period with the amount per share, the payment date Yahoo Finance announces,
+and, for a regular payer without an announced date, the estimated next ex-date (marked `~`): the last ex-date plus
+the median gap between the last five. See [Portfolio](portfolio.md#dividends) for the dividends of your holdings.
+
 ### On the chart
 
 With the **Events** button on, high-impact events are marked above the candles: **R** rate decision, **C** CPI,

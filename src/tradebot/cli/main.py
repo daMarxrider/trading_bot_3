@@ -2010,6 +2010,85 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
 
 
+@app.command()
+def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggregate",
+                                                       autocompletion=complete.brokers)] = ["scalable"],
+              by: Annotated[str, typer.Option(help="Group the dividends received by year, month or holding",
+                                              autocompletion=complete.choices(("year", ""), ("month", ""),
+                                                                              ("holding", "")))] = "year",
+              days: Annotated[int, typer.Option(help="Upcoming dividends within this many days")] = 90):
+    """Dividends of the portfolio (#270): income and yields per holding, the dividends received, and the upcoming
+    ex-dividend dates with the expected payments.
+
+    Received needs the broker's transaction export: Scalable Capital's (web broker, Transactions, Export CSV) set
+    with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated from the payment
+    history, not announced."""
+    from tradebot import dividends as dv
+    from tradebot import fundamentals
+    from tradebot.core.models import AssetClass
+    from tradebot.data import MarketDataEngine
+    from tradebot.portfolio import build_portfolio
+
+    if by not in ("year", "month", "holding"):
+        raise typer.BadParameter("use year, month or holding", param_hint="--by")
+    engine = MarketDataEngine()
+    positions_ = _positions(broker, engine)
+    with console.status("pricing holdings and fetching their dividends ..."):
+        pf = build_portfolio(positions_, engine.latest_price)
+        stocks = [h for h in pf.holdings if h.asset_class is AssetClass.STOCK]
+        snaps = fundamentals.load_many([h.symbol for h in stocks if fundamentals.supported(h.symbol)])
+    pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
+    nexts = {u.symbol: u for u in dv.upcoming([(h.symbol, h.quantity) for h in stocks], snaps, days=366)}
+    t = Table(title="dividend income")
+    for c in ("symbol", "shares", "yield", "trailing", "YoC", "income/yr", "next ex-date", "expected"):
+        t.add_column(c, justify="left" if c == "symbol" else "right", no_wrap=c == "next ex-date",
+                     min_width=11 if c == "next ex-date" else None)
+    for h in sorted(stocks, key=lambda h: -h.annual_income):
+        u = nexts.get(h.symbol)
+        t.add_row(h.symbol, f"{h.quantity:g}", pct(h.current_yield), pct(h.annual_yield), pct(h.yield_on_cost),
+                  f"{h.annual_income:,.2f}",
+                  f"{u.next.ex_day:%Y-%m-%d}" + ("~" if u.next.estimated else "") if u else "–",
+                  f"{u.amount:,.2f}" if u and u.amount else "–")
+    console.print(t)
+    console.print(f"income/yr [bold]{pf.annual_income:,.2f}[/] · yield {pct(pf.current_yield)} · "
+                  f"trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+
+    received = []
+    for name in broker:
+        b = create_broker(name, data=engine)
+        if hasattr(b, "distributions"):
+            try:
+                received += b.distributions()
+            except (OSError, ValueError) as exc:
+                console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
+    if received:
+        r = Table(title=f"dividends received by {by}")
+        for c in (by, "payments", "gross", "tax", "net"):
+            r.add_column(c, justify="left" if c == by else "right")
+        for row in dv.received_by(received, by):
+            r.add_row(row.key, str(row.count), f"{row.gross:,.2f} {row.currency}", f"{row.tax:,.2f}",
+                      f"[bold]{row.net:,.2f}[/]")
+        console.print(r)
+    else:
+        console.print("[dim]dividends received: set transactions_csv under [brokers.scalable] to Scalable's "
+                      "transaction export[/]")
+
+    soon = [u for u in nexts.values() if (u.next.ex_day - pd.Timestamp.now().date()).days <= days]
+    if soon:
+        up = Table(title=f"upcoming dividends (next {days} days)")
+        for c in ("ex-date", "paid", "symbol", "per share", "shares", "expected"):
+            up.add_column(c, justify="left" if c in ("ex-date", "paid", "symbol") else "right")
+        for u in sorted(soon, key=lambda u: u.next.ex_day):
+            n = u.next
+            up.add_row(f"{n.ex_day:%Y-%m-%d}" + ("~" if n.estimated else ""),
+                       f"{n.pay_day:%Y-%m-%d}" if n.pay_day else "–", u.symbol,
+                       f"{n.per_share:.4g} {u.currency}".strip() if n.per_share else "–", f"{u.shares:g}",
+                       f"{u.amount:,.2f}" if u.amount else "–")
+        console.print(up)
+    else:
+        console.print(f"[dim]no ex-dividend dates in the next {days} days[/]")
+
+
 @app.command("portfolio-analytics")
 def portfolio_analytics(
     broker: Annotated[list[str], typer.Option(help="Broker(s) to aggregate",
@@ -2309,12 +2388,17 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
                                                  autocompletion=complete.choices(("low", "all"), ("medium", "medium+"),
                                                                                  ("high", "high only")))] = "high",
              country: Annotated[Optional[str], typer.Option(help="Only this currency, e.g. USD or EUR")] = None,
-             refresh: Annotated[bool, typer.Option(help="Fetch the calendar again now")] = False):
+             refresh: Annotated[bool, typer.Option(help="Fetch the calendar again now")] = False,
+             dividends: Annotated[bool, typer.Option("--dividends", help="Also list the ex-dividend and payment "
+                                                     "dates of the watchlists' stocks and of --broker's holdings")] = False,
+             broker: Annotated[Optional[list[str]], typer.Option(help="With --dividends: also these brokers' holdings",
+                                                                 autocompletion=complete.brokers)] = None):
     """Economic calendar (#167): CPI, rate decisions, jobs data and other releases with their impact.
 
     From the free weekly feed of Forex Factory (this week; every fetch is kept, so the calendar grows) plus the
     Fed's 2026 decision days and the US jobs report rule (marked ~). Stay flat around them in a backtest with
-    ``tradebot backtest ... --flat-around-events 2``."""
+    ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and
+    announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~)."""
     from tradebot import economic
 
     if impact not in economic.IMPACTS:
@@ -2325,8 +2409,10 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
                                min_impact=impact)
     if country:
         events = [e for e in events if e.country.upper() == country.upper()]
+    if dividends:
+        _dividend_calendar(now - pd.Timedelta(days=back), now + pd.Timedelta(days=days), broker or [])
     if not events:
-        console.print("[yellow]no events in this period[/]")
+        console.print("[yellow]no economic events in this period[/]")
         return
     t = Table(title="economic calendar (UTC)")
     for col in ("time", "country", "impact", "event", "forecast", "previous"):
@@ -2335,6 +2421,35 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
         colour = {"high": "red", "medium": "yellow", "low": "dim"}[e.impact]
         t.add_row(f"{e.time:%Y-%m-%d %H:%M}" + ("~" if e.approx else ""), e.country, f"[{colour}]{e.impact}[/]",
                   e.title, e.forecast, e.previous)
+    console.print(t)
+
+
+def _dividend_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str]) -> None:
+    from tradebot import dividends as dv
+    from tradebot import fundamentals
+    from tradebot.config import watchlists
+    from tradebot.data import MarketDataEngine
+
+    held = [p.symbol for p in _positions(brokers, MarketDataEngine())] if brokers else []
+    symbols = [s for s in dict.fromkeys(held + [s for w in watchlists().values() for s in w])
+               if fundamentals.supported(s)]
+    if not symbols:
+        console.print("[yellow]no stocks in the watchlists or holdings for the dividend dates[/]")
+        return
+    with console.status(f"fetching the dividends of {len(symbols)} stocks ..."):
+        snaps = fundamentals.load_many(symbols)
+    rows = dv.calendar_rows(snaps, start.date(), end.date())
+    if not rows:
+        console.print("[yellow]no dividend dates in this period[/]")
+        return
+    t = Table(title="dividend dates")
+    for col in ("day", "symbol", "event", "per share"):
+        t.add_column(col, justify="right" if col == "per share" else "left")
+    for r in rows:
+        what = "ex-dividend" if r.kind == "ex" else "payment"
+        t.add_row(f"{r.day:%Y-%m-%d}" + ("~" if r.estimated else ""), r.symbol,
+                  f"[bold]{what}[/]" if r.day >= pd.Timestamp.now().date() else f"[dim]{what}[/]",
+                  f"{r.per_share:.4g} {r.currency}".strip() if r.per_share else "–")
     console.print(t)
 
 

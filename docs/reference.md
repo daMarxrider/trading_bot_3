@@ -58,6 +58,7 @@ password = "..."                # KuCoin API passphrase
 
 [brokers.scalable]
 holdings_csv = "~/finance/scalable.csv"   # columns: symbol,quantity,avg_cost
+transactions_csv = "~/finance/scalable-transactions.csv"   # Scalable's transaction export: dividends received
 
 [brokers.paper]
 starting_balance = 10000

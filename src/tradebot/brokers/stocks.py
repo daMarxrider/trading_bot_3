@@ -79,6 +79,22 @@ class ScalableCapitalBroker(HoldingsFileBroker):
     name = "scalable"
     title = "Scalable Capital"
     asset_classes = frozenset({AssetClass.STOCK})
+    credential_keys = ("holdings_csv", "transactions_csv")
+
+    def distributions(self) -> list:
+        """The dividends received (#270), from Scalable's transaction export set with
+        ``brokers.scalable.transactions_csv``; empty when that isn't set."""
+        from tradebot.brokers.scalable_csv import read_scalable
+        from tradebot.dividends import distributions
+
+        path = self.credentials.get("transactions_csv")
+        if not path:
+            return []
+        path = Path(path).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"{self.name}: the transactions file {path} does not exist; fix "
+                                    f"brokers.{self.name}.transactions_csv in the config")
+        return distributions(read_scalable(path))
 
 
 class TradeRepublicBroker(HoldingsFileBroker):
