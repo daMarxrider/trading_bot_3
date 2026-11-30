@@ -109,6 +109,8 @@ fun CandleChart(
     zones: List<ZoneBand> = emptyList(),
     shades: List<ShadeRun> = emptyList(),
     focusTime: Long? = null,
+    /** Volume bars along the bottom of the price pane (the chart's Volume setting). */
+    volume: Boolean = true,
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -255,7 +257,7 @@ fun CandleChart(
         if (candles.isEmpty()) return@Canvas
         drawn[0] = drawChart(
             candles, timeframe, vp, overlays, panes, paneShare, cross, colors, measurer, axisStyle, tagStyle, crossStyle,
-            style, log, if (autoFit) null else manual, markers, labels, zones, shades,
+            style, log, if (autoFit) null else manual, markers, labels, zones, shades, volume,
         )
         val scale = drawn[0]
         if (drawings != null && scale != null && style !is PriceStyle.Percent) {
@@ -288,13 +290,14 @@ private fun DrawScope.drawChart(
     labels: List<ChartLabel>,
     zones: List<ZoneBand>,
     shades: List<ShadeRun>,
+    volume: Boolean,
 ): PriceScale? {
     val plotW = size.width - AXIS_WIDTH.toPx()
     val timeAxis = size.height - TIME_AXIS_HEIGHT.toPx()
     val layout = paneLayout(timeAxis, panes.size, PANE_GAP.toPx(), paneShare)
     val bottom = layout[0].bottom
     // Renko bricks and ratios have no volume: the price gets that room
-    val volumeH = if (candles.any { it.volume > 0 }) bottom * VOLUME_SHARE else 0f
+    val volumeH = if (volume && candles.any { it.volume > 0 }) bottom * VOLUME_SHARE else 0f
     val top = 8.dp.toPx()
     val priceBottom = bottom - volumeH - 4.dp.toPx()
     if (plotW <= 0f || priceBottom <= top) return null

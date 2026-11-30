@@ -105,6 +105,11 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
                     }
                 }
             }
+            SwitchRow(
+                "Volume along the bottom",
+                "Volume bars under the candles, in the price pane. For volume in a pane of its own, add the Volume indicator.",
+                settings.volumeOverlay,
+            ) { settings.chooseVolumeOverlay(it) }
             SubHeader("Data")
             SwitchRow(
                 "Live candle",

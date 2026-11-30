@@ -185,6 +185,7 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
                     }
                 }
             }
+            EquityAndHistory(state, r)
             r.permutation?.let { p ->
                 Text("Shuffled prices: ${p.shuffled.size} runs, p = ${formatFixed(p.p, 2)} on the ${p.part} part (small is good: the rule found more than noise does).", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.secondary)
             }
@@ -233,5 +234,40 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
             confirmButton = { TextButton(onClick = { err = state.save(name, ""); if (err == null) saving = false }, enabled = name.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton(onClick = { saving = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The evolved rule's equity per part (each continuing the one before) and the best score per generation (desktop). */
+@Composable
+private fun EquityAndHistory(state: EvolveState, r: EvolutionResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val symbols = r.reports.map { it.symbol }
+    val shown = state.shownSymbol?.takeIf { it in symbols } ?: symbols.firstOrNull() ?: return
+    val report = r.reports.first { it.symbol == shown }
+    val partColors = mapOf("train" to colors.series[0], "validation" to colors.series[1], "test" to colors.series[2])
+    androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { SubHeader("Equity" + if (symbols.size > 1) " · $shown" else "") }
+        Text("Log", color = colors.muted, style = type.label)
+        androidx.compose.material3.Switch(checked = state.logScale, onCheckedChange = { state.chooseLog(it) }, modifier = Modifier.padding(start = 6.dp))
+    }
+    if (symbols.size > 1) io.github.damarxrider.tradebot.backtest.ChipRow(symbols, symbols.indexOf(shown)) { state.shownSymbol = symbols[it] }
+    val curves = remember(report) { chainedEquity(report) }
+    io.github.damarxrider.tradebot.backtest.Legend(curves.map { (p, _) -> p to partColors.getValue(p) })
+    io.github.damarxrider.tradebot.ui.LineChart(
+        curves.map { (p, eq) -> eq to partColors.getValue(p) },
+        Modifier.fillMaxWidth().height(180.dp),
+        description = "Equity of the evolved rule: training, then validation, then test",
+        labelWidth = 56.dp,
+        log = state.logScale,
+    )
+    if (r.history.size > 1) {
+        SubHeader("Best ${r.objective.label} per generation")
+        val train = r.history.map { it.first }.toDoubleArray()
+        val valid = r.history.map { it.second }
+        val series = listOf(train to partColors.getValue("train")) +
+            if (valid.all { it != null }) listOf(valid.map { it!! }.toDoubleArray() to partColors.getValue("validation")) else emptyList()
+        io.github.damarxrider.tradebot.backtest.Legend(listOf("training" to partColors.getValue("train")) + if (series.size > 1) listOf("validation" to partColors.getValue("validation")) else emptyList())
+        io.github.damarxrider.tradebot.ui.LineChart(series, Modifier.fillMaxWidth().height(120.dp), description = "Best score per generation")
     }
 }

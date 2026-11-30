@@ -285,13 +285,18 @@ private fun ReportView(state: BacktestState, r: BacktestReport, modifier: Modifi
                     ),
                 )
                 state.note?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = LocalTradebotType.current.secondary) }
-                Legend(listOf("Strategy" to colors.series[3], "Buy & hold" to colors.series[0], "Monthly investing" to colors.muted))
+                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Legend(listOf("Strategy" to colors.series[3], "Buy & hold" to colors.series[0], "Monthly investing" to colors.muted)) }
+                    Text("Log", color = colors.muted, style = LocalTradebotType.current.label)
+                    androidx.compose.material3.Switch(checked = state.logScale, onCheckedChange = { state.chooseLog(it) }, modifier = Modifier.padding(start = 6.dp))
+                }
                 LineChart(
                     listOf(r.result.equity to colors.series[3], r.buyHold.equity to colors.series[0], r.monthly.equity to colors.muted),
                     Modifier.fillMaxWidth().height(200.dp),
                     dashed = setOf(2),
                     description = "Equity of the strategy, buy and hold, and monthly investing",
                     labelWidth = 56.dp,
+                    log = state.logScale,
                 )
                 Text(
                     "${formatTime(r.candles.first().time, TimeStyle.Date)} – ${formatTime(r.candles.last().time, TimeStyle.Date)} · " +

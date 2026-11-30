@@ -305,7 +305,7 @@ fun ChartPage(
             Legend(
                 legendSeries(priceStyle, overlays),
                 note = legendNote(chartType, settings.versus, symbol),
-                volume = chartType != ChartType.Renko && divisor == null,
+                volume = settings.volumeOverlay && chartType != ChartType.Renko && divisor == null,
                 onAdd = { studies.sheetOpen = true },
                 onLayers = { studies.listOpen = true },
                 onOptions = { settings.sheetOpen = true },
@@ -334,6 +334,7 @@ fun ChartPage(
                         labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels + signalLabels,
                         zones = if (chartType.hidesOverlays) emptyList() else layers.zones,
                         shades = if (chartType.hidesOverlays) emptyList() else layers.shades,
+                        volume = settings.volumeOverlay,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)

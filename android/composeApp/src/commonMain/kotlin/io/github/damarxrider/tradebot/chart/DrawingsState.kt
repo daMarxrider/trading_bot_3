@@ -36,7 +36,14 @@ class DrawingsState(private val store: DrawingStore) {
     /** The tool rail is shown. */
     var railOpen by mutableStateOf(false)
     var tool by mutableStateOf<DrawTool?>(null)
-    var magnet by mutableStateOf(false)
+    /** Snap points to the candle's open, high, low or close; remembered (desktop `chart.magnet`). */
+    var magnet by mutableStateOf(store.magnet())
+        private set
+
+    fun chooseMagnet(on: Boolean) {
+        magnet = on
+        store.saveMagnet(on)
+    }
     var selected by mutableStateOf<Int?>(null)
         private set
 
