@@ -46,7 +46,6 @@ import io.github.damarxrider.tradebot.formatTime
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
-import io.github.damarxrider.tradebot.ui.formatAmount
 
 /** The stocks whose company dates the Calendar shows: their snapshots, and the shares held (absent for a watched stock). */
 data class CompanySymbols(val snapshots: Map<String, Snapshot>, val held: Map<String, Double>)
@@ -140,7 +139,11 @@ fun CalendarPage(state: CalendarState, modifier: Modifier = Modifier, onOpenAt: 
         if (state.events != null && rows.isEmpty()) {
             Text("Nothing in this period.", Modifier.padding(16.dp), color = colors.muted, style = type.secondary)
         }
-        LazyColumn(Modifier.weight(1f)) {
+        // the company rows arrive after the releases; without this the list would keep the first release in view and
+        // hide today's company dates above it
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(state.company, state.events) { listState.scrollToItem(0) }
+        LazyColumn(Modifier.weight(1f), state = listState) {
             rows.groupBy { formatTime(it.time, TimeStyle.Date) }.forEach { (day, items) ->
                 item(key = "d$day") {
                     Text(day, Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), color = colors.accent, style = type.tab)
@@ -208,7 +211,7 @@ private fun CompanyRow(c: CompanyDate, shares: Double?, onClick: () -> Unit) {
             val what = when (c.kind) { "earnings" -> "earnings"; "pay" -> "dividend paid"; else -> "ex-dividend" }
             Text("${c.symbol} $what" + if (c.estimated) "~" else "", color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
             val per = c.perShare?.let { "${FundamentalsParser.formatG(it, 4)} ${c.currency}".trimEnd() }
-            val whose = if (shares != null) "${formatAmount(shares)} held" else "watchlist"
+            val whose = if (shares != null) "${FundamentalsParser.formatG(shares)} held" else "watchlist"
             val detail = when {
                 earnings || per == null -> whose
                 shares != null -> "$per · $whose → ${moneyIn(shares * (c.perShare ?: 0.0), c.currency)}"

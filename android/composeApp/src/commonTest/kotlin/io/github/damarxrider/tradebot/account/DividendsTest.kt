@@ -51,6 +51,17 @@ class DividendsTest {
     }
 
     @Test
+    fun theDividendRateFallsBackToTheLastYearsPaymentsAsOnTheDesktop() {
+        val etf = snaps.getValue("QTR") // no rate from Yahoo: paid 0.24 + 0.25 + 0.25 + 0.25 in the year to 2024-12-31
+        assertEquals(DividendInfo(0.99, 0.99), dividendInfo(etf, d("2024-12-31")).let { DividendInfo(round9(it.forwardAnnual), round9(it.trailingAnnual)) })
+        assertEquals(0.75, dividendInfo(etf, d("2025-02-09")).trailingAnnual, 1e-12, "a year to the day: 9 Feb 2024 is out")
+        val rated = etf.copy(fundamentals = Fundamentals(currency = "USD", dividendRate = 1.04))
+        assertEquals(1.04, dividendInfo(rated, d("2024-12-31")).forwardAnnual, "Yahoo's rate when it has one")
+    }
+
+    private fun round9(v: Double) = kotlin.math.round(v * 1e9) / 1e9
+
+    @Test
     fun storedDistributionsComeBackAsTheyWere() {
         assertEquals(dists, readDistributions(writeDistributions(dists)))
         assertEquals(emptyList(), readDistributions(null))

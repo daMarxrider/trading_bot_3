@@ -43,7 +43,6 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.SubHeader
-import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatFixed
 
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -198,7 +197,7 @@ private fun UpcomingRow(u: Upcoming, onClick: () -> Unit) {
                 Text(u.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
                 Text(" ex-dividend", color = colors.muted, style = type.body, maxLines = 1)
             }
-            val per = n.perShare?.let { "${FundamentalsParser.formatG(it, 4)} ${u.currency} × ${formatAmount(u.shares)}" } ?: "amount unknown"
+            val per = n.perShare?.let { "${FundamentalsParser.formatG(it, 4)} ${u.currency} × ${FundamentalsParser.formatG(u.shares)}" } ?: "amount unknown"
             val pay = n.payDay?.let { "paid ${it.day} ${MONTHS[it.month - 1]}" } ?: if (n.estimated) "estimated" else "pay date not announced"
             Text("$per · $pay", color = colors.muted, style = type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }

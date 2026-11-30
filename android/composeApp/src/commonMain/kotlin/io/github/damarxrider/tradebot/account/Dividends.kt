@@ -20,6 +20,17 @@ import kotlin.math.round
  * android/tools/dividend_goldens.py.
  */
 
+/**
+ * A stock's dividend per share as the desktop's `yf_dividends` has it: trailing = the dividends paid in the year up to
+ * [today] (from the payment history), forward = Yahoo's dividend rate, else the trailing one (ETFs often have no rate).
+ */
+fun dividendInfo(snap: Snapshot, today: Day): DividendInfo {
+    val yearAgo = if (today.month == 2 && today.day == 29) Day(today.year - 1, 2, 28) else Day(today.year - 1, today.month, today.day)
+    val trailing = snap.events.filter { it.kind == "dividend" && it.day > yearAgo && it.day <= today }.sumOf { it.value ?: 0.0 }
+    val forward = snap.fundamentals.dividendRate?.takeIf { it != 0.0 } ?: trailing
+    return DividendInfo(forward, trailing)
+}
+
 /** Gaps (in days) used for the estimate of the next ex-date. */
 const val GAPS_USED = 4
 

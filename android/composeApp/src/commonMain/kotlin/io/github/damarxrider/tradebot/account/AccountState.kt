@@ -165,9 +165,7 @@ class PortfolioState(
                     val q = isinOf[sym]?.let { byIsin[it] } ?: quotes[sym]
                     q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
                 },
-                dividends = { sym ->
-                    fundamentals?.load(sym)?.fundamentals?.let { f -> DividendInfo(f.dividendRate ?: 0.0, f.trailingDividendRate ?: 0.0) } ?: DividendInfo()
-                },
+                dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
             )
             summary = s
             missing = miss
