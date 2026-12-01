@@ -120,7 +120,7 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 val brokers = s?.holdings?.map { it.broker }?.distinct()?.size ?: 0
                 Text("Total · $brokers broker${if (brokers == 1) "" else "s"}", color = colors.muted, style = type.label)
                 val shown = state.shown
-                Text(money(shown.sumOf { it.value }), color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+                Text(money(shown.sumOf { it.value } + state.shownCash), color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
                 val day = PortfolioSummary(shown).dayChange
                 val total = shown.sumOf { it.value }
                 if (total > 0 && day != 0.0) {
@@ -179,6 +179,20 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 Column(horizontalAlignment = Alignment.End) {
                     Text(money(h.value), color = colors.text, style = type.listPrice)
                     if (h.changePercent != null) ChangeText(h.changePercent, decimals = 2, style = type.secondary) else Text("–", color = colors.muted, style = type.secondary)
+                }
+            }
+        }
+        if (state.shownCash > 0) {
+            // money from sold securities waiting on the account (#309): a line like a holding, with no chart to open
+            Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SymbolAvatar(CASH)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(CASH, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("On the account · ${brokerTitle(ManualBroker.Scalable.id)}", color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(money(state.shownCash), color = colors.text, style = type.listPrice)
+                    Text("–", color = colors.muted, style = type.secondary)
                 }
             }
         }
@@ -365,6 +379,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     "Difference" to { if (br != null) ChangeText((pr - br) * 100, decimals = 1, suffix = " pp", style = type.title.copy(fontWeight = FontWeight.SemiBold)) else Big("—") },
                     "Money-weighted, a year" to { p.summary.mwrAnnual?.let { BigChange(it) } ?: Big("—") },
                     "Invested" to { Big(money(p.summary.invested)) },
+                ) + (p.summary.cash?.let { c -> listOf<Pair<String, @Composable () -> Unit>>("Cash" to { Big(money(c)) }) } ?: emptyList()) + listOf<Pair<String, @Composable () -> Unit>>(
                     "Profit" to { ChangeText(p.summary.profit, decimals = 2, suffix = "", style = type.title.copy(fontWeight = FontWeight.SemiBold)) },
                 ) + restarted?.summary?.shadow.let { shadow ->
                     val s = restarted?.summary
@@ -379,7 +394,8 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     "Benchmark ${state.period.label}" to "What ${state.benchmark} returned over the same period.",
                     "Difference" to "Your return minus the benchmark's, in percentage points (pp).",
                     "Money-weighted, a year" to "Your yearly return on the money while it was invested (XIRR). Unlike time-weighted, it rewards buying before rises.",
-                    "Invested" to "The money put in, minus the money taken out.",
+                    "Invested" to "The money put in, minus the money taken out. With a transaction export that is the deposits less the withdrawals: buying and selling inside the account doesn't count.",
+                    "Cash" to "Money on the account that isn't in a security, such as the proceeds of a sale. It is part of the value.",
                     "Profit" to "Today's value minus the money invested.",
                     "Same money in ${state.benchmark}" to "What your deposits would be worth now had each gone into ${state.benchmark} on its day.",
                     "Ahead of it" to "Your value minus that of the same money in ${state.benchmark}.",
@@ -387,10 +403,22 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                 ),
             )
             Text(
-                "Rebuilt from the journal's fills: the quantity held each day at that day's close. Time-weighted return leaves out when money went in; money-weighted rewards good timing. " +
+                (if (p.summary.cash != null) "Rebuilt from the transaction export: the quantity held each day at that day's close, plus the cash on the account, so selling into cash leaves the value unchanged. Only deposits and withdrawals are money going in or out. "
+                else "Rebuilt from the journal's fills: the quantity held each day at that day's close. ") + "Time-weighted return leaves out when money went in; money-weighted rewards good timing. " +
                     "The same money in ${state.benchmark}: every buy invested in it on its day, every sale taken out of it; a period starts with the value then as the first deposit.",
                 Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label,
             )
+            // how prices were made and what is doubtful (#309): quiet, so a data problem is seen without shouting
+            val notes = state.priceNotes
+            if (notes.isNotEmpty()) {
+                Tip("Positions without a usable close are valued at their last trade price; products priced by their coin and prices that look off are listed too.", title = "Prices") {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        (notes.take(5) + if (notes.size > 5) listOf("and ${notes.size - 5} more") else emptyList()).forEach {
+                            Text(it, color = colors.muted, style = type.label)
+                        }
+                    }
+                }
+            }
         }
         state.risk?.let { risk ->
             SubHeader("Risk share")

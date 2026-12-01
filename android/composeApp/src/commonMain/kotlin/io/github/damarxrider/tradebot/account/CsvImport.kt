@@ -141,6 +141,8 @@ class ScalableImport(val rows: List<ScalableRow>) {
     val unknown: List<ScalableRow> = executed.filter { effectOf(it) == Effect.Unknown }
     /** The executed buys and sells, oldest first: the journal's fills. */
     val trades: List<ScalableRow> = executed.filter { effectOf(it) == Effect.Buy || effectOf(it) == Effect.Sell }.sortedWith(compareBy({ it.time }, { -it.line }))
+    /** The first executed row of every ISIN (epoch millis): the day its listing's history has to reach back to (#309). */
+    val firstTrades: Map<String, Long> = executed.filter { it.isin.isNotEmpty() }.groupBy { it.isin }.mapValues { (_, rs) -> rs.minOf { it.time } }
     val firstTime: Long? = executed.minOfOrNull { it.time }
     val lastTime: Long? = executed.maxOfOrNull { it.time }
 
