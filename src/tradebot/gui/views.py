@@ -887,6 +887,15 @@ class PortfolioView(QWidget):
                     dists += dv.distributions(rows)
                     changes += dv.share_changes(rows)
                     sales += Ledger(rows).realisations
+            # the journal's live fills are dated too (#277): stocks bought and sold through the app
+            from tradebot.journal import Journal
+
+            j = (self._journal_factory or Journal)()
+            try:
+                jc, jt = dv.journal_changes(j.fills("live"))
+            finally:
+                j.close()
+            changes, known = changes + jc, known | jt
             # every security ever held, sold ones too, for the history (#270)
             tickers = isin.resolve([c.isin for c in changes], known)
             symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}

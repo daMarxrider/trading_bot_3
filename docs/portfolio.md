@@ -46,6 +46,8 @@ of the next 90 days with the expected payments (a dashed date is estimated), and
 
 The tab has three views. **Overview** is the above. **History** shows per year what the shares you held on each
 ex-date were entitled to (outlined bars) next to what the broker paid (filled), with gross, tax and net in a table.
+The shares held come from dated transactions: Scalable Capital's transaction export, and the stocks you bought and
+sold live through the app (the [journal](journal.md); paper trades don't count).
 **Growth & projection** lists each holding's dividend per share since its first payment with the average yearly
 growth over 5, 10 and 15 years, and projects your dividends 1 to 30 years ahead (10 by default) with each growing at
 its 5, 10 or 15-year average. The details are below.

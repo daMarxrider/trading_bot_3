@@ -432,3 +432,21 @@ def test_openfigi_answers_and_euro_venues_parse_as_android_does():
     assert got == {"GB00BH4HKS39": [("LN", "VOD"), ("GY", "VODI"), ("GF", "VODI")],
                    "XX0000000000": []}
     assert isin_mod.euro_candidates(got["GB00BH4HKS39"]) == ["VODI.DE", "VODI.F"]
+
+
+def test_the_journals_live_stock_fills_are_a_dated_source():
+    """#277: bought and sold through the app; paper, dry runs and crypto pairs don't count."""
+    def fill(day, symbol, side, amount, mode="live"):
+        return {"time": f"{day}T15:00:00+00:00", "symbol": symbol, "side": side, "amount": amount,
+                "mode": mode}
+
+    fills = [fill("2024-03-01", "KO", "buy", 10), fill("2024-01-05", "KO", "buy", 5),
+             fill("2024-06-01", "KO", "sell", 4), fill("2024-02-01", "PEP", "buy", 9, "paper"),
+             fill("2024-02-01", "BTC/USDT", "buy", 1)]
+    changes, tickers = dv.journal_changes(fills)
+    assert [(c.day, c.isin, c.shares) for c in changes] == [
+        (date(2024, 1, 5), "KO", 5.0), (date(2024, 3, 1), "KO", 10.0),
+        (date(2024, 6, 1), "KO", -4.0)]
+    assert tickers == {"KO": "KO"}, "the symbol is its own ticker: no ISIN lookup"
+    assert dv.shares_on(changes, "KO", date(2024, 5, 1)) == 15.0
+    assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0

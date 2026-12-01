@@ -2149,9 +2149,18 @@ def _dividend_history(brokers: list[str], engine, received: list) -> None:
                 known |= b.isin_tickers()
             except (OSError, ValueError) as exc:
                 console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
+    from tradebot.journal import Journal
+
+    journal = Journal()  # the app's live fills are dated too (#277)
+    try:
+        jc, jt = dv.journal_changes(journal.fills("live"))
+    finally:
+        journal.close()
+    changes, known = changes + jc, known | jt
     if not changes:
-        console.print("[dim]dividend history: needs the dated transactions; set transactions_csv under "
-                      "[brokers.scalable] to Scalable's transaction export[/]")
+        console.print("[dim]dividend history: needs the dated transactions; set transactions_csv "
+                      "under [brokers.scalable] to Scalable's transaction export, or trade live "
+                      "through the app (the journal)[/]")
         return
     with console.status("looking up the dividends of every security held ..."):
         tickers = isin.resolve([c.isin for c in changes], known)
