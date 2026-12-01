@@ -23,15 +23,29 @@ import numpy as np
 import pandas as pd
 
 
-def _day(ts) -> pd.Timestamp:
+def _utc(ts) -> pd.Timestamp:
     t = pd.Timestamp(ts)
-    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
-    return t.normalize()
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
-def cash_flows(fills: list[dict]) -> pd.Series:
-    """Money paid in (+) or taken out (-) per day: a buy is ``amount * price + fee``, a sell ``-(proceeds - fee)``."""
+def _day(ts) -> pd.Timestamp:
+    return _utc(ts).normalize()
+
+
+def cash_flows(fills: list[dict], cash: list[dict] | None = None) -> pd.Series:
+    """Money paid in (+) or taken out (-) per day.
+
+    Without a ``cash`` ledger a buy is ``amount * price + fee`` paid in and a sell
+    ``-(proceeds - fee)`` taken out. With one (:func:`tradebot.ledger.account_inputs`) only its
+    ``external`` entries are flows, the deposits and withdrawals: money moving between cash and
+    securities inside the account is not performance and not a flow."""
     rows: dict = {}
+    if cash is not None:
+        for c in cash:
+            if c.get("external"):
+                d = _day(c["time"])
+                rows[d] = rows.get(d, 0.0) + float(c["amount"])
+        return pd.Series(rows, dtype=float).sort_index()
     for f in fills:
         gross = float(f["amount"]) * float(f["price"])
         flow = gross + float(f["fee"]) if f["side"] == "buy" else -(gross - float(f["fee"]))
@@ -40,16 +54,23 @@ def cash_flows(fills: list[dict]) -> pd.Series:
     return pd.Series(rows, dtype=float).sort_index()
 
 
-def quantities(fills: list[dict], index: pd.DatetimeIndex) -> pd.DataFrame:
-    """Quantity held per symbol at the end of every day of ``index`` (UTC days)."""
+def quantities(fills: list[dict], index: pd.DatetimeIndex, moves: list[dict] | None = None
+               ) -> pd.DataFrame:
+    """Quantity held per symbol at the end of every day of ``index`` (UTC days): the signed fills
+    plus ``moves`` (``time``, ``symbol``, signed ``amount``), the quantity changes with no cash,
+    corporate actions and custody transfers."""
+    steps: dict[str, dict] = {}
+    for f in fills:
+        d = _day(f["time"])
+        m = steps.setdefault(f["symbol"], {})
+        m[d] = m.get(d, 0.0) + (1 if f["side"] == "buy" else -1) * float(f["amount"])
+    for mv in moves or []:
+        d = _day(mv["time"])
+        m = steps.setdefault(mv["symbol"], {})
+        m[d] = m.get(d, 0.0) + float(mv["amount"])
     cols = {}
-    for sym in sorted({f["symbol"] for f in fills}):
-        moves: dict = {}
-        for f in fills:
-            if f["symbol"] == sym:
-                d = _day(f["time"])
-                moves[d] = moves.get(d, 0.0) + (1 if f["side"] == "buy" else -1) * float(f["amount"])
-        s = pd.Series(moves, dtype=float).sort_index().cumsum()
+    for sym in sorted(steps):
+        s = pd.Series(steps[sym], dtype=float).sort_index().cumsum()
         cols[sym] = s.reindex(s.index.union(index)).ffill().reindex(index).fillna(0.0)
     return pd.DataFrame(cols, index=index)
 
@@ -60,24 +81,88 @@ def _daily(close: pd.Series) -> pd.Series:
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 
-def value_history(fills: list[dict], closes: dict[str, pd.Series], end=None) -> pd.DataFrame:
-    """Daily value per held symbol plus a ``total`` column, from the first fill to ``end`` (default: last close).
+#: a close older than this many days at the end of the history is flagged as stale (weekends
+#: and holidays carry the last close without a flag)
+STALE_DAYS = 5
 
-    A symbol without a close on a day uses the last one before it; symbols with no price data at all are left out."""
-    fills = [f for f in fills if f["symbol"] in closes and len(closes[f["symbol"]])]
-    if not fills:
+
+def trade_prices(fills: list[dict]) -> dict[str, pd.Series]:
+    """The last trade price per symbol and day."""
+    rows: dict[str, dict] = {}
+    for f in sorted(fills, key=lambda f: _utc(f["time"])):
+        rows.setdefault(f["symbol"], {})[_day(f["time"])] = float(f["price"])
+    return {s: pd.Series(r, dtype=float).sort_index() for s, r in rows.items()}
+
+
+def price_series(close: pd.Series | None, trades: pd.Series | None, index: pd.DatetimeIndex
+                 ) -> tuple[pd.Series, pd.Series] | None:
+    """``(price, from_trade)`` per day of ``index``, or None without any price: the latest close on
+    or before the day, or the last trade price when that is newer (or no close exists yet): a thin
+    listing with a single close on the last day is worth its trade price before it, not nothing.
+    ``from_trade`` marks the days valued at a trade price. Days before the first price take it."""
+    parts = []
+    if trades is not None and len(trades):
+        parts.append(pd.DataFrame({"px": trades.astype(float), "rank": 0}))
+    if close is not None and len(close):
+        parts.append(pd.DataFrame({"px": _daily(close).astype(float), "rank": 1}))
+    if not parts:
+        return None
+    df = pd.concat(parts).sort_values("rank", kind="stable").sort_index(kind="stable")
+    df = df[~df.index.duplicated(keep="last")]  # a close beats a trade price of the same day
+    full = df.reindex(df.index.union(index)).ffill().bfill().reindex(index)
+    return full["px"], full["rank"] == 0
+
+
+def cash_balance(cash: list[dict], index: pd.DatetimeIndex) -> pd.Series:
+    """The cash account's balance at the end of every day of ``index``."""
+    rows: dict = {}
+    for c in cash:
+        d = _day(c["time"])
+        rows[d] = rows.get(d, 0.0) + float(c["amount"])
+    s = pd.Series(rows, dtype=float).sort_index().cumsum()
+    return s.reindex(s.index.union(index)).ffill().reindex(index).fillna(0.0)
+
+
+def value_history(fills: list[dict], closes: dict[str, pd.Series], end=None,
+                  moves: list[dict] | None = None, cash: list[dict] | None = None) -> pd.DataFrame:
+    """Daily value per held symbol plus ``cash`` (when a cash ledger is given) and a ``total``
+    column, from the first event to ``end`` (default: the last close or event).
+
+    A symbol without a usable close on a day is valued at its last trade price (never dropped, never
+    zero); a symbol without any price is 0 and named in ``attrs["unpriced"]``. ``attrs`` also lists
+    ``trade_priced`` (valued at a trade price on the last day) and ``stale`` (held, its last close
+    older than :data:`STALE_DAYS` days before the last day)."""
+    moves = moves or []
+    days = ([_day(f["time"]) for f in fills] + [_day(m["time"]) for m in moves]
+            + [_day(c["time"]) for c in cash or []])
+    if not days:
         return pd.DataFrame(columns=["total"], dtype=float)
-    start = min(_day(f["time"]) for f in fills)
-    last = max(_daily(closes[s]).index[-1] for s in {f["symbol"] for f in fills})
-    index = pd.date_range(start, _day(end) if end is not None else max(last, start), freq="D", tz="UTC")
-    qty = quantities(fills, index)
-    px = {}
+    held = {f["symbol"] for f in fills} | {m["symbol"] for m in moves}
+    start = min(days)
+    lasts = [_daily(closes[s]).index[-1] for s in held if s in closes and len(closes[s])]
+    stop = _day(end) if end is not None else max([*lasts, *days])
+    index = pd.date_range(start, max(stop, start), freq="D", tz="UTC")
+    qty = quantities(fills, index, moves)
+    trades = trade_prices(fills)
+    val, from_trade, unpriced = {}, {}, []
     for s in qty.columns:
-        c = _daily(closes[s])
-        px[s] = c.reindex(index.union(c.index)).ffill().reindex(index)
-    val = pd.DataFrame({s: qty[s] * px[s] for s in qty.columns})
-    val["total"] = val.sum(axis=1, skipna=True)
-    return val
+        priced = price_series(closes.get(s), trades.get(s), index)
+        if priced is None:
+            unpriced.append(s)
+            val[s] = qty[s] * 0.0
+            continue
+        val[s], from_trade[s] = qty[s] * priced[0], priced[1]
+    frame = pd.DataFrame(val, index=index)
+    if cash is not None:
+        frame["cash"] = cash_balance(cash, index)
+    frame["total"] = frame.sum(axis=1, skipna=True)
+    last = index[-1]
+    open_ = [s for s in qty.columns if qty[s].iloc[-1] > 1e-9]
+    frame.attrs["unpriced"] = [s for s in unpriced if s in open_]
+    frame.attrs["trade_priced"] = [s for s in open_ if s in from_trade and bool(from_trade[s].iloc[-1])]
+    frame.attrs["stale"] = [s for s in open_ if s in closes and len(closes[s])
+                            and (last - _daily(closes[s]).index[-1]).days > STALE_DAYS]
+    return frame
 
 
 def time_weighted_return(value: pd.Series, flows: pd.Series) -> pd.Series:
@@ -159,20 +244,25 @@ def period_start(name: str, end) -> pd.Timestamp | None:
 
 
 def performance(fills: list[dict], closes: dict[str, pd.Series], benchmark: pd.Series | None = None,
-                start=None) -> dict:
+                start=None, moves: list[dict] | None = None, cash: list[dict] | None = None) -> dict:
     """Everything the page and CLI show: ``value`` (frame), ``flows``, ``twr`` and ``bench``
     (cumulative series), ``shadow`` (the same money in the benchmark, #276), ``summary`` (dict:
     value, invested, profit, twr, mwr, mwr_annual, benchmark, excess, shadow, shadow_mwr,
-    shadow_mwr_annual, ahead, ahead_pp).
+    shadow_mwr_annual, ahead, ahead_pp, ``cash`` (the end balance, None without a cash ledger) and
+    the symbols ``trade_priced`` (valued at their last trade price), ``stale`` and ``unpriced``).
+
+    ``moves`` and ``cash`` come from an export (:func:`tradebot.ledger.account_inputs`, #309): the
+    value is then securities plus cash and only the external deposits and withdrawals are flows.
 
     ``start`` (a period chip's first day) restarts everything there: the value on the day before is
     the first deposit, into the portfolio and into the shadow alike."""
-    value = value_history(fills, closes)
+    value = value_history(fills, closes, moves=moves, cash=cash)
+    notes = {k: list(value.attrs.get(k, [])) for k in ("trade_priced", "stale", "unpriced")}
     empty = {"value": value, "flows": pd.Series(dtype=float), "twr": pd.Series(dtype=float),
              "bench": pd.Series(dtype=float), "shadow": pd.Series(dtype=float), "summary": {}}
     if value.empty:
         return empty
-    flows = cash_flows([f for f in fills if f["symbol"] in closes and len(closes[f["symbol"]])])
+    flows = cash_flows(fills, cash)
     if start is not None and _day(start) > value.index[0]:
         first = _day(start)
         before = value["total"][value.index < first]
@@ -203,7 +293,8 @@ def performance(fills: list[dict], closes: dict[str, pd.Series], benchmark: pd.S
                "twr": float(twr.iloc[-1]), "mwr": mwr, "mwr_annual": annual, "benchmark": b,
                "excess": float(twr.iloc[-1]) - b if b is not None else None,
                "shadow": sv, "shadow_mwr": s_mwr, "shadow_mwr_annual": s_annual,
-               "ahead": end_value - sv if sv is not None else None, "ahead_pp": ahead_pp}
+               "ahead": end_value - sv if sv is not None else None, "ahead_pp": ahead_pp,
+               "cash": float(value["cash"].iloc[-1]) if "cash" in value else None, **notes}
     return {"value": value, "flows": flows, "twr": twr, "bench": bench, "shadow": shadow,
             "summary": summary}
 
@@ -282,10 +373,15 @@ def rebalance(values: dict[str, float], prices: dict[str, float], targets: dict[
 
 
 def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets: dict[str, float] | None = None,
-            tolerance: float = 0.0, period: str = "all") -> dict:
+            tolerance: float = 0.0, period: str = "all", moves: list[dict] | None = None,
+            cash: list[dict] | None = None, rules=None) -> dict:
     """The whole report for the page and the CLI. ``get_close(symbol)`` gives a daily close series (it may raise,
     that symbol is then skipped), ``summary`` is a :class:`~tradebot.portfolio.PortfolioSummary`, ``fills`` the
-    journal fills. Keys: ``performance``, ``correlation``, ``risk``, ``rebalance`` (None when not computable).
+    journal fills (``moves`` and ``cash``: an export's quantity moves and cash account, see
+    :func:`tradebot.ledger.account_inputs`). ``rules`` (:class:`~tradebot.portfolio_prices.PriceRules`)
+    converts quotes to euros and optionally prices crypto ETPs by their coin. Keys: ``performance``,
+    ``correlation``, ``risk``, ``rebalance`` (None when not computable), ``quality`` (per symbol, see
+    :mod:`tradebot.portfolio_quality`) and ``price_notes`` (symbol -> how its price was made).
     Holdings are named as the journal does: stocks bare, crypto ``BTC/USDT``."""
     cache: dict[str, pd.Series | None] = {}
 
@@ -297,15 +393,33 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
                 cache[sym] = None
         return cache[sym]
 
+    def priced(sym: str):
+        """The close of ``sym`` as a euro price (when ``rules`` say how)."""
+        if rules is None or sym in done:
+            return close(sym)
+        done.add(sym)
+        cache[sym] = rules.apply(sym, close(sym), close)
+        return cache[sym]
+
+    done: set[str] = set()
+
     def sym_of(h) -> str:
         return f"{h.symbol}/USDT" if h.asset_class.value == "crypto" and "/" not in h.symbol else h.symbol
 
-    out: dict = {"performance": None, "correlation": None, "risk": None, "rebalance": None}
-    closes = {s: c for s in {f["symbol"] for f in fills} if (c := close(s)) is not None}
+    out: dict = {"performance": None, "correlation": None, "risk": None, "rebalance": None,
+                 "quality": []}
+    syms = {f["symbol"] for f in fills} | {m["symbol"] for m in moves or []}
+    closes = {s: c for s in syms if (c := priced(s)) is not None}
     bench = close(benchmark) if benchmark else None
-    if fills and closes:
-        end = max(_daily(c).index[-1] for c in closes.values() if len(c))
-        out["performance"] = performance(fills, closes, bench, period_start(period, end))
+    if fills or moves or cash:
+        history = value_history(fills, closes, moves=moves, cash=cash)
+        if len(history):
+            out["performance"] = performance(fills, closes, bench, period_start(period, history.index[-1]),
+                                             moves, cash)
+            from tradebot.portfolio_quality import check_prices
+
+            out["quality"] = check_prices(fills, closes, history.index[-1])
+    out["price_notes"] = dict(rules.notes) if rules else {}
     held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
     hc = {s: c for s in held if (c := close(s)) is not None}
     if len(hc) >= 2:

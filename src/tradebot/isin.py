@@ -8,7 +8,12 @@ crypto pseudo-ISINs (``XF000BTC0017``) name the coin.
 Yahoo's search alone often knows only a security's London (pence), Hong Kong or Tokyo line, whose
 dividends are in that currency; OpenFIGI lists every venue, so the euro line is found.
 
-Answers are kept in ``isin_tickers_v2.json`` in the OS cache folder, so a security is looked up
+A listing is chosen by its price history (#309), not by having a quote: thinly traded lines (some
+Munich and Paris listings of ETFs and ETPs) have a quote but a chart of one day, which values a
+position there at nothing until that day. The first listing, best venue first, whose history covers
+the first trade and is still current wins; else the longest current one.
+
+Answers are kept in ``isin_tickers_v3.json`` in the OS cache folder, so a security is looked up
 once; a failed search is not remembered, so it is tried again next time. A security bought and sold
 long ago needs this as much as a current one: its dividends count for the ex-dates while it was
 held.
@@ -21,6 +26,7 @@ import logging
 import math
 import urllib.request
 from collections.abc import Callable, Iterable
+from datetime import date, timedelta
 
 from tradebot.config import os_cache_dir
 
@@ -125,9 +131,47 @@ def yahoo_search(isin: str) -> list[str]:
     return [q["symbol"] for q in found if q.get("symbol")]
 
 
+#: a listing whose last day is older than the newest candidate's by more than this is not current
+CURRENT_DAYS = 10
+#: a history starting this many days after the first trade still covers it (weekends, the order)
+COVER_DAYS = 5
+#: venues whose history is looked at per security, best first
+MAX_CANDIDATES = 8
+
+
+def yahoo_span(symbol: str) -> tuple[date, date] | None:
+    """The first and last day of ``symbol``'s daily history on Yahoo; None without any."""
+    import yfinance as yf
+
+    try:
+        hist = yf.Ticker(symbol).history(period="max", interval="1d", auto_adjust=False)
+    except Exception as exc:  # an unknown symbol raises inside yfinance in several ways
+        log.debug("no Yahoo history for %s: %s", symbol, exc)
+        return None
+    if hist is None or hist.empty:
+        return None
+    return hist.index[0].date(), hist.index[-1].date()
+
+
+def pick_by_history(candidates: list[str], first_trade: date,
+                    span: Callable[[str], tuple[date, date] | None]) -> str | None:
+    """The listing to price a security with: among the candidates (best venue first) with a price
+    history, the first that covers ``first_trade`` and is still current (its last day within
+    :data:`CURRENT_DAYS` of the newest candidate's); when none covers it, the current one with the
+    longest history. None when no candidate has any history."""
+    spans = {c: got for c in candidates[:MAX_CANDIDATES] if (got := span(c)) is not None}
+    if not spans:
+        return None
+    newest = max(last for _, last in spans.values())
+    current = [c for c in spans if spans[c][1] >= newest - timedelta(days=CURRENT_DAYS)]
+    covering = [c for c in current if spans[c][0] <= first_trade + timedelta(days=COVER_DAYS)]
+    return (covering or sorted(current, key=lambda c: (spans[c][0], candidates.index(c))))[0]
+
+
 def _path():
     # v2 (#283): the first file kept Yahoo-search fallbacks in pence or yen; those are found again
-    return os_cache_dir() / "isin_tickers_v2.json"
+    # v3 (#309): picks by price history; v2's picks may be thin listings with a day of chart
+    return os_cache_dir() / "isin_tickers_v3.json"
 
 
 def _cache() -> dict[str, str]:
@@ -140,13 +184,18 @@ def _cache() -> dict[str, str]:
 def resolve(isins: Iterable[str], known: dict[str, str] | None = None,
             search: Callable[[str], list[str]] | None = None,
             figi: Callable[[list[str]], dict[str, list[tuple[str, str]]]] | None = None,
-            priced: Callable[[str], bool] | None = None) -> dict[str, str]:
+            priced: Callable[[str], bool] | None = None,
+            first_trade: dict[str, date] | None = None,
+            span: Callable[[str], tuple[date, date] | None] | None = None) -> dict[str, str]:
     """Tickers of ``isins``: ``known`` first (e.g. the holdings file's), then the cache, then the
-    first euro listing (OpenFIGI) Yahoo prices, then Yahoo's search. An ISIN nothing is found for
+    euro listing (OpenFIGI) with the best price history for the ISIN's ``first_trade`` (see
+    :func:`pick_by_history`), else the first one Yahoo prices, then Yahoo's search. An ISIN nothing is found for
     is left out; a search that fails is logged and left out."""
     search = search or yahoo_search
     figi = figi or openfigi_listings
     priced = priced or yahoo_priced
+    span = span or yahoo_span
+    first_trade = first_trade or {}
     cache, out, found = _cache(), {}, {}
     isins = list(dict.fromkeys(isins))
     todo = [i for i in isins if not ((known or {}).get(i) or cache.get(i) or crypto_ticker(i))]
@@ -154,7 +203,9 @@ def resolve(isins: Iterable[str], known: dict[str, str] | None = None,
     for isin in isins:
         ticker = (known or {}).get(isin) or cache.get(isin) or crypto_ticker(isin)
         if not ticker:
-            ticker = next((c for c in euro_candidates(listings.get(isin, [])) if priced(c)), None)
+            cands = euro_candidates(listings.get(isin, []))
+            when = first_trade.get(isin) or date.today() - timedelta(days=30)
+            ticker = pick_by_history(cands, when, span) or next((c for c in cands if priced(c)), None)
             if not ticker:
                 try:
                     ticker = pick_listing(search(isin))

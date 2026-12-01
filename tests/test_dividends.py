@@ -414,7 +414,7 @@ def test_isin_tickers_take_openfigis_euro_listing_over_yahoos_pence_line(tmp_pat
 
     got = isin_mod.resolve(
         ["GB0000000001", "GB0000000002", "GB0000000003"], figi=figi,
-        priced=lambda s: s != "GONE.DE",
+        priced=lambda s: s != "GONE.DE", span=lambda s: None,
         search=lambda i: {"GB0000000001": ["ACME.L"], "GB0000000002": ["GONE.L", "GONE.F"],
                           "GB0000000003": ["ONLY.L"]}[i])
     assert got == {"GB0000000001": "AC2.DE", "GB0000000002": "GONE.F",
@@ -422,6 +422,27 @@ def test_isin_tickers_take_openfigis_euro_listing_over_yahoos_pence_line(tmp_pat
     assert asked == [["GB0000000001", "GB0000000002", "GB0000000003"]], "one batch for all"
     assert isin_mod.resolve(["GB0000000001"], figi=lambda i: pytest.fail("cached")) == {
         "GB0000000001": "AC2.DE"}
+
+
+def test_the_listing_with_the_history_wins_over_a_thin_one_with_a_quote(tmp_path, monkeypatch):
+    """#309: the Munich line has a quote but one day of chart, the Xetra line the years before it."""
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    spans = {"ETP.DE": (date(2023, 1, 2), date(2025, 6, 2)), "ETP.MU": (date(2025, 6, 2), date(2025, 6, 2)),
+             "NEW.DE": (date(2025, 5, 1), date(2025, 6, 2)), "NEW.F": (date(2022, 1, 3), date(2025, 6, 2)),
+             "OLD.DE": (date(2020, 1, 2), date(2024, 1, 5)), "OLD.F": (date(2020, 1, 2), date(2025, 6, 2))}
+    listings = {"AA0000000001": [("GM", "ETP"), ("GY", "ETP")],
+                "AA0000000002": [("GY", "NEW"), ("GF", "NEW")],
+                "AA0000000003": [("GY", "OLD"), ("GF", "OLD")]}
+    got = isin_mod.resolve(
+        list(listings), figi=lambda isins: listings, span=spans.get, priced=lambda s: True,
+        first_trade={"AA0000000001": date(2024, 3, 1), "AA0000000002": date(2024, 3, 1),
+                     "AA0000000003": date(2021, 3, 1)})
+    assert got["AA0000000001"] == "ETP.DE", "the quote alone does not make a listing"
+    assert got["AA0000000002"] == "NEW.F", "Xetra starts after the first trade, Frankfurt covers it"
+    assert got["AA0000000003"] == "OLD.F", "Xetra stopped in 2024: the current listing"
+    only = {"ETP.MU": (date(2025, 6, 2), date(2025, 6, 2))}
+    assert isin_mod.pick_by_history(["ETP.MU"], date(2024, 1, 1), only.get) == "ETP.MU", "better than none"
+    assert isin_mod.pick_by_history(["X.DE"], date(2024, 1, 1), lambda s: None) is None
 
 
 def test_openfigi_answers_and_euro_venues_parse_as_android_does():
