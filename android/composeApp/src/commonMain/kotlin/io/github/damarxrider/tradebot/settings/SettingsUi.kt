@@ -89,6 +89,9 @@ class SettingsDeps(
     val delivery: AlertDelivery,
     val clearMemoryCache: suspend () -> Unit,
     val now: () -> Long,
+    /** Settings → "Check for updates at start" (#268); null where the app can't update itself. */
+    val updates: io.github.damarxrider.tradebot.update.UpdateState? = null,
+    val installer: io.github.damarxrider.tradebot.update.UpdateInstaller? = null,
 )
 
 /** Settings as a full screen over the shell (mockup "Settings" A), each row opening its sub-screen. */
@@ -150,8 +153,10 @@ private fun Row(icon: ImageVector?, title: String, summary: String?, onClick: ((
 }
 
 @Composable
-private fun SwitchRow(title: String, summary: String?, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
-    Row(null, title, summary, onClick = if (enabled) ({ onChange(!checked) }) else null) {
+private fun SwitchRow(
+    title: String, summary: String?, checked: Boolean, enabled: Boolean = true, icon: ImageVector? = null, onChange: (Boolean) -> Unit,
+) =
+    Row(icon, title, summary, onClick = if (enabled) ({ onChange(!checked) }) else null) {
         Switch(checked = checked, onCheckedChange = if (enabled) onChange else null, enabled = enabled)
     }
 
@@ -184,6 +189,23 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
     }
     Row(TbIcons.Search, "Glossary", "What the metrics and terms mean, in plain words", { settings.screen = SettingsPage.Glossary }, { Chevron() })
+    val updates = deps.updates
+    val installer = deps.installer
+    if (updates != null && installer != null) {
+        SwitchRow(
+            "Check for updates at start",
+            "Once per start, from tradebot's GitHub releases. You confirm every install.",
+            updates.enabled,
+            icon = TbIcons.Download,
+        ) { on ->
+            when {
+                !on -> updates.chooseEnabled(false)
+                installer.canInstall() -> updates.chooseEnabled(true)
+                // turning it on asks for the permission again; a refusal leaves it off
+                else -> installer.requestPermission { granted -> if (granted) updates.chooseEnabled(true) else updates.permissionDenied() }
+            }
+        }
+    }
     Row(TbIcons.Info, "About", "v$version · GPL-3.0-or-later · not financial advice", { settings.screen = SettingsPage.About }, { Chevron() })
 }
 

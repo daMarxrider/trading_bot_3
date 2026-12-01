@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Every order placed from the phone is confirmed with the fingerprint, face or screen lock. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Updates from GitHub Releases are handed to the system installer, which asks the user to confirm (#268). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -35,6 +37,16 @@
                 <data android:mimeType="application/csv" />
             </intent-filter>
         </activity>
+        <!-- a downloaded update, shared with the system installer only (#268) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
         <!-- the watchlist home-screen widget -->
         <receiver
             android:name="io.github.damarxrider.tradebot.widget.WatchlistWidgetReceiver"
