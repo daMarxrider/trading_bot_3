@@ -272,10 +272,10 @@ def test_symbol_search_uses_the_shared_disk_files(tmp_path):
 
     folder = DiskCache().symbols_dir
     search = disk_symbol_search(list, folder, yahoo=yahoo)
-    search.remote[0] = lambda q: []  # no exchange
+    search.remote[1] = lambda q: []  # no exchange (0 is OpenFIGI: ISINs and WKNs only)
     assert search.search("nvd")[0].symbol == "NVDA"
     again = disk_symbol_search(list, folder, yahoo=yahoo)
-    again.remote[0] = lambda q: []
+    again.remote[1] = lambda q: []
     assert again.search("nvd")[0].symbol == "NVDA" and calls == ["nvd"]
     assert (folder / "yahoo_search.json").is_file()
 

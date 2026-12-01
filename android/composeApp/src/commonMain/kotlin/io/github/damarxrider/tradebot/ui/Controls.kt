@@ -155,9 +155,10 @@ fun SymbolAvatar(symbol: String) {
     }
 }
 
-/** "Solana · Binance", or the category when nothing else is known. */
+/** "Solana · Binance", "Vanguard FTSE All-World UCITS ETF · Amsterdam · Dist · ISIN …", or the category. */
 fun SymbolInfo.subtitle(): String =
-    listOf(name, exchange).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { category.label }
+    listOf(name, exchange, io.github.damarxrider.tradebot.data.shareClass(this), via).filter { it.isNotBlank() }
+        .joinToString(" · ").ifEmpty { category.label }
 
 /**
  * Mockup `.li` for a symbol: title and subtitle on the left, last price over the change on the right. With

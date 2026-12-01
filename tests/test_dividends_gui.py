@@ -53,6 +53,7 @@ def make_view(tmp_path, monkeypatch, theme="graphite", transactions=True):
     monkeypatch.setattr(fund, "load_many",
                         lambda symbols, *a, **k: {s: SNAPS[s] for s in symbols if s in SNAPS})
     monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: {"US0000000001": ["ACME"]}.get(i, []))
+    monkeypatch.setattr(isin_mod, "openfigi_listings", lambda isins: {})
     themes = ThemeManager(user_dir=tmp_path / "themes")
     themes.apply(theme)
     v = PortfolioView(object(), themes)
