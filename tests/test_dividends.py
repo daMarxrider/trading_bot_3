@@ -368,7 +368,8 @@ def test_isin_tickers_prefer_a_euro_listing_and_are_cached(tmp_path, monkeypatch
         return {"IE00B3RBWM25": ["VWRL.L", "VWRL.AS", "VGWL.DE"], "US1912161007": ["KO"]}.get(i, [])
 
     got = isin_mod.resolve(["IE00B3RBWM25", "US1912161007", "XF000BTC0017", "BAD", "NONE"],
-                           known={"US1912161007": "KO.X"}, search=search, figi=lambda i: {})
+                           known={"US1912161007": "KO.X"}, search=search, figi=lambda i: {},
+                           span=lambda s: None)
     assert got == {"IE00B3RBWM25": "VGWL.DE", "US1912161007": "KO.X", "XF000BTC0017": "BTC/EUR"}
     assert calls == ["IE00B3RBWM25", "BAD", "NONE"]
     assert isin_mod.resolve(["IE00B3RBWM25"], search=lambda i: pytest.fail("cached")) == {
