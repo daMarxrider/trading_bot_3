@@ -221,3 +221,23 @@ def test_an_unknown_broker_is_a_usage_error(holdings_config):
     result = run("portfolio", "--broker", "scalabel")
     assert result.exit_code == 2
     assert "unknown broker 'scalabel'" in message(result)
+
+
+def test_a_ratio_symbol_reaches_the_engine_in_its_canonical_form(monkeypatch):
+    from tradebot.data import MarketDataEngine
+
+    from .conftest import make_ohlc
+
+    seen = []
+    monkeypatch.setattr(MarketDataEngine, "get_ohlc", lambda self, symbol, *a, **k: seen.append(symbol) or make_ohlc(20))
+    for text in ("BTC/USD / ETH/USD", "BTCUSD/ETHUSD", "BTC/USD:ETH/USD", "BTC/USDT"):
+        main.load_data(text, "1d", None, None, 20)
+    assert seen == ["BTC/USD:ETH/USD"] * 3 + ["BTC/USDT"]
+
+
+@pytest.mark.parametrize("symbol", ["BTCUSD/ETHUSD", "KO:PEP"])
+def test_a_bot_on_a_ratio_fails_before_a_broker_is_contacted(monkeypatch, symbol):
+    monkeypatch.setattr(main, "create_broker", lambda *a, **k: pytest.fail("a broker was created"))
+    result = run("bot", "run", symbol, "sma_cross", "--paper")
+    assert result.exit_code == 2
+    assert "nobody can buy a ratio" in message(result)

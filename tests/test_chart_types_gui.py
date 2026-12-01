@@ -92,3 +92,12 @@ def test_ratio_loads_the_pair_symbol(chart):
     c.type_box.setCurrentText("Ratio")
     _wait(app, lambda: "KO:PEP" in engine.calls)
     assert "KO:PEP" in engine.calls
+
+
+def test_ratio_typed_in_the_symbol_field_loads_canonically_with_a_division_sign_title(chart):
+    c, app, engine = chart
+    c.symbol.setText("BTCUSD/ETHUSD")
+    c.load()
+    _wait(app, lambda: "BTC/USD:ETH/USD" in engine.calls)
+    _wait(app, lambda: c._title.startswith("BTC/USD ÷ ETH/USD"))
+    assert c._loaded_symbol == "BTC/USD:ETH/USD" and c._title.startswith("BTC/USD ÷ ETH/USD")

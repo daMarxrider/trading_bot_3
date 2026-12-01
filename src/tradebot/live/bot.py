@@ -42,7 +42,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
+from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +93,7 @@ class TradingBot:
             self.on_risk(e)
 
     def __post_init__(self):
+        check_tradable(self.symbol)
         self.stake = check_stake(self.stake)
         if self.risk is not None:
             self.guard = RiskGuard(self.risk, self.stake, self._risk_trigger)

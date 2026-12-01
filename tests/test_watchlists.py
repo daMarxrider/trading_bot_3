@@ -319,3 +319,10 @@ def test_touch_rows_are_finger_sized_and_long_press_opens_the_menu(app, tmp_path
 @pytest.mark.parametrize("v, text", [(187.4, "187.40"), (64123.5, "64,123.50"), (0.0873412, "0.08734")])
 def test_fmt_price(v, text):
     assert wl.fmt_price(v) == text
+
+
+def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel):
+    panel.add_symbol("BTCUSD/ETHUSD")
+    panel.add_symbol("BTC/USD / ETH/USD")  # the same ratio again: nothing changes
+    assert watchlists()["Main"].count("BTC/USD:ETH/USD") == 1
+    assert "BTC/USD ÷ ETH/USD" in panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label.text()
