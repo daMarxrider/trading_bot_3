@@ -27,6 +27,15 @@ class AppSettings(private val store: KeyValueStore) {
         store.put(KEY_THEME, t.name)
     }
 
+    /** "Price crypto ETPs by the coin itself" (#309, desktop `[portfolio] etps_by_coin`): off keeps every product's own quote. */
+    var etpsByCoin by mutableStateOf(store.get(KEY_ETPS) == "true")
+        private set
+
+    fun chooseEtpsByCoin(on: Boolean) {
+        etpsByCoin = on
+        store.put(KEY_ETPS, on.toString())
+    }
+
     fun chooseMaterialYou(on: Boolean) {
         materialYou = on
         store.put(KEY_DYNAMIC, on.toString())
@@ -98,6 +107,7 @@ class AppSettings(private val store: KeyValueStore) {
     companion object {
         const val KEY_THEME = "settings.theme"
         const val KEY_DYNAMIC = "settings.material_you"
+        const val KEY_ETPS = "portfolio.etps_by_coin"
         const val KEY_SOURCES = "news.sources"
         const val KEY_CUSTOM = "news.custom"
         const val KEY_RISK = "risk.accepted"

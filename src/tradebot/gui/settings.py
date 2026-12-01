@@ -65,6 +65,7 @@ class SettingsDialog(QDialog):
     theme_chosen = pyqtSignal(str)
     message = pyqtSignal(str)  #: e.g. a setting that couldn't be saved, for the status bar
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
+    update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
 
     def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False):
         super().__init__(parent)
@@ -93,6 +94,7 @@ class SettingsDialog(QDialog):
         self._add_page("News sources", "news", self._news_page())
         self._add_page("Notifications", "bell", self._notifications())
         self._add_page("Data & cache", "db", self._cache_page())
+        self._add_page("Updates", "info", self._updates_page())
         self.nav_group.buttons()[0].setChecked(True)
         self.nav.addStretch()
 
@@ -166,6 +168,46 @@ class SettingsDialog(QDialog):
             self.message.emit(f"GPU rendering {'on' if on else 'off'}: restart tradebot to apply")
         else:
             self.message.emit(f"GPU rendering not saved: couldn't write {config_path()}")
+
+    # -- Updates (#302) --------------------------------------------------------------------------
+    def _updates_page(self) -> QWidget:
+        from tradebot import __version__, updater
+
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 4, 0)
+        box = QGroupBox("Updates")
+        col = QVBoxLayout(box)
+        conf = load_config()
+        col.addWidget(QLabel(f"tradebot {__version__}", objectName="Muted"))
+        self.update_check_box = QCheckBox("Look for a new version when tradebot starts")
+        self.update_check_box.setChecked(bool(conf.get("update_check", True)))
+        self.update_check_box.toggled.connect(lambda on: self._save_flag("update_check", on))
+        col.addWidget(self.update_check_box)
+        self.update_auto_box = QCheckBox("Download new versions and install them at the next start")
+        self.update_auto_box.setChecked(bool(conf.get("update_auto", False)))
+        self.update_auto_box.toggled.connect(lambda on: self._save_flag("update_auto", on))
+        col.addWidget(self.update_auto_box)
+        can = updater.can_self_update()
+        self.update_auto_box.setEnabled(can)
+        col.addWidget(QLabel(
+            "The download is checked against the release's SHA-256 file before it replaces anything."
+            if can else
+            "Automatic install works for the Linux binary from GitHub Releases. This installation only gets a "
+            "notice, with a link to the release.", objectName="Muted", wordWrap=True))
+        check = QPushButton("Check now")
+        check.clicked.connect(self.update_check_requested.emit)
+        row = QHBoxLayout()
+        row.addWidget(check)
+        row.addStretch()
+        col.addLayout(row)
+        lay.addWidget(box)
+        lay.addStretch()
+        return page
+
+    def _save_flag(self, key: str, on: bool):
+        if not save_config_value(key, on):
+            self.message.emit(f"not saved: couldn't write {config_path()}")
 
     # -- Integrations ----------------------------------------------------------------------------
     def _integrations(self) -> QWidget:
@@ -436,6 +478,27 @@ class SettingsDialog(QDialog):
         self._save_notify(kind, "events", chosen)
 
     # -- Data & cache ----------------------------------------------------------------------------
+    def _portfolio_prices_box(self) -> QGroupBox:
+        """How the portfolio page prices holdings (#309)."""
+        box = QGroupBox("Portfolio prices")
+        lay = QVBoxLayout(box)
+        self.etps_by_coin = QCheckBox("Price crypto ETPs by the coin itself")
+        self.etps_by_coin.setChecked(bool(load_config().get("portfolio", {}).get("etps_by_coin", False)))
+        self.etps_by_coin.toggled.connect(self._save_etps_by_coin)
+        lay.addWidget(self.etps_by_coin)
+        lay.addWidget(QLabel("Values a physically backed crypto product at the coin's price times the coin per "
+                             "share (derived from both prices, falling with the fee) instead of the product's own "
+                             "quote. The coin trades around the clock and has a longer history. Products that "
+                             "don't name exactly one coin keep their own price, and the page says so.",
+                             objectName="Muted", wordWrap=True))
+        return box
+
+    def _save_etps_by_coin(self, on: bool):
+        if save_config_value("etps_by_coin", on, table="portfolio"):
+            self.message.emit(f"Crypto ETPs priced {'by the coin' if on else 'by their own quote'}")
+        else:
+            self.message.emit(f"Setting not saved: couldn't write {config_path()}")
+
     def _cache_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -457,6 +520,8 @@ class SettingsDialog(QDialog):
         self.cache_max.editingFinished.connect(self._save_cache_max)
         form.addRow("Maximum size", self.cache_max)
         lay.addWidget(box)
+
+        lay.addWidget(self._portfolio_prices_box())
 
         box = QGroupBox("Cached data")
         form = QFormLayout(box)

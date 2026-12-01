@@ -33,7 +33,7 @@ def num(v):
 
 def closes_for(seed, n, start, base, weekdays_only=False):
     rng = np.random.default_rng(seed)
-    idx = pd.date_range(start, periods=n, freq="D", tz="UTC") + pd.Timedelta(hours=21)
+    idx = pd.date_range(start, periods=n, freq="D", tz="UTC")
     if weekdays_only:
         idx = idx[idx.dayofweek < 5]
     c = base * np.exp(np.cumsum(rng.normal(0.0005, 0.02, len(idx))))
@@ -69,7 +69,7 @@ def main():
         periods[name] = {"start": None if first is None else int(first.timestamp() // 86400),
                          "days": [int(t.timestamp() // 86400) for t in pp["value"].index],
                          "shadow": [num(x) for x in pp["shadow"]],
-                         "summary": {k: num(v) for k, v in pp["summary"].items()}}
+                         "summary": {k: num(v) for k, v in pp["summary"].items() if not isinstance(v, list)}}
     weights = {"BTC/USDT": 0.5, "AAPL": 0.3, "ETH/USDT": 0.2}
     corr = pa.correlation(closes)
     risk = pa.risk_contributions(closes, weights)
@@ -104,7 +104,7 @@ def main():
         "fills": [{**f, "time": f["time"].isoformat()} for f in fills],
         "perf": {"days": [int(t.timestamp() // 86400) for t in pf["value"].index], "total": [num(x) for x in pf["value"]["total"]],
                  "twr": [num(x) for x in pf["twr"]], "bench": [[int(t.timestamp() // 86400), num(v)] for t, v in pf["bench"].items()],
-                 "summary": {k: num(v) for k, v in s.items()}},
+                 "summary": {k: num(v) for k, v in s.items() if not isinstance(v, list)}},
         "periods": periods,
         "corr": {"names": list(corr.columns), "matrix": corr.to_numpy().tolist()},
         "risk": [[i, num(r.weight), num(r.volatility), num(r.risk_share)] for i, r in risk.iterrows()],

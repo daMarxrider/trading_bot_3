@@ -31,10 +31,13 @@ import logging
 import re
 import threading
 import time
+
 from dataclasses import astuple, dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable
+
+from tradebot.core.models import split_pair
 
 log = logging.getLogger(__name__)
 
@@ -206,6 +209,8 @@ def symbol_name(symbol: str, search: Callable[[str], list[SymbolMatch]] | None =
     None when Yahoo doesn't know it (or is unreachable); callers then keep showing the ticker. Slow: network,
     unless the disk cache has it (found names only, for 30 days).
     """
+    if split_pair(symbol):
+        return None  # a ratio has no name of its own; callers show "A ÷ B"
     cache = _symbols_dir()
     names = _read_json(cache / "names.json") if cache else {}
     hit = names.get(symbol)

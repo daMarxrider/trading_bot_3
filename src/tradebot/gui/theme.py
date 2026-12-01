@@ -131,6 +131,7 @@ QLabel#ModeChip {{ border: 1px solid {panel_border}; border-radius: 4px; padding
 QLabel#ModeChip[state="kill"] {{ background: {live}; border-color: {live}; color: #ffffff; }}
 QFrame#KillBanner {{ background: {live}; }}
 QFrame#KillBanner QLabel {{ color: #ffffff; font-weight: 500; }}
+QFrame#UpdateBanner {{ background: {panel}; border: none; border-bottom: 1px solid {panel_border}; }}
 QToolButton {{ background: {input_bg}; border: 1px solid {panel_border}; border-radius: {radius_sm}px; padding: 5px 9px; }}
 QToolButton:checked {{ background: {accent}; color: {accent_ink}; }}
 QToolButton::menu-indicator {{ image: none; }}

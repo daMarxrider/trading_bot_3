@@ -133,7 +133,7 @@ fun App(
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
-    val pairs = remember(markets) { PairsState(markets.market) }
+    val pairs = remember(markets) { PairsState(markets.market, markets.watchlists.lists.first().symbols) }
     val evolveState = remember(markets, store) { EvolveState(markets.market, store).also { it.saved.loadAll() } }
     val backtest = remember(markets, store) { BacktestState(markets.market, store) }
     val basket = remember(markets, store, backtest) { BasketState(markets.market, store, backtest) }

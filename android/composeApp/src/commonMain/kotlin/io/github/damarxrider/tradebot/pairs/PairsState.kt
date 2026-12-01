@@ -52,9 +52,19 @@ data class PairSettings(
     val horizon: Double = 30.0,
     /** The z-score where a trade opens (the chart's entry bands). */
     val entry: Double = 2.0,
-)
+    /** The candle size and how many of them each leg loads (the desktop's Timeframe and Candles fields). */
+    val timeframe: Timeframe = Timeframe.D1,
+    val bars: Int = ANALYSIS_BARS,
+) {
+    /** What one candle is called in the copy: "days" on the daily timeframe, else "candles". */
+    val unit: String get() = if (timeframe == Timeframe.D1) "days" else "candles"
+    val unitShort: String get() = if (timeframe == Timeframe.D1) "d" else "c"
+}
 
-/** Two legs' daily closes on the days both have, oldest first. */
+/** The desktop's Candles range. */
+val BARS_RANGE = 100..20_000
+
+/** Two legs' closes on the candles both have, oldest first. */
 class AlignedLegs(val times: LongArray, val a: DoubleArray, val b: DoubleArray)
 
 /** Everything the analysis screen shows for one pair. */
@@ -64,7 +74,7 @@ class PairReport(
     val legs: AlignedLegs,
     val analysis: Pairs.Analysis,
     val stats: Pairs.Stats,
-    /** Null when the test can't run (too few common days). */
+    /** Null when the test can't run (too few common candles). */
     val cointegration: Cointegration.Result?,
     val settings: PairSettings,
 ) {
@@ -74,23 +84,23 @@ class PairReport(
     val betaNow: Double get() = analysis.beta.lastOrNull { !it.isNaN() } ?: stats.beta
 }
 
-private const val DAY = 86_400_000L
-
 /**
- * Daily candles of several symbols on the days all of them have. Days are UTC calendar days: crypto candles open
- * at midnight and stock candles at the session open, so their times differ on the same day.
+ * Closes of several symbols on the candles all of them have. Candles match by the [timeframe] bucket their open time
+ * falls in, not by the exact time: crypto daily candles open at midnight and stock ones at the session open, and a
+ * stock's hourly candles open at :30, so their times differ within the same candle.
  */
-fun alignDaily(candles: Map<String, List<Candle>>): Pair<LongArray, Map<String, DoubleArray>> {
-    val byDay = candles.mapValues { (_, c) -> c.associate { it.time.floorDiv(DAY) to it.close } }
-    val days = byDay.values.map { it.keys }.reduceOrNull { acc, k -> acc intersect k }.orEmpty().sorted()
-    return days.map { it * DAY }.toLongArray() to byDay.mapValues { (_, m) -> DoubleArray(days.size) { m.getValue(days[it]) } }
+fun alignCandles(candles: Map<String, List<Candle>>, timeframe: Timeframe = Timeframe.D1): Pair<LongArray, Map<String, DoubleArray>> {
+    val step = timeframe.millis
+    val byBucket = candles.mapValues { (_, c) -> c.associate { it.time.floorDiv(step) to it.close } }
+    val buckets = byBucket.values.map { it.keys }.reduceOrNull { acc, k -> acc intersect k }.orEmpty().sorted()
+    return buckets.map { it * step }.toLongArray() to byBucket.mapValues { (_, m) -> DoubleArray(buckets.size) { m.getValue(buckets[it]) } }
 }
 
 /**
  * The Pairs page: B's candidate list from a search over a group or watchlist, and A's analysis of one pair (with
  * C's legs as a second tab). Searches and analyses run in the page's scope, so leaving the page cancels them.
  */
-class PairsState(private val market: MarketData) {
+class PairsState(private val market: MarketData, watchlist: List<String> = emptyList()) {
     var universe by mutableStateOf(PairGroups.first())
     var correction by mutableStateOf(PairSearch.Correction.Fdr)
 
@@ -110,9 +120,9 @@ class PairsState(private val market: MarketData) {
 
     var settings by mutableStateOf(PairSettings())
 
-    /** The legs typed or picked for the analysis. */
-    var legA by mutableStateOf("KO")
-    var legB by mutableStateOf("PEP")
+    /** The legs typed or picked for the analysis; they start as the watchlist's first two symbols, as on the desktop. */
+    var legA by mutableStateOf(watchlist.getOrNull(0) ?: "KO")
+    var legB by mutableStateOf(watchlist.getOrNull(1) ?: "PEP")
 
     /** The analysis screen is open (over the list). */
     var analysisOpen by mutableStateOf(false)
@@ -153,7 +163,7 @@ class PairsState(private val market: MarketData) {
                 searchError = "Need daily data for at least two symbols, got ${ok.size}."
                 return
             }
-            val (_, closes) = alignDaily(ok)
+            val (_, closes) = alignCandles(ok)
             scan = withContext(Dispatchers.Default) { PairSearch.search(closes, correction = correction) }
         } catch (e: IllegalArgumentException) {
             scan = null
@@ -179,15 +189,15 @@ class PairsState(private val market: MarketData) {
         analysing = true
         analysisError = null
         try {
+            val s = settings
             val (ca, cb) = coroutineScope {
-                val x = async { market.history(a, Timeframe.D1, ANALYSIS_BARS) }
-                val y = async { market.history(b, Timeframe.D1, ANALYSIS_BARS) }
+                val x = async { market.history(a, s.timeframe, s.bars) }
+                val y = async { market.history(b, s.timeframe, s.bars) }
                 x.await() to y.await()
             }
-            val (times, closes) = alignDaily(mapOf("a" to ca, "b" to cb))
+            val (times, closes) = alignCandles(mapOf("a" to ca, "b" to cb), s.timeframe)
             val legs = AlignedLegs(times, closes.getValue("a"), closes.getValue("b"))
-            require(times.size >= 30) { "$a and $b share only ${times.size} days; need at least 30." }
-            val s = settings
+            require(times.size >= 30) { "$a and $b share only ${times.size} ${s.unit}; need at least 30." }
             report = withContext(Dispatchers.Default) {
                 PairReport(
                     a, b, legs,

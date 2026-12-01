@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import QApplication, QLineEdit, QMainWindow  # noqa: E402
 import tradebot.gui.symbol_dialog as sd  # noqa: E402
 from tradebot.config import Settings  # noqa: E402
 from tradebot.gui.common import SymbolCompleter  # noqa: E402
-from tradebot.gui.symbol_dialog import DAY, DIVIDE, SymbolContext, SymbolDialog, can_divide  # noqa: E402
+from tradebot.gui.symbol_dialog import DAY, DIVIDE, SYMBOL, SymbolContext, SymbolDialog, can_divide  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 from tradebot.symbols import SymbolMatch, SymbolSearch, category, rank  # noqa: E402
 
@@ -113,8 +113,8 @@ def test_rank_ignores_the_pair_slash():
 
 def test_can_divide():
     assert can_divide("BTC/USDT", "ETH/USDT") and can_divide("KO", "PEP") and can_divide("EURUSD=X", "GC=F")
-    assert not can_divide("BTC/USDT", "AAPL")  # mixed ratios need #219
-    assert not can_divide("KO", "KO") and not can_divide("BTC/USDT", "BTC/USDT:USDT")
+    assert can_divide("BTC/USDT", "AAPL") and can_divide("AAPL", "BTC/USDT")  # mixed classes (#219)
+    assert not can_divide("KO", "KO")
 
 
 def test_empty_query_shows_recent_then_own_symbols(window):
@@ -168,7 +168,7 @@ def test_ratio_with_slash_and_backspace(window):
     key(d, Qt.Key.Key_Slash, "/")  # "BTCUSD/" names the highlighted row: divide it
     assert d.numerator == "BTC/USD" and d.token.isVisible() and d.query.text() == ""
     typed(d, "a")
-    assert "AAPL" not in shown(d)  # a crypto pair can't be divided by a stock yet
+    assert "AAPL" in shown(d)  # a stock divides a crypto pair too (#219)
     typed(d, "")
     key(d, Qt.Key.Key_Backspace)
     assert d.numerator is None and d.query.text() == "BTC/USD"
@@ -309,3 +309,13 @@ def test_prices_show_loading_until_they_come(window, monkeypatch):
             fail and fail(str(exc))
     assert d.model.index(0, DAY).data() == "▲ +10.00%"
     d.close()
+
+
+def test_a_typed_ratio_is_offered_as_one_row_shown_with_a_division_sign(window):
+    d = dialog(window, "BTCUSD/ETHUSD")
+    picked = []
+    d.picked.connect(picked.append)
+    assert shown(d)[0] == "BTC/USD:ETH/USD"
+    assert d.model.data(d.model.index(0, SYMBOL)) == "BTC/USD ÷ ETH/USD"
+    key(d, Qt.Key.Key_Return)
+    assert picked == ["BTC/USD:ETH/USD"]

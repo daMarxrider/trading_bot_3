@@ -54,7 +54,7 @@ from tradebot import notify
 from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
-from tradebot.live.risk import RiskLimits, check_limit, check_stake
+from tradebot.live.risk import RiskLimits, check_limit, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +108,7 @@ class BotSpec:
         if self.mode not in MODES:
             raise ValueError(f"bot {self.name!r}: mode must be one of {', '.join(MODES)}, not {self.mode!r}")
         try:
+            check_tradable(self.symbol)
             self.stake = check_stake(self.stake)
         except ValueError as e:
             raise ValueError(f"bot {self.name!r}: {e}") from None
