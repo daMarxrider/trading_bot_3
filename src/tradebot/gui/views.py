@@ -59,6 +59,7 @@ from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.portfolio import KINDS
+from tradebot.gui.wallets import WalletsView
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
 from tradebot.gui.common import (
@@ -645,6 +646,13 @@ class PortfolioView(QWidget):
 
         self.dividends = DividendsView(themes)
         self.dividends.open_symbol.connect(self.open_symbol)
+        self.wallets = WalletsView(engine, themes)  # #312
+        self.wallets.status.connect(self.status)
+        self.wallets.changed.connect(self.load)
+        self.wallet_check = QCheckBox("Wallets")
+        self.wallet_check.setToolTip("Include the watched crypto wallets (Wallets tab)")
+        self.wallet_check.setChecked(bool(self.wallets.service.store.wallets()))
+        brokers.insertWidget(brokers.count() - 2, self.wallet_check)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 16, 16, 16)
         lay.addWidget(_title("Portfolio & Dividends"))
@@ -655,6 +663,7 @@ class PortfolioView(QWidget):
         self.pages.addTab(self._holdings_page(), "Holdings")
         self.pages.addTab(self.dividends, "Dividends")
         self.pages.addTab(self._analytics_page(), "Analytics")
+        self.pages.addTab(self.wallets, "Wallets")
         lay.addWidget(self.pages, 1)
 
     def _holdings_page(self) -> QWidget:
@@ -770,12 +779,30 @@ class PortfolioView(QWidget):
             if first is not None:
                 first = first.tz_localize("UTC") if first.tzinfo is None else first
                 since = min(since, first - pd.Timedelta(days=5))
-            def close(sym):
+            def raw_close(sym):
                 return engine.get_ohlc(sym, "1d", start=since)["close"]
 
+            fills, close = self._with_wallets(list(fills), raw_close)
             return analyse(close, pf, fills, bench, targets, period=period)
 
         run_async(work, self.show_analytics, lambda e: self.status.emit(f"analysis failed: {e}"))
+
+    def _with_wallets(self, fills: list, raw_close):
+        """The wallets' history as fills (#312) and a ``close`` that prices ``wallet:SYM`` in EUR."""
+        from tradebot.wallets.service import eur_series
+
+        if not self.wallet_check.isChecked() or not self.wallets.service.store.wallets():
+            return fills, raw_close
+        extra, notes = self.wallets.fetch_fills(raw_close)
+        if notes:
+            self.status.emit("; ".join(notes))
+
+        def close(sym):
+            if sym.startswith("wallet:"):
+                return eur_series(raw_close, sym[len("wallet:"):])
+            return raw_close(sym)
+
+        return fills + extra, close
 
     def _period_changed(self, _index: int):
         if self._pf is not None and self._last_analysis is not None:
@@ -826,9 +853,26 @@ class PortfolioView(QWidget):
 
         def work():
             positions = [p for n in names for p in create_broker(n, data=self.engine).get_positions()]
-            return build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
+            pf = build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
+            return self._add_wallets(pf)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
+
+    def _add_wallets(self, pf):
+        """The watched wallets' positions, priced in EUR, as holdings of the portfolio (#312)."""
+        from tradebot.core.models import AssetClass
+        from tradebot.portfolio import DividendInfo, Holding
+
+        if not (self.wallet_check.isChecked() and self.wallets.service.store.wallets()):
+            return pf
+        positions, notes = self.wallets.fetch()
+        if notes:
+            self.status.emit("; ".join(notes))
+        for p in positions:
+            if p.listed and p.price is not None:
+                pf.holdings.append(Holding(p.symbol, p.amount, p.price, None, DividendInfo(),
+                                           AssetClass.CRYPTO, "crypto"))
+        return pf
 
     def _loaded(self, pf):
         self._pf = pf

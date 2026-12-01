@@ -9,16 +9,20 @@ import pytest
 
 def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
+    parser.addoption("--contract", action="store_true",
+                     help="also run the contract tests that call the real block explorers (#312)")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked ``slow`` only run with ``--slow``."""
-    if config.getoption("--slow"):
-        return
-    skip = pytest.mark.skip(reason="slow: run with --slow")
-    for item in items:
-        if "slow" in item.keywords:
-            item.add_marker(skip)
+    """Tests marked ``slow`` only run with ``--slow``, ``contract`` ones with ``--contract``."""
+    for flag, why in (("--slow", "slow: run with --slow"),
+                      ("--contract", "contract: needs the network, run with --contract")):
+        if config.getoption(flag):
+            continue
+        skip = pytest.mark.skip(reason=why)
+        for item in items:
+            if flag[2:] in item.keywords:
+                item.add_marker(skip)
 
 
 def _flush_deferred_deletes(module):

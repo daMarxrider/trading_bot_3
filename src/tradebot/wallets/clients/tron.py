@@ -24,8 +24,11 @@ MAX_PAGES = 2
 PAGE = "50"
 
 
-def _base58(hex_address: str) -> str:
-    return b58check_encode(bytes.fromhex(hex_address))
+def _base58(address: str) -> str:
+    """A node answers hex (``41...``) even when asked for ``visible``; Base58 passes through."""
+    if len(address) == 42 and address.startswith("41"):
+        return b58check_encode(bytes.fromhex(address))
+    return address
 
 
 def _transfer_moves(tx: dict, me: str) -> list[Transfer]:
@@ -104,7 +107,7 @@ class TronGridClient(ChainClient):
         for tx in block.get("transactions", []):
             contract = tx["raw_data"]["contract"][0]
             if contract["type"] == "TransferContract" and tx["ret"][0]["contractRet"] == "SUCCESS":
-                owner = contract["parameter"]["value"]["owner_address"]
+                owner = _base58(contract["parameter"]["value"]["owner_address"])
                 out.append(Candidate(owner, "account", when))
         return out
 

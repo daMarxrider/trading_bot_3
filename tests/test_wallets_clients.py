@@ -17,7 +17,7 @@ from tradebot.wallets.clients.evm import (
 )
 from tradebot.wallets.clients.solana import SolanaClient
 from tradebot.wallets.clients.tron import TronGridClient
-from tradebot.wallets.core import Chain, UnavailableError, b58check
+from tradebot.wallets.core import Chain, UnavailableError, b58check, b58check_encode
 from tradebot.wallets.runner import Pacing, Runner, Transport
 
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
@@ -179,7 +179,7 @@ def test_tron_balances_history_probe_and_node_candidates(serve, run):
     block = {"block_header": {"raw_data": {"timestamp": wf.NOW * 1000, "number": 9}},
              "transactions": [{"ret": [{"contractRet": "SUCCESS"}], "raw_data": {"contract": [
                  {"type": "TransferContract",
-                  "parameter": {"value": {"owner_address": "TNew"}}}]}}]}
+                  "parameter": {"value": {"owner_address": other}}}]}}]}
     world = {"accounts": {me: {"balance": 5_000_000, "trc20": [{"TC": "9000000"}, {"TZ": "0"}]}},
              "txs": {me: [[tx]]}, "trc20": {me: [[], [trc20]]}, "block": block}
     fake = serve(wf.trongrid(world))
@@ -190,7 +190,8 @@ def test_tron_balances_history_probe_and_node_candidates(serve, run):
     moves = run(client, "history", me)
     assert [(t.symbol, t.delta) for t in moves] == [("TRX", 2.0), ("USDT", -1.5)]
     assert run(client, "probe", me).balance == 5.0
-    assert [c.address for c in run(client, "candidates", 0)] == ["TNew"]
+    expected = b58check_encode(bytes.fromhex(other))  # the node answers hex
+    assert [c.address for c in run(client, "candidates", 0)] == [expected]
     assert fake.hits[0][1].startswith("/v1/accounts/")
 
 

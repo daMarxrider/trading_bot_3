@@ -23,7 +23,7 @@ from tradebot.wallets.core import (
     validate,
 )
 from tradebot.wallets.decoys import DecoyPicker
-from tradebot.wallets.runner import Explorers, Runner
+from tradebot.wallets.runner import Explorers, Runner, Transport
 from tradebot.wallets.store import WalletStore
 from tradebot.wallets.tokens import TokenLists, split
 
@@ -242,3 +242,12 @@ def latest_eur(get_close: Callable[[str], pd.Series], symbol: str) -> float | No
         log.info("no EUR price for %s: %s", symbol, exc)
         return None
 
+
+
+def default_service() -> WalletService:
+    """The service on the user's own wallets file and cache folder."""
+    from tradebot.config import os_cache_dir
+
+    transport = Transport()
+    lists = TokenLists(transport, os_cache_dir() / "wallets")
+    return WalletService(WalletStore(), Runner(transport), lists)
