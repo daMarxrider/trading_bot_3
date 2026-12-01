@@ -70,20 +70,29 @@ def parse_openfigi(isins: list[str], payload: list) -> dict[str, list[tuple[str,
     return out
 
 
-def openfigi_listings(isins: list[str]) -> dict[str, list[tuple[str, str]]]:
-    """Every listing of ``isins`` per exchange; a failed batch is logged and left out."""
+def openfigi_mapping(ids: list[str], id_type: str = "ID_ISIN", timeout: float = TIMEOUT) -> list:
+    """OpenFIGI's raw answer for up to :data:`OPENFIGI_BATCH` ``ids`` (``ID_ISIN``,
+    ``ID_WERTPAPIER`` for a WKN): one entry per id, in order. Raises on a failed request."""
     from tradebot.data.market import USER_AGENT
 
+    body = json.dumps([{"idType": id_type, "idValue": x} for x in ids]).encode()
+    req = urllib.request.Request(OPENFIGI_URL, data=body, method="POST", headers={
+        "Content-Type": "application/json", "User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    if not isinstance(payload, list):
+        raise ValueError("unexpected OpenFIGI answer")
+    return payload
+
+
+def openfigi_listings(isins: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Every listing of ``isins`` per exchange; a failed batch is logged and left out."""
     out: dict[str, list[tuple[str, str]]] = {}
     isins = list(dict.fromkeys(isins))
     for i in range(0, len(isins), OPENFIGI_BATCH):
         chunk = isins[i:i + OPENFIGI_BATCH]
-        body = json.dumps([{"idType": "ID_ISIN", "idValue": x} for x in chunk]).encode()
-        req = urllib.request.Request(OPENFIGI_URL, data=body, method="POST", headers={
-            "Content-Type": "application/json", "User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-                out |= parse_openfigi(chunk, json.loads(resp.read().decode("utf-8")))
+            out |= parse_openfigi(chunk, openfigi_mapping(chunk))
         except (OSError, ValueError) as exc:
             log.warning("OpenFIGI lookup failed for %s: %s", ", ".join(chunk), exc)
     return out

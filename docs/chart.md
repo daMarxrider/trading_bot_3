@@ -7,7 +7,12 @@ The **📈 Chart** page is the first page of the desktop app (`tradebot gui`). T
 
 Click the symbol field, or just start typing with the chart under the cursor, and the **symbol dialog** opens. It
 searches your watchlists and portfolio first, then stocks, ETFs, indices, forex, futures and Treasury yields by ticker
-or name (Yahoo search), and the exchange's crypto pairs (`sol` finds `SOL/USDT`, `btcusd` finds `BTC/USD`). The rail
+or name (Yahoo search), and the exchange's crypto pairs (`sol` finds `SOL/USDT`, `btcusd` finds `BTC/USD`). An
+**ISIN** (`US0378331005`) or a **WKN** (`865985`) finds the security's listings, Xetra and the other euro venues
+first, with the ISIN or WKN next to the name (OpenFIGI; an ISIN with a wrong check digit is plain text). ETFs show
+their share class: **Acc** (accumulating) or **Dist** (distributing, the class that pays dividends), from the name or,
+where the name doesn't say, from a payout in the last year; a name search lists each class once before more listings
+of the same class. The rail
 on the left filters by category (All, Stocks, Forex, Crypto, Indices, Futures, Bonds; ETFs and funds count as
 stocks) or shows one of your lists (recent symbols, each watchlist). Each row has the last price and the day change.
 ↑/↓ move, Enter loads, Tab switches category, Esc closes. To chart a ratio, press `/` on a symbol (or its ÷ button)

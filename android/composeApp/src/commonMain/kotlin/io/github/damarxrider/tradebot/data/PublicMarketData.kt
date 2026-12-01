@@ -14,9 +14,14 @@ class PublicMarketData(
     private val binance: BinanceClient,
     private val yahoo: YahooClient,
     clock: () -> Long = monotonicClock(),
+    /** ISIN and WKN lookups (#263); null: search by ticker and name only. */
+    private val figi: OpenFigiClient? = null,
 ) : MarketData {
     /** Binance's pair list is ~150 kB, so search keeps it for a while instead of fetching it per keystroke. */
     private val pairs = TtlCache<Unit, List<SymbolInfo>>(PAIRS_TTL_MS, clock)
+
+    /** Whether an ETF paid dividends in the last year, for its share class in search. */
+    private val payouts = TtlCache<String, Boolean>(PAYOUTS_TTL_MS, clock)
 
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
         cryptoFirst(symbol) { crypto -> if (crypto) binance.candles(symbol, timeframe) else yahoo.candles(symbol, timeframe) }
@@ -59,13 +64,38 @@ class PublicMarketData(
         return coroutineScope {
             val crypto = async { attempt { pairs.getOrLoad(Unit) { binance.pairs() } } }
             val other = async { attempt { yahoo.search(q) } }
+            val ids = async { attempt { identifierMatches(q) } }
             val (pairList, pairError) = crypto.await()
             val (yahooList, yahooError) = other.await()
-            if (pairList == null && yahooList == null) {
+            val (idList, _) = ids.await()
+            if (pairList == null && yahooList == null && idList.isNullOrEmpty()) {
                 throw MarketDataException("Search failed. ${pairError?.message}; ${yahooError?.message}")
             }
-            mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty())
+            val merged = mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty(), idList.orEmpty())
+            withPayouts(merged, q)
         }
+    }
+
+    /** OpenFIGI's listings of an ISIN or WKN; nothing for any other query. */
+    private suspend fun identifierMatches(q: String): List<SymbolInfo> {
+        val client = figi ?: return emptyList()
+        val id = q.trim().uppercase()
+        return when {
+            isIsin(id) -> figiMatches(client.mapping(id, "ID_ISIN"), "ISIN $id")
+            isWkn(id) -> figiMatches(client.mapping(id, "ID_WERTPAPIER"), "WKN $id")
+            else -> emptyList()
+        }
+    }
+
+    /** The share class of the first few ETFs whose name doesn't say it: Dist if they paid in the last year. */
+    private suspend fun withPayouts(matches: List<SymbolInfo>, q: String): List<SymbolInfo> = coroutineScope {
+        val ask = matches.filter { it.category == SymbolCategory.Etfs && shareClass(it).isEmpty() }.take(PAYOUT_CHECKS)
+        val paid = ask.map { m -> async { m.symbol to attempt { payouts.getOrLoad(m.symbol) { yahoo.paidDividends(m.symbol) ?: false } }.first } }
+            .awaitAll().filter { it.second == true }.map { it.first }.toSet()
+        val out = matches.map { if (it.symbol in paid) it.copy(share = "Dist") else it }
+        // one ISIN is one share class: what one listing shows holds for all
+        val known = if (isIsin(q)) out.firstNotNullOfOrNull { shareClass(it).ifEmpty { null } } else null
+        if (known == null) out else out.map { if (it.category == SymbolCategory.Etfs) it.copy(share = known) else it }
     }
 
     /**
@@ -95,6 +125,8 @@ class PublicMarketData(
 
     companion object {
         const val PAIRS_TTL_MS = 30 * 60_000L
+        const val PAYOUTS_TTL_MS = 24 * 60 * 60_000L
+        const val PAYOUT_CHECKS = 4
         const val MAX_RESULTS = 30
     }
 }
@@ -105,21 +137,29 @@ class PublicMarketData(
  * "Solana"), since the pair list has none.
  */
 /** An ISIN: two letters, nine letters or digits, a check digit (IE00B5BMR087). */
-fun isIsin(query: String): Boolean = Regex("[A-Z]{2}[A-Z0-9]{9}[0-9]").matches(query.trim().uppercase())
-
-fun mergeSearch(query: String, pairs: List<SymbolInfo>, yahoo: List<SymbolInfo>): List<SymbolInfo> {
-    // Yahoo matches an ISIN itself; the listings' symbols and names don't contain it, so the text ranking would drop them
-    if (isIsin(query)) return yahoo.distinctBy { it.symbol }.take(PublicMarketData.MAX_RESULTS)
+/**
+ * One ranked list: the listings an ISIN or WKN names first ([ids], from OpenFIGI), then the crypto pairs and Yahoo by
+ * text rank, each ETF share class before a second listing of one (#263).
+ */
+fun mergeSearch(query: String, pairs: List<SymbolInfo>, yahoo: List<SymbolInfo>, ids: List<SymbolInfo> = emptyList()): List<SymbolInfo> {
+    if (isIsin(query)) {
+        // Yahoo matches an ISIN itself; the listings' symbols and names don't contain it, so the text ranking would drop
+        // them. Yahoo's name reads better than OpenFIGI's abbreviation.
+        val id = query.trim().uppercase()
+        val named = yahoo.firstOrNull { it.name.isNotBlank() }?.name
+        val listings = ids.map { if (named != null) it.copy(name = named) else it } + yahoo.map { it.copy(via = "ISIN $id") }
+        return listings.distinctBy { it.symbol }.take(PublicMarketData.MAX_RESULTS)
+    }
     val coinNames = yahoo.filter { it.category == SymbolCategory.Crypto && it.name.isNotBlank() }
         .associate { it.symbol.substringBefore('/') to it.name.substringBeforeLast(' ').ifBlank { it.name } }
     val named = pairs.map { p -> coinNames[p.symbol.substringBefore('/')]?.let { p.copy(name = it) } ?: p }
     val seen = HashSet<String>()
-    return (named + yahoo)
+    val ranked = (named + yahoo)
         .mapIndexedNotNull { i, m -> rank(query, m)?.let { Triple(it, i, m) } }
         .sortedWith(compareBy({ it.first }, { it.second }))
         .map { it.third }
-        .filter { seen.add(it.symbol) }
-        .take(PublicMarketData.MAX_RESULTS)
+    // a WKN's listings first: its digits may be some other market's ticker as well
+    return classesFirst((ids + ranked).filter { seen.add(it.symbol) }).take(PublicMarketData.MAX_RESULTS)
 }
 
 /** Lower is better, null = no match: exact symbol < symbol prefix < name word prefix < contains. */

@@ -188,3 +188,114 @@ def test_symbol_name_for_stocks_and_crypto_pairs():
         raise ConnectionError
 
     assert symbol_name("MSFT", offline) is None  # no name, no error
+
+
+# -- ISIN, WKN and ETF share classes (#263) ---------------------------------------------
+from tradebot import symbols as symbols_mod  # noqa: E402
+from tradebot.symbols import figi_matches, is_isin, is_wkn, share_class  # noqa: E402
+
+
+def test_isins_pass_the_check_digit_and_wkns_are_six_characters_with_a_digit():
+    assert is_isin("US0378331005") and is_isin("de0007164600") and is_isin(" IE00B3RBWM25 ")
+    assert not is_isin("US0378331006"), "bad check digit: plain text"
+    assert not is_isin("APPLEINC1234") and not is_isin("US03783310")
+    assert is_wkn("865985") and is_wkn("a0rpwh") and is_wkn("716460")
+    assert not is_wkn("NVIDIA") and not is_wkn("A0RPWHX") and not is_wkn("A0RPWO"), "no O or I"
+
+
+def test_share_class_from_the_name_for_etfs_and_funds_only():
+    def etf(name):
+        return SymbolMatch("X", name, "", "ETF")
+
+    assert share_class(etf("Vanguard FTSE All-World UCITS ETF USD Acc")) == "Acc"
+    assert share_class(etf("iShares Core MSCI World UCITS ETF USD (Acc)")) == "Acc"
+    assert share_class(etf("iShares MSCI World UCITS ETF USD (Dist)")) == "Dist"
+    assert share_class(etf("Xtrackers MSCI World UCITS ETF 1D")) == ""
+    assert share_class(etf("Vanguard FTSE All-World UCITS ETF")) == "", "the name doesn't say"
+    accenture = SymbolMatch("ACC", "Accenture Acc", "", "stock")
+    assert share_class(accenture) == "", "stocks have no class"
+    assert etf("iShares MSCI World UCITS ETF USD (Dist)").label.endswith("· ETF · Dist")
+
+
+def test_an_isin_finds_what_the_sources_return_for_it_labelled_but_never_crypto_pairs():
+    """Yahoo answers an ISIN with a listing whose name and ticker don't contain it; rank() drops
+    that, so the ISIN path keeps it. The crypto source lists every pair for any query."""
+    yahoo = [SymbolMatch("SAP.DE", "SAP SE", "XETRA", "stock")]
+    s = SymbolSearch(remote=[lambda q: [SOL], lambda q: yahoo if q == "DE0007164600" else []])
+    found = s.search("DE0007164600")
+    assert [(m.symbol, m.via) for m in found] == [("SAP.DE", "ISIN DE0007164600")]
+    assert "ISIN DE0007164600" in found[0].label
+    assert s.search("DE0007164601") == [], "an invalid ISIN is plain text: nothing contains it"
+
+
+SAP_FIGI = [{"data": [
+    {"exchCode": "SW", "ticker": "SAP", "name": "SAP SE", "securityType": "Common Stock"},
+    {"exchCode": "GF", "ticker": "SAP", "name": "SAP SE", "securityType": "Common Stock"},
+    {"exchCode": "GY", "ticker": "SAP", "name": "SAP SE", "securityType": "Common Stock"},
+    {"exchCode": "US", "ticker": "SAP", "name": "SAP SE", "securityType": "ADR"},
+    {"exchCode": "GS", "ticker": "SAP", "name": "SAP SE", "securityType": "Common Stock"},
+]}]
+
+
+def test_openfigi_listings_put_xetra_first_then_euro_venues_then_the_us_line():
+    got = figi_matches(SAP_FIGI, "WKN 716460")
+    assert [(m.symbol, m.exchange) for m in got] == [("SAP.DE", "XETRA"), ("SAP.F", "Frankfurt"),
+                                                    ("SAP.SG", "Stuttgart")], "at most three"
+    assert {m.via for m in got} == {"WKN 716460"} and got[0].name == "SAP SE"
+    assert got[0].kind == "stock"
+    assert figi_matches([{"warning": "No identifier found."}], "WKN 000000") == []
+
+
+def test_a_wkn_offers_the_security_ahead_of_a_ticker_with_the_same_digits(monkeypatch):
+    from tradebot import isin as isin_mod
+
+    def mapping(ids, id_type, timeout):
+        return SAP_FIGI if (ids, id_type) == (["716460"], "ID_WERTPAPIER") else [{}]
+
+    monkeypatch.setattr(isin_mod, "openfigi_mapping", mapping)
+    taiwan = SymbolMatch("716460.TWO", "", "Taipei Exchange", "stock")
+    s = SymbolSearch(remote=[symbols_mod.openfigi_search, lambda q: [taiwan]])
+    assert [m.symbol for m in s.search("716460")][:4] == ["SAP.DE", "SAP.F", "SAP.SG", "716460.TWO"]
+    assert symbols_mod.openfigi_search("apple") == [], "text queries never reach OpenFIGI"
+
+
+def test_a_name_search_shows_each_share_class_before_a_second_listing_of_one():
+    def etf(symbol, name):
+        return SymbolMatch(symbol, name, "", "ETF")
+
+    acc = "Vanguard FTSE All-World UCITS ETF USD Acc"
+    remote = [etf("VWCE.DE", acc), etf("VWRA.L", acc), etf("VWCE.MI", acc),
+              etf("VWRL.AS", "Vanguard FTSE All-World UCITS ETF (Dist)"),
+              SymbolMatch("VEU", "Vanguard FTSE All-World ex-US Index Fund", "", "ETF")]
+    got = SymbolSearch(remote=[lambda q: remote]).search("vanguard ftse")
+    assert [m.symbol for m in got] == ["VWCE.DE", "VWRL.AS", "VEU", "VWRA.L", "VWCE.MI"]
+    assert [share_class(m) for m in got[:2]] == ["Acc", "Dist"]
+
+
+def test_an_etf_whose_name_hides_its_class_is_dist_when_it_paid_dividends():
+    def etf(symbol, name):
+        return SymbolMatch(symbol, name, "", "ETF")
+
+    remote = [etf("VWRL.AS", "Vanguard FTSE All-World UCITS ETF"),
+              etf("NEW.DE", "New World UCITS ETF"),
+              etf("VWCE.DE", "Vanguard FTSE All-World UCITS ETF USD Acc")]
+    asked = []
+
+    def payouts(symbol):
+        asked.append(symbol)
+        return {"VWRL.AS": True, "NEW.DE": False}[symbol]
+
+    got = SymbolSearch(remote=[lambda q: remote], payouts=payouts).search("ucits")
+    assert [(m.symbol, share_class(m)) for m in got] == [
+        ("VWRL.AS", "Dist"), ("NEW.DE", ""), ("VWCE.DE", "Acc")], "no payouts: unknown, not Acc"
+    assert asked == ["VWRL.AS", "NEW.DE"], "only where the name doesn't say"
+    assert [share_class(m) for m in SymbolSearch(remote=[lambda q: remote]).search("ucits")] == [
+        "", "", "Acc"], "without a payouts check, nothing is guessed"
+
+
+def test_every_listing_of_an_isin_shares_the_class_one_of_them_shows():
+    name, via = "Vanguard FTSE All-World UCITS ETF", "ISIN IE00B3RBWM25"
+    listings = [SymbolMatch("VGWL.F", name, "Frankfurt", "ETF", via),
+                SymbolMatch("VGWL.SG", name, "Stuttgart", "ETF", via)]
+    s = SymbolSearch(remote=[lambda q: listings], payouts=lambda sym: True if sym == "VGWL.F" else None)
+    assert [share_class(m) for m in s.search("IE00B3RBWM25")] == ["Dist", "Dist"]

@@ -69,6 +69,19 @@ class YahooClient(
         }
     }
 
+    /** Whether [symbol] paid a dividend in the last year (chart events); null when Yahoo has no chart for it. */
+    suspend fun paidDividends(symbol: String): Boolean? {
+        val url: Url = URLBuilder(chartUrl).apply {
+            appendPathSegments("v8", "finance", "chart", yahooSymbol(symbol))
+            parameters.append("interval", "1mo")
+            parameters.append("range", "1y")
+            parameters.append("events", "div")
+        }.build()
+        val result = http.getJson(SOURCE, url).obj?.get("chart")?.obj?.get("result")?.arr?.firstOrNull()?.obj ?: return null
+        val dividends = result["events"]?.obj?.get("dividends")?.obj
+        return dividends != null && dividends.isNotEmpty()
+    }
+
     private suspend fun chart(symbol: String, interval: String, range: String): JsonObject {
         val url: Url = URLBuilder(chartUrl).apply {
             appendPathSegments("v8", "finance", "chart", yahooSymbol(symbol))

@@ -73,6 +73,10 @@ data class SymbolInfo(
     val name: String = "",
     val exchange: String = "",
     val category: SymbolCategory = categoryOf(symbol),
+    /** Why a search found it when the query names no part of it: "ISIN US0378331005", "WKN 865985" (#263). */
+    val via: String = "",
+    /** The share class when the name doesn't say it ("Dist": it paid dividends in the last year). */
+    val share: String = "",
 )
 
 /** The category a bare symbol most likely has, by its spelling (as the desktop's `symbols.category`). */
