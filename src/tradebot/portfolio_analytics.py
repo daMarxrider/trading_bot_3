@@ -401,14 +401,26 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
         return cache[sym]
 
     def priced(sym: str):
-        """The close of ``sym`` as a euro price (when ``rules`` say how)."""
-        if rules is None or sym in done:
+        """The close of ``sym`` as a euro price (when ``rules`` say how), continuous with its fills."""
+        if sym in done:
             return close(sym)
         done.add(sym)
-        cache[sym] = rules.apply(sym, close(sym), close)
-        return cache[sym]
+        close(sym)
+        if rules is not None:
+            cache[sym] = rules.apply(sym, close(sym), close)
+        if cache.get(sym) is not None and len(cache[sym]) and sym in by_sym:
+            from tradebot.portfolio_prices import rebase_to_fills
+
+            cache[sym], note = rebase_to_fills(cache[sym], by_sym[sym])
+            if note:
+                rebased[sym] = note
+        return close(sym)
 
     done: set[str] = set()
+    rebased: dict[str, str] = {}
+    by_sym: dict[str, list[dict]] = {}
+    for f in fills:
+        by_sym.setdefault(f["symbol"], []).append(f)
 
     def sym_of(h) -> str:
         return f"{h.symbol}/USDT" if h.asset_class.value == "crypto" and "/" not in h.symbol else h.symbol
@@ -426,7 +438,8 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
             from tradebot.portfolio_quality import check_prices
 
             out["quality"] = check_prices(fills, closes, history.index[-1])
-    out["price_notes"] = dict(rules.notes) if rules else {}
+    notes = dict(rules.notes) if rules else {}
+    out["price_notes"] = {s: "; ".join(filter(None, [notes.get(s), rebased.get(s)])) for s in notes.keys() | rebased.keys()}
     held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
     hc = {s: c for s in held if (c := close(s)) is not None}
     if len(hc) >= 2:

@@ -295,7 +295,10 @@ class PortfolioState(
             val out = LinkedHashMap<String, Closes>()
             for ((s, c) in raw.toMap()) {
                 if (s !in fills.map { it.symbol }.toSet() && s !in moves.map { it.symbol }.toSet()) { out[s] = c; continue }
-                rules.apply(s, c) { other -> raw[other] ?: dailyCloses(other)?.also { raw[other] = it } }?.let { out[s] = it }
+                val priced = rules.apply(s, c) { other -> raw[other] ?: dailyCloses(other)?.also { raw[other] = it } } ?: continue
+                val (aligned, note) = rebaseToFills(priced, fills.filter { it.symbol == s })
+                if (note != null) rules.notes[s] = listOfNotNull(rules.notes[s], note).joinToString("; ")
+                out[s] = aligned
             }
             out
         }

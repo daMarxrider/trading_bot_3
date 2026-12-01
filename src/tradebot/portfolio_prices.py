@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
-from tradebot.portfolio_analytics import _daily
+from tradebot.portfolio_analytics import _daily, _day
 
 BASE = "EUR"
 
@@ -144,3 +144,63 @@ class PriceRules:
             why = "its underlying is not unambiguous" if pair is None else f"no {pair} history"
             self.notes[sym] = f"own price: {why}"
         return close
+
+
+#: a step in the closes this large (fraction) that the fills confirm is a break in the history
+BREAK = 0.15
+#: closes more than this many days before a fill are no comparison for it
+NEAR_DAYS = 4
+
+
+def _fill_ratios(close: pd.Series, fills: list[dict]) -> list[tuple[pd.Timestamp, float]]:
+    """``(day, fill price / the close on or just before that day)`` for the fills, oldest first."""
+    out = []
+    for f in sorted(fills, key=lambda f: _day(f["time"])):
+        d = _day(f["time"])
+        near = close[(close.index <= d) & (close.index >= d - pd.Timedelta(days=NEAR_DAYS))]
+        if near.empty or not near.iloc[-1] > 0 or not float(f["price"]) > 0:
+            continue
+        out.append((d, float(f["price"]) / float(near.iloc[-1])))
+    return out
+
+
+def rebase_to_fills(close: pd.Series, fills: list[dict]) -> tuple[pd.Series, str | None]:
+    """``close`` with its history made continuous with the prices the account really traded at, and a
+    note saying so (None when nothing changed).
+
+    Yahoo rewrites the history of a security behind a capital measure (a rights issue, a reduction,
+    a restructuring) without a split on record: the old closes are scaled, the broker's fills at the
+    time are not, so the fills sit a constant factor off the closes before the measure and on them
+    after. The fills are grouped in runs of a similar fill/close ratio; between two runs whose ratio
+    differs by more than :data:`BREAK`, the day with the largest step in the closes is the break
+    (it must step the same way), and the closes before it are multiplied by the ratio of the runs, so
+    the earlier fills sit on them as the later ones do. The latest run is the reference. Fills without
+    a break in the closes between them (a bad quote, a spread) change nothing."""
+    c = _daily(close)
+    pts = _fill_ratios(c, fills)
+    runs: list[list[tuple[pd.Timestamp, float]]] = []
+    for pt in pts:
+        if runs and abs(pt[1] / pd.Series([r for _, r in runs[-1]]).median() - 1) <= BREAK:
+            runs[-1].append(pt)
+        else:
+            runs.append([pt])
+    scaled, notes = c.astype(float), []
+    for k in range(len(runs) - 1, 0, -1):
+        before, after = runs[k - 1], runs[k]
+        a = pd.Series([r for _, r in before]).median()
+        b = pd.Series([r for _, r in after]).median()
+        span = c[(c.index > before[-1][0]) & (c.index <= after[0][0])]
+        steps = (c / c.shift(1)).reindex(span.index).dropna()
+        if steps.empty:
+            continue
+        day = (steps.map(lambda s: abs(s - 1) if s > 0 else 0)).idxmax()
+        step = float(steps[day])
+        if abs(step - 1) < BREAK or (step > 1) != (a > b):
+            continue
+        factor = a / b
+        scaled[scaled.index < day] *= factor
+        notes.append(f"history before {day:%Y-%m-%d} scaled x{factor:.2f} to match your trades (the "
+                     "data provider adjusted it for a capital measure)")
+    if not notes:
+        return close, None
+    return scaled, "; ".join(notes)

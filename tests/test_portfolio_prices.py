@@ -117,3 +117,54 @@ def test_the_quality_check_names_each_kind_of_problem():
     assert any("gap of 21 days" in i for i in res["GAP"].issues) and res["GAP"].max_gap_days == 21
     assert not any("stale" in i for i in res["GAP"].issues)
     assert [q.ok for q in check_prices(fills, closes, end="2025-01-30")][-1] is True, "problems come first"
+
+
+# -- a provider's rewritten history against the broker's fills ----------------------------------------------------------
+
+
+def _recapitalised(days=60, step_at=40):
+    """Closes that were scaled down before a capital measure (x0.5 until ``step_at``), then jump to the
+    real price level, as Yahoo shows a history it adjusted without a split on record."""
+    return series([5.0 + 0.01 * i if i < step_at else 10.0 + 0.01 * i for i in range(days)])
+
+
+def _late(price):
+    return {**fill(1, "X", price), "time": "2025-02-18T12:00:00+00:00"}
+
+
+def test_a_history_adjusted_by_the_provider_is_made_continuous_with_the_fills():
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = _recapitalised()
+    fills = [fill(5, "X", 10.1), fill(1, "X", 10.0), _late(10.5)]  # early fills: twice the close; late: on it
+    out, note = rebase_to_fills(close, fills)
+    assert out.iloc[0] == pytest.approx(10.0, rel=0.01)
+    assert out.iloc[39] == pytest.approx(10.78, rel=0.01)
+    assert out.iloc[45] == pytest.approx(close.iloc[45]), "the latest run is the reference"
+    assert note and "2025-02-10" in note
+
+
+def test_fills_off_the_close_without_a_break_in_the_closes_change_nothing():
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = series([10.0 + 0.01 * i for i in range(60)])
+    out, note = rebase_to_fills(close, [fill(5, "X", 13.0), _late(10.4)])  # one bad quote
+    assert note is None
+    assert list(out) == list(close)
+
+
+def test_a_break_against_the_direction_of_the_fills_is_not_used():
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = series([10.0 if i < 40 else 5.0 for i in range(60)])  # steps down, the fills say up
+    _, note = rebase_to_fills(close, [fill(5, "X", 20.0), _late(5.0)])
+    assert note is None
+
+
+def test_analyse_rebases_and_says_so():
+    class Summary:
+        holdings: list = []
+
+    out = pa.analyse(lambda s: _recapitalised(), Summary(), [fill(5, "X", 10.0), _late(10.5)])
+    assert "scaled" in out["price_notes"]["X"]
+    assert out["quality"][0].deviation < 0.1

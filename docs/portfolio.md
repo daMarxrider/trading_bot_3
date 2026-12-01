@@ -57,7 +57,7 @@ its 5, 10 or 15-year average. The details are below.
 | Table | What it shows |
 |---|---|
 | Dividend income | Per holding: current yield, trailing yield, yield on cost, expected income per year, the next ex-dividend date and the payment expected then (shares × the amount per share) |
-| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net |
+| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net. The export's `amount` of a distribution is the net paid out (tax is taken before it, and a reinvestment buys exactly that amount); gross is `amount` + tax, so the cash balance and this table count the same money |
 | Upcoming | The ex-dividend dates of the next `--days` days (default 90), with the payment date when it's announced |
 
 Received needs the broker's transactions. For Scalable Capital, export them in the web broker (Transactions,
@@ -138,3 +138,6 @@ tradebot portfolio-analytics --target "AAPL=50,MSFT=30,BTC/USDT=20" --tolerance 
 fills to use (default `real`: live and paper); `--period 1y` (or `1m`, `3m`, `ytd`, `all`) compares from that period's
 first day. Prices are compared as quoted, without currency conversion: for a portfolio in euros, a euro listing of the
 benchmark (`SXR8.DE` for the S&P 500, `EUNL.DE` for MSCI World) compares like for like.
+
+
+A provider's history can be rewritten behind a capital measure (a rights issue, a reduction) without a split on record, so the old closes sit a constant factor off the prices you traded at. Where the fills before and after a big step in the closes disagree by that step, the closes before it are scaled to your fills (the latest prices are the reference) and the page says so.

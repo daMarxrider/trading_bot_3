@@ -217,3 +217,51 @@ fun priceNotes(s: PerformanceSummary, priceNotes: Map<String, String>, quality: 
     quality.forEach { q -> q.issues.forEach { lines += "${q.symbol}: $it" } }
     return lines
 }
+
+// -- a provider's rewritten history against the broker's fills ---------------------------------------------------------
+
+/**
+ * [close] made continuous with the prices the account really traded at, and a note saying so (null when nothing changed).
+ * Yahoo rewrites the history of a security behind a capital measure without a split on record: the old closes are scaled,
+ * the fills at the time are not. Fills are grouped in runs of a similar fill/close ratio; between two runs whose ratio
+ * differs by more than [DEVIATION], the day with the largest step in the closes is the break (it must step the same way)
+ * and the closes before it are multiplied by the ratio of the runs. The latest run is the reference (desktop `rebase_to_fills`).
+ */
+fun rebaseToFills(close: Closes, fills: List<Fill>): Pair<Closes, String?> {
+    val c = daily(close)
+    val keys = c.keys.toList()
+    val pts = fills.sortedBy { it.time }.mapNotNull { f ->
+        val d = f.time.floorDiv(86_400_000L)
+        val near = keys.lastOrNull { it <= d && it >= d - NEAR_DAYS }?.let { c.getValue(it) } ?: return@mapNotNull null
+        if (!(near > 0) || !(f.price > 0)) null else d to f.price / near
+    }
+    val runs = mutableListOf<MutableList<Pair<Long, Double>>>()
+    for (pt in pts) {
+        if (runs.isNotEmpty() && abs(pt.second / median(runs.last().map { it.second }) - 1) <= DEVIATION) runs.last() += pt else runs += mutableListOf(pt)
+    }
+    val breaks = mutableListOf<Pair<Long, Double>>()
+    for (k in runs.size - 1 downTo 1) {
+        val before = runs[k - 1]
+        val after = runs[k]
+        val a = median(before.map { it.second })
+        val b = median(after.map { it.second })
+        var day: Long? = null
+        var step = 1.0
+        for (i in 1 until keys.size) {
+            if (keys[i] <= before.last().first || keys[i] > after.first().first) continue
+            val s = c.getValue(keys[i]) / c.getValue(keys[i - 1])
+            if (s > 0 && (day == null || abs(s - 1) > abs(step - 1))) { day = keys[i]; step = s }
+        }
+        if (day == null || abs(step - 1) < DEVIATION || (step > 1) != (a > b)) continue
+        breaks += day to a / b
+    }
+    if (breaks.isEmpty()) return close to null
+    val out = close.map { (t, v) ->
+        val d = io.github.damarxrider.tradebot.data.Day.ofMillis(t).epochDay.toLong()
+        t to breaks.filter { d < it.first }.fold(v) { acc, br -> acc * br.second }
+    }
+    val note = breaks.joinToString("; ") { (d, f) ->
+        "history before ${dayText(d)} scaled x${kotlin.math.round(f * 100) / 100.0} to match your trades (the data provider adjusted it for a capital measure)"
+    }
+    return out to note
+}

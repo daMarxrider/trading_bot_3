@@ -268,4 +268,31 @@ class AccountLedgerTest {
         assertEquals(0.25, pf.allocation(true).toMap().getValue("cash"), 1e-9)
         assertEquals(300.0, PortfolioSummary(listOf(h)).totalValue, 1e-9, "no export: as before")
     }
+
+    /** Closes scaled down by half until day 20, then at the real level: a history the provider adjusted without a split on record. */
+    private fun recapitalised(): Closes = closes(*DoubleArray(30) { i -> if (i < 19) 5.0 + 0.01 * i else 10.0 + 0.01 * i })
+
+    @Test
+    fun aHistoryAdjustedByTheProviderIsMadeContinuousWithTheFills() {
+        val close = recapitalised()
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 10.1), fill(5, "X", "buy", 1.0, 10.0), fill(25, "X", "sell", 1.0, 10.25)))
+        assertEquals(10.0, out.first().second, 0.1)
+        assertEquals(close.last().second, out.last().second, 1e-9, "the latest run is the reference")
+        assertNotNull(note)
+        assertTrue("2025-01-20" in note)
+    }
+
+    @Test
+    fun fillsOffTheCloseWithoutABreakInTheClosesChangeNothing() {
+        val close = closes(*DoubleArray(30) { 10.0 + 0.01 * it })
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 13.0), fill(25, "X", "sell", 1.0, 10.25)))
+        assertNull(note)
+        assertEquals(close, out)
+    }
+
+    @Test
+    fun aBreakAgainstTheDirectionOfTheFillsIsNotUsed() {
+        val close = closes(*DoubleArray(30) { if (it < 19) 10.0 else 5.0 })
+        assertNull(rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 20.0), fill(25, "X", "sell", 1.0, 5.0))).second)
+    }
 }
