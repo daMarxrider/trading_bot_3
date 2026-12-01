@@ -349,11 +349,33 @@ class SymbolSearch:
             if named:
                 found = [replace(m, name=named) if m.symbol in _FIGI_SEEN else m for m in found]
         out = self._classes(_classes_first(_unique(self._ranked(query, found))))
+        out = self._with_sibling(out)
         if is_isin(query):  # one ISIN is one share class: what one listing shows holds for all
             known = next((c for m in out if (c := share_class(m))), "")
             if known:
                 out = [replace(m, share=known) if m.kind in ("ETF", "fund") else m for m in out]
         return out
+
+    def _with_sibling(self, matches: list[SymbolMatch]) -> list[SymbolMatch]:
+        """The first ETF's other share class right after it (#293), looked up by the fund's name
+        when the results don't have it; a failed lookup leaves the results as they were."""
+        top = next((i for i, m in enumerate(matches) if m.kind in ("ETF", "fund") and m.name and share_class(m)), None)
+        if top is None or sibling_of(matches[top], matches) is not None:
+            return matches
+        m = matches[top]
+        key, other = fund_key(m), OTHER_CLASS[share_class(m)]
+        query = f"{m.name} {_CLASS_WORD[other]}"
+        for source in self.remote:
+            try:
+                found = source(query)
+            except Exception as exc:
+                log.debug("share class lookup failed: %s", exc)
+                continue
+            sibling = next((o for o in found if o.kind == m.kind and o.name and fund_key(o) == key
+                            and share_class(o) == other and o.symbol not in {x.symbol for x in matches}), None)
+            if sibling is not None:
+                return matches[: top + 1] + [sibling] + matches[top + 1:]
+        return matches
 
     def _classes(self, matches: list[SymbolMatch], top: int = 4) -> list[SymbolMatch]:
         """The share class of the first ``top`` ETFs whose name doesn't say it, by their payouts."""
@@ -397,12 +419,44 @@ def _unique(matches: list[SymbolMatch]) -> list[SymbolMatch]:
     return [m for m in matches if not (m.symbol in seen or seen.add(m.symbol))]
 
 
-def _fund_class(m: SymbolMatch) -> str:
-    """A key shared by the listings of one ETF or fund share class: the name without the
-    currency and exchange noise Yahoo adds, and the class."""
+def fund_key(m: SymbolMatch) -> str:
+    """A key shared by the listings of one fund across its share classes (#293): the name without
+    the currency, exchange and class noise Yahoo adds."""
     name = re.sub(r"\b(?:USD|EUR|GBP|CHF)\b|[^a-z0-9 ]", " ", m.name.lower())
     name = re.sub(r"\b(?:acc|accumulating|dist|distributing|ac|di|a|d)\b", " ", name)
-    return " ".join(name.split()[:6]) + "|" + share_class(m)
+    return " ".join(name.split()[:6])
+
+
+def _fund_class(m: SymbolMatch) -> str:
+    """A key shared by the listings of one ETF or fund share class."""
+    return fund_key(m) + "|" + share_class(m)
+
+
+#: the other share class of a fund
+OTHER_CLASS = {"Acc": "Dist", "Dist": "Acc"}
+_CLASS_WORD = {"Acc": "accumulating", "Dist": "distributing"}
+
+
+def sibling_of(m: SymbolMatch, matches: Iterable[SymbolMatch]) -> SymbolMatch | None:
+    """The listing of the same fund's other share class among ``matches`` (#293), else None. Two
+    share classes are two instruments: this only points at the other one."""
+    other = OTHER_CLASS.get(share_class(m))
+    if not other or not m.name:
+        return None
+    key = fund_key(m)
+    return next((o for o in matches if o.name and share_class(o) == other and fund_key(o) == key), None)
+
+
+def class_note(m: SymbolMatch, sibling: SymbolMatch | None = None) -> str:
+    """What the share class means, and where the other one is: for the symbol dialog's tooltip."""
+    cls = share_class(m)
+    if not cls:
+        return ""
+    note = ("Accumulating: income is reinvested, no payouts." if cls == "Acc"
+            else "Distributing: income is paid out as dividends.")
+    if sibling is not None:
+        note += f" The {_CLASS_WORD[share_class(sibling)]} class of this fund is {sibling.symbol}."
+    return note
 
 
 def _classes_first(matches: list[SymbolMatch]) -> list[SymbolMatch]:

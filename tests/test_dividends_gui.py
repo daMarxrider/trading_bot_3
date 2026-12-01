@@ -242,3 +242,13 @@ def test_the_holdings_kpis_fit(app, tmp_path, monkeypatch, theme, size):
     finally:
         v.close()
         v.deleteLater()
+
+
+def test_an_accumulating_holding_says_so_instead_of_showing_dashes():
+    from tradebot.gui.dividends import DASH, income_row
+
+    h = Holding("EXA.DE", 5, 100.0, 90.0, DividendInfo(), AssetClass.STOCK, "etf")
+    row = income_row(h, None, accumulating=True)
+    assert (row["next ex-date"], row["expected"]) == ("accumulating", "no payouts")
+    plain = income_row(h, None)
+    assert (plain["next ex-date"], plain["expected"]) == (DASH, DASH), "a payer without a date stays a dash"
