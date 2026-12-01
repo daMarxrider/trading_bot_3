@@ -85,9 +85,16 @@ class PortfolioState(
     var historySnapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
         private set
 
-    /** ISIN -> ticker, as the import found or the user typed them. */
-    fun tickersOf(isins: Collection<String>): Map<String, String> =
-        isins.mapNotNull { i -> store.get("isin.$i")?.takeIf { it.isNotBlank() }?.let { i to it } }.toMap()
+    /** The history's share changes: the import's and the journal's live stock fills (#277), oldest first. */
+    val historyChanges: List<ShareChange> get() = (shareChanges + journalChanges(journal.fills("live"))).sortedBy { it.day }
+
+    /** ISIN -> ticker, as the import found or the user typed them; a journal symbol is its own ticker. */
+    fun tickersOf(isins: Collection<String>): Map<String, String> {
+        val journalSymbols = journalChanges(journal.fills("live")).map { it.isin }.toSet()
+        return isins.mapNotNull { i ->
+            (store.get("isin.$i")?.takeIf { it.isNotBlank() } ?: i.takeIf { it in journalSymbols })?.let { i to it }
+        }.toMap()
+    }
 
     fun saveShareChanges(list: List<ShareChange>) {
         shareChanges = list
@@ -191,7 +198,7 @@ class PortfolioState(
                 s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
                     .map { sym -> async { sym to f.load(sym) } }.awaitAll().toMap() // cached a day: loaded above for the dividends
             }
-            val held = tickersOf(shareChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            val held = tickersOf(historyChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
             historySnapshots = if (f == null) emptyMap() else coroutineScope {
                 held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
             }

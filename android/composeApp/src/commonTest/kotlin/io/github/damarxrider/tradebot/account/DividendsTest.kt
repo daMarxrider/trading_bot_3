@@ -198,4 +198,20 @@ class DividendsTest {
             }
         }
     }
+
+    @Test
+    fun theJournalsLiveStockFillsAreADatedSource() {
+        // the desktop's test_the_journals_live_stock_fills_are_a_dated_source (#277)
+        fun fill(day: String, symbol: String, side: String, amount: Double, mode: String = "live") =
+            Fill(0, Day.parse(day)!!.epochDay.toLong() * 86_400_000L + 15 * 3_600_000L, mode, "", "", symbol, side, amount, 0.0, 0.0)
+        val fills = listOf(
+            fill("2024-03-01", "KO", "buy", 10.0), fill("2024-01-05", "KO", "buy", 5.0), fill("2024-06-01", "KO", "sell", 4.0),
+            fill("2024-02-01", "PEP", "buy", 9.0, "paper"), fill("2024-02-01", "BTC/USDT", "buy", 1.0),
+        )
+        val changes = journalChanges(fills)
+        assertEquals(
+            listOf(Triple("2024-01-05", "KO", 5.0), Triple("2024-03-01", "KO", 10.0), Triple("2024-06-01", "KO", -4.0)),
+            changes.map { Triple(it.day.toString(), it.isin, it.shares) },
+        )
+    }
 }

@@ -817,6 +817,16 @@ class PortfolioView(QWidget):
                         known |= b.isin_tickers()
                     except (OSError, ValueError) as exc:
                         failed.append(f"{name}: {exc}")
+            # the journal's live fills are dated too (#277): stocks bought and sold through the app
+            from tradebot import dividends as dv
+            from tradebot.journal import Journal
+
+            j = (self._journal_factory or Journal)()
+            try:
+                jc, jt = dv.journal_changes(j.fills("live"))
+            finally:
+                j.close()
+            changes, known = changes + jc, known | jt
             # every security ever held, sold ones too, for the history (#270)
             tickers = isin.resolve([c.isin for c in changes], known)
             symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}

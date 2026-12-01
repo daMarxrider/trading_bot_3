@@ -217,6 +217,15 @@ fun calendarRows(snaps: Map<String, Snapshot>, start: Day, end: Day, today: Day,
 /** Shares of a security bought (+) or sold (-), moved in or out, on a day. */
 data class ShareChange(val day: Day, val isin: String, val name: String, val shares: Double)
 
+/**
+ * The journal as a dated source (desktop `journal_changes`, #277): live fills of stocks as share changes keyed by
+ * their symbol, which is its own ticker. Paper and dry-run fills aren't owned shares, and crypto pairs pay nothing.
+ */
+fun journalChanges(fills: List<Fill>): List<ShareChange> = fills
+    .filter { it.mode == "live" && it.symbol.isNotBlank() && '/' !in it.symbol }
+    .map { f -> ShareChange(Day.ofMillis(f.time), f.symbol, f.symbol, if (f.side == "buy") f.amount else -f.amount) }
+    .sortedBy { it.day }
+
 /** The dated share changes of an export's executed rows, oldest first: every security ever held, sold ones too. */
 fun shareChanges(rows: List<ScalableRow>): List<ShareChange> = rows.mapNotNull { r ->
     if (!r.status.trim().equals("Executed", ignoreCase = true) || (r.shares ?: 0.0) == 0.0) return@mapNotNull null
