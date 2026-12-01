@@ -77,6 +77,7 @@ from tradebot.gui.common import (
     shortfall,
     tooltip,
     signed_html,
+    up_down_mark,
 )
 from tradebot.gui.chart import PriceAxis, visible_y_range
 from tradebot.gui.dividends import DASH, DividendsView
