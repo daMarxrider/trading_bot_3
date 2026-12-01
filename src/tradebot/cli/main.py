@@ -1991,23 +1991,49 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                                                        autocompletion=complete.brokers)] = ["scalable"]):
     """Portfolio value, allocation and dividend metrics (current yield, annual yield, yield on cost)."""
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import KINDS, build_portfolio, yf_describe
 
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
     t = Table(title="portfolio")
-    cols = ["symbol", "quantity", "price", "value", "weight", "current yield", "annual yield", "YoC", "income/yr"]
+    cols = ["symbol", "type", "quantity", "price", "value", "weight", "current yield", "annual yield", "YoC",
+            "income/yr"]
     for c in cols:
         t.add_column(c, justify="left" if c == "symbol" else "right")
     pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
     for h in sorted(pf.holdings, key=lambda h: -h.value):
-        t.add_row(h.symbol, f"{h.quantity:g}", f"{h.price:,.2f}", f"{h.value:,.2f}", pct(h.value / pf.total_value),
+        t.add_row(h.symbol, KINDS.get(h.kind, h.kind), f"{h.quantity:g}", f"{h.price:,.2f}", f"{h.value:,.2f}", pct(h.value / pf.total_value),
                   pct(h.current_yield), pct(h.annual_yield), pct(h.yield_on_cost), f"{h.annual_income:,.2f}")
     console.print(t)
     console.print(f"total [bold]{pf.total_value:,.2f}[/] · income/yr {pf.annual_income:,.2f} · "
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_total_return(broker, engine, pf)
+
+
+def _print_total_return(brokers: list[str], engine, pf) -> None:
+    """Total return since purchase (#282): unrealised + realised + dividends after tax, from the
+    brokers' dated transactions; nothing without them."""
+    from tradebot.dividends import distributions
+    from tradebot.ledger import Ledger, total_return
+
+    rows = []
+    for name in brokers:
+        b = create_broker(name, data=engine)
+        if hasattr(b, "transactions"):
+            try:
+                rows += b.transactions()
+            except (OSError, ValueError) as exc:
+                console.print(f"[yellow]no total return: can't read the transactions of {name}:[/] {escape(str(exc))}")
+                return
+    if not rows:
+        return
+    r = total_return([(h.value, h.cost) for h in pf.holdings if h.cost], Ledger(rows).realisations,
+                     sum(d.net for d in distributions(rows)))
+    colour, mark = ("green", "▲") if r.total > 0 else ("red", "▼") if r.total < 0 else ("dim", "")
+    console.print(f"since purchase [{colour}]{mark} {r.total:+,.2f}[/] · open {r.unrealised:+,.2f} · "
+                  f"sold {r.realised:+,.2f} · dividends after tax {r.dividends:+,.2f}")
 
 
 @app.command()
@@ -2037,7 +2063,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     from tradebot import fundamentals
     from tradebot.core.models import AssetClass
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import build_portfolio, yf_describe
 
     if by not in ("year", "month", "holding"):
         raise typer.BadParameter("use year, month or holding", param_hint="--by")
@@ -2046,7 +2072,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings and fetching their dividends ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
         stocks = [h for h in pf.holdings if h.asset_class is AssetClass.STOCK]
         snaps = fundamentals.load_many([h.symbol for h in stocks if fundamentals.supported(h.symbol)])
     pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
@@ -2123,9 +2149,18 @@ def _dividend_history(brokers: list[str], engine, received: list) -> None:
                 known |= b.isin_tickers()
             except (OSError, ValueError) as exc:
                 console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
+    from tradebot.journal import Journal
+
+    journal = Journal()  # the app's live fills are dated too (#277)
+    try:
+        jc, jt = dv.journal_changes(journal.fills("live"))
+    finally:
+        journal.close()
+    changes, known = changes + jc, known | jt
     if not changes:
-        console.print("[dim]dividend history: needs the dated transactions; set transactions_csv under "
-                      "[brokers.scalable] to Scalable's transaction export[/]")
+        console.print("[dim]dividend history: needs the dated transactions; set transactions_csv "
+                      "under [brokers.scalable] to Scalable's transaction export, or trade live "
+                      "through the app (the journal)[/]")
         return
     with console.status("looking up the dividends of every security held ..."):
         tickers = isin.resolve([c.isin for c in changes], known)
@@ -2185,6 +2220,10 @@ def _dividend_projection(income: dict[str, float], growths: dict, period: int, y
     console.print("[dim]arithmetic on past growth with today's holdings, not a forecast: dividends can be cut[/]")
 
 
+#: portfolio-analytics --period choices (#276)
+PERIODS = ("1m", "3m", "ytd", "1y", "all")
+
+
 @app.command("portfolio-analytics")
 def portfolio_analytics(
     broker: Annotated[list[str], typer.Option(help="Broker(s) to aggregate",
@@ -2197,18 +2236,25 @@ def portfolio_analytics(
     mode: Annotated[str, typer.Option(help="Journal fills to build the history from: real, live, paper or dry")] = "real",
     days: Annotated[int, typer.Option(help="Price history to load for correlation and risk")] = 365,
     plot: Annotated[bool, typer.Option("--plot/--no-plot", help="Draw the return curves in the terminal")] = True,
+    period: Annotated[str, typer.Option(
+        help="Compare from this period's first day (1m, 3m, ytd, 1y or all), the value then "
+             "counting as the first deposit",
+        autocompletion=complete.choices(*((p, "") for p in PERIODS)))] = "all",
 ):
-    """Portfolio over time (time- and money-weighted return vs a benchmark, from the journal), correlation matrix,
-    risk shares and rebalancing suggestions toward a target allocation."""
+    """Portfolio over time (time- and money-weighted return vs a benchmark, from the journal, and
+    against the same deposits invested in the benchmark), correlation matrix, risk shares and
+    rebalancing suggestions toward a target allocation."""
     from tradebot.data import MarketDataEngine
     from tradebot.journal import Journal
-    from tradebot.portfolio import build_portfolio
+    from tradebot.portfolio import build_portfolio, yf_describe
     from tradebot.portfolio_analytics import analyse, parse_targets
 
     try:  # before any broker is contacted: a typo fails at once
         targets = parse_targets(target) if target else None
     except ValueError as e:
         raise typer.BadParameter(str(e), param_hint="--target") from None
+    if period not in PERIODS:
+        raise typer.BadParameter("1m, 3m, ytd, 1y or all", param_hint="--period")
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     journal = Journal()
@@ -2219,9 +2265,9 @@ def portfolio_analytics(
     since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
     start = min(since, first - pd.Timedelta(days=5)) if first is not None else since
     with console.status("pricing holdings and loading history ..."):
-        pf = build_portfolio(positions_, engine.latest_price)
+        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
         out = analyse(lambda s: engine.get_ohlc(s, "1d", start=start)["close"], pf, fills, benchmark, targets,
-                      tolerance / 100)
+                      tolerance / 100, period=period)
     _print_analytics(out, plot, benchmark)
 
 
@@ -2240,6 +2286,14 @@ def _print_analytics(out: dict, plot: bool, benchmark: str) -> None:
         console.print(f"value [bold]{s['value']:,.2f}[/] · paid in {s['invested']:,.2f} · profit {s['profit']:,.2f}\n"
                       f"time-weighted {pct(s['twr'])} · money-weighted {pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}) · "
                       f"{benchmark} {pct(s['benchmark'])} · vs benchmark {pct(s['excess'])}")
+        if s.get("shadow") is not None:  # #276: every deposit invested in the benchmark on its day
+            ahead, pp = s["ahead"], s["ahead_pp"]
+            gap = "level" if abs(ahead) < 0.005 else (
+                f"[{'green' if ahead > 0 else 'red'}]{'▲' if ahead > 0 else '▼'} {abs(ahead):,.2f}"
+                + (f" ({pp * 100:+.1f} points)" if pp is not None else "")
+                + f" {'ahead' if ahead > 0 else 'behind'}[/]")
+            console.print(f"the same money in {escape(benchmark)}: {s['shadow']:,.2f} "
+                          f"(money-weighted {pct(s['shadow_mwr'])}) · you are {gap}")
     else:
         console.print("[yellow]No journal fills with price data: the performance history needs orders recorded "
                       "in the journal (tradebot journal).[/]")

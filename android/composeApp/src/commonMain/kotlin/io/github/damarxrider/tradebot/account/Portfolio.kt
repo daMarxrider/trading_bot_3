@@ -14,6 +14,30 @@ val STABLECOINS = setOf("USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD")
 
 enum class AssetClass(val key: String, val label: String) { Crypto("crypto", "Crypto"), Stock("stock", "Stocks") }
 
+/** What a holding is, for the allocation and the lists (#285, desktop `portfolio.KINDS`): key -> label. */
+val KINDS = linkedMapOf("stock" to "Stocks", "etf" to "ETFs and funds", "crypto" to "Crypto")
+
+// fund-only issuers; Amundi, Invesco, WisdomTree, Franklin are listed companies too (their funds say ETF or UCITS)
+private val FUND_WORDS = Regex(
+    """\b(ETF|ETC|ETN|ETP|UCITS)\b|\((Acc|Dist)\)|\b(iShares|Vanguard|Xtrackers|SPDR|Lyxor|CoinShares|HANetf|Scalable MSCI)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * `stock`, `etf` (ETFs, ETCs and funds) or `crypto` (desktop `security_kind`): Yahoo's quote type when there is one,
+ * else the name (Acc/Dist, UCITS, ETF/ETC/ETN, a fund issuer).
+ */
+fun securityKind(assetClass: AssetClass, quoteType: String = "", name: String = ""): String {
+    val q = quoteType.uppercase()
+    return when {
+        assetClass == AssetClass.Crypto || q == "CRYPTOCURRENCY" -> "crypto"
+        q == "ETF" || q == "MUTUALFUND" -> "etf"
+        q == "EQUITY" -> "stock"
+        FUND_WORDS.containsMatchIn(name) -> "etf"
+        else -> "stock"
+    }
+}
+
 /** `BTC/USDT`-style pairs are crypto, everything else a stock or ETF ticker (desktop `guess_asset_class`). */
 fun guessAssetClass(symbol: String): AssetClass = if ('/' in symbol) AssetClass.Crypto else AssetClass.Stock
 
@@ -32,6 +56,8 @@ data class Holding(
     /** The day's change in percent, when the quote has one. */
     val changePercent: Double? = null,
     val isin: String = "",
+    /** [KINDS]: stock, etf or crypto. */
+    val kind: String = if (assetClass == AssetClass.Crypto) "crypto" else "stock",
 ) {
     val value: Double get() = quantity * price
     val cost: Double? get() = avgCost?.takeIf { it != 0.0 }?.let { quantity * it }
@@ -58,7 +84,7 @@ class PortfolioSummary(val holdings: List<Holding>) {
 
     /** Weights by holding or by asset class, largest first (desktop `allocation`). */
     fun allocation(byClass: Boolean = false): List<Pair<String, Double>> {
-        val groups = if (byClass) holdings.groupBy { it.assetClass.key }.mapValues { (_, hs) -> hs.sumOf { it.value } }
+        val groups = if (byClass) holdings.groupBy { it.kind }.mapValues { (_, hs) -> hs.sumOf { it.value } } // #285
         else LinkedHashMap<String, Double>().also { m -> holdings.forEach { m[it.symbol] = (m[it.symbol] ?: 0.0) + it.value } }
         val total = groups.values.sum()
         return if (total != 0.0) groups.map { it.key to it.value / total }.sortedByDescending { it.second } else groups.toList()
@@ -76,6 +102,7 @@ suspend fun buildPortfolio(
     positions: List<Position>,
     price: suspend (String) -> Pair<Double, Double?>,
     dividends: suspend (String) -> DividendInfo = { DividendInfo() },
+    describe: (suspend (String) -> Pair<String, String>)? = null,
 ): Pair<PortfolioSummary, Map<String, String>> {
     val holdings = mutableListOf<Holding>()
     val missing = LinkedHashMap<String, String>()
@@ -90,7 +117,9 @@ suspend fun buildPortfolio(
             continue
         }
         val div = if (pos.assetClass == AssetClass.Stock) runCatching { dividends(pos.symbol) }.getOrDefault(DividendInfo()) else DividendInfo()
-        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin)
+        // (quote type, name) tells ETFs from stocks (#285); without it a stock holding counts as a stock
+        val (quoteType, name) = if (describe != null && pos.assetClass == AssetClass.Stock) runCatching { describe(pos.symbol) }.getOrDefault("" to "") else "" to ""
+        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin, securityKind(pos.assetClass, quoteType, name))
     }
     return PortfolioSummary(holdings) to missing
 }

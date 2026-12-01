@@ -41,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,7 +78,10 @@ fun NewsPage(
 ) {
     var category by rememberSaveable { mutableStateOf(NewsCategory.All) }
     var symbol by rememberSaveable { mutableStateOf<String?>(null) }
-    var autoRefresh by rememberSaveable { mutableStateOf(false) }
+    var autoRefresh by rememberSaveable { mutableStateOf(true) } // on, as the desktop's (#286)
+    var query by rememberSaveable { mutableStateOf("") }
+    var publisher by rememberSaveable { mutableStateOf<String?>(null) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var openUrl by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val now by rememberNow()
@@ -106,13 +110,28 @@ fun NewsPage(
             symbol = symbol,
             symbols = (watchlist + items.flatMap { it.symbols }).distinct(),
             onSymbol = { symbol = it },
+            publisher = publisher,
+            publishers = items.map { it.publisher }.filter { it.isNotBlank() }.distinct().sorted(),
+            onPublisher = { publisher = it },
+            searching = searching || query.isNotEmpty(),
+            onSearch = { searching = !searching; if (!searching) query = "" },
             autoRefresh = autoRefresh,
             onAutoRefresh = { autoRefresh = it },
             loading = feed.loading,
             onRefresh = { scope.launch { feed.refresh(watchlist) } },
         )
+        if (searching || query.isNotEmpty()) {
+            val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+            androidx.compose.material3.OutlinedTextField(
+                query, { query = it.take(80) }, singleLine = true,
+                placeholder = { Text("Filter headlines") },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .focusRequester(focus),
+            )
+            LaunchedEffect(searching) { if (searching && query.isEmpty()) focus.requestFocus() } // opened: type at once
+        }
         StatusLine(feed)
-        val shown = filterNews(items, category, watchlist, symbol)
+        val shown = filterNews(items, category, watchlist, symbol, query, publisher)
         when {
             shown.isNotEmpty() -> HeadlineList(shown, now, onOpen = { openUrl = it.url }, onOpenSymbol = onOpenSymbol)
             feed.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -131,6 +150,11 @@ private fun FilterRow(
     symbol: String?,
     symbols: List<String>,
     onSymbol: (String?) -> Unit,
+    publisher: String?,
+    publishers: List<String>,
+    onPublisher: (String?) -> Unit,
+    searching: Boolean,
+    onSearch: () -> Unit,
     autoRefresh: Boolean,
     onAutoRefresh: (Boolean) -> Unit,
     loading: Boolean,
@@ -144,6 +168,8 @@ private fun FilterRow(
         ) {
             NewsCategory.entries.forEach { c -> NewsChip(c.label, c == category, onClick = { onCategory(c) }) }
             SymbolFilterChip(symbol, symbols, onSymbol)
+            MenuChip("Source", publisher, publishers, onPublisher)
+            NewsChip("Filter", searching, onClick = onSearch, modifier = Modifier.semantics { contentDescription = "Filter headlines by text" })
             NewsChip(
                 "Auto-refresh",
                 autoRefresh,
@@ -158,6 +184,26 @@ private fun FilterRow(
             } else {
                 IconButton(onClick = onRefresh) { Icon(NewsIcons.Refresh, contentDescription = "Refresh", tint = colors.text) }
             }
+        }
+    }
+}
+
+/** "Source ⌄" opens the publishers; with one chosen it reads "Reuters ×" and a tap clears it (the desktop's source box). */
+@Composable
+private fun MenuChip(placeholder: String, chosen: String?, options: List<String>, onPick: (String?) -> Unit) {
+    var menu by rememberSaveable { mutableStateOf(false) }
+    Box {
+        if (chosen == null) {
+            NewsChip(placeholder, false, onClick = { menu = true }, trailing = NewsIcons.Chevron)
+        } else {
+            NewsChip(
+                chosen, true, onClick = { onPick(null) },
+                modifier = Modifier.semantics { contentDescription = "Only $chosen. Tap to show all." },
+                trailing = NewsIcons.Close,
+            )
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            options.forEach { o -> DropdownMenuItem(text = { Text(o, style = LocalTradebotType.current.body) }, onClick = { onPick(o); menu = false }) }
         }
     }
 }

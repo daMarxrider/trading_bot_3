@@ -103,21 +103,90 @@ fun benchmarkReturn(close: Closes, startDay: Long, endDay: Long? = null): List<P
 class PerformanceSummary(
     val value: Double, val invested: Double, val profit: Double, val twr: Double,
     val mwr: Double?, val mwrAnnual: Double?, val benchmark: Double?, val excess: Double?,
+    /** The same money in the benchmark (#276): its value, money-weighted return, and how far the portfolio is ahead. */
+    val shadow: Double? = null, val shadowMwr: Double? = null, val shadowMwrAnnual: Double? = null,
+    val ahead: Double? = null, val aheadPp: Double? = null,
 )
 
-class Performance(val history: ValueHistory, val twr: DoubleArray, val bench: List<Pair<Long, Double>>, val summary: PerformanceSummary)
+class Performance(
+    val history: ValueHistory, val twr: DoubleArray, val bench: List<Pair<Long, Double>>, val summary: PerformanceSummary,
+    /** The same money in the benchmark per day of [history] (#276); empty without a benchmark. */
+    val shadow: DoubleArray = DoubleArray(0),
+)
 
-/** The portfolio's performance from the journal's fills, against a benchmark (desktop `performance`). */
-fun performance(fills: List<Fill>, closes: Map<String, Closes>, benchmark: Closes? = null): Performance? {
-    val h = valueHistory(fills, closes) ?: return null
-    val flows = cashFlows(fills.filter { closes[it.symbol]?.isNotEmpty() == true })
+/**
+ * The same money in the benchmark (desktop `shadow_benchmark`, #276): each day's net flow buys (in) or sells (out)
+ * benchmark units at that day's close, valued over [days]. A flow before the first close uses the first close;
+ * selling more than the shadow holds empties it.
+ */
+fun shadowBenchmark(flows: Map<Long, Double>, close: Closes, days: List<Long>): DoubleArray {
+    val c = daily(close)
+    if (c.isEmpty() || days.isEmpty()) return DoubleArray(0)
+    val keys = c.keys.toList()
+    var k = 0
+    var px = c.getValue(keys.first()) // bfill for days before the first close
+    var units = 0.0
+    return DoubleArray(days.size) { i ->
+        while (k < keys.size && keys[k] <= days[i]) { px = c.getValue(keys[k]); k++ }
+        val f = flows[days[i]] ?: 0.0
+        if (f != 0.0 && px > 0) units = maxOf(0.0, units + f / px)
+        units * px
+    }
+}
+
+/** The first day of a period chip (desktop `period_start`) ending on [endDay]: "1m", "3m", "ytd", "1y"; "all" is null. */
+fun periodStart(name: String, endDay: Long): Long? {
+    val e = Day.ofEpochDay(endDay)
+    fun monthsBack(n: Int): Long {
+        val total = e.year * 12 + (e.month - 1) - n
+        val y = total.floorDiv(12)
+        val m = total.mod(12) + 1
+        val last = Day(if (m == 12) y + 1 else y, if (m == 12) 1 else m + 1, 1).plusDays(-1).day
+        return Day(y, m, minOf(e.day, last)).epochDay
+    }
+    return when (name) {
+        "1m" -> monthsBack(1)
+        "3m" -> monthsBack(3)
+        "ytd" -> Day(e.year, 1, 1).epochDay
+        "1y" -> monthsBack(12)
+        "all" -> null
+        else -> throw IllegalArgumentException("unknown period $name: 1m, 3m, ytd, 1y or all")
+    }
+}
+
+/**
+ * The portfolio's performance from the journal's fills, against a benchmark (desktop `performance`). [startDay] (a
+ * period's first day) restarts it there: the value on the day before is the first deposit, into both.
+ */
+fun performance(fills: List<Fill>, closes: Map<String, Closes>, benchmark: Closes? = null, startDay: Long? = null): Performance? {
+    val full = valueHistory(fills, closes) ?: return null
+    var flows: Map<Long, Double> = cashFlows(fills.filter { closes[it.symbol]?.isNotEmpty() == true })
+    var h = full
+    if (startDay != null && startDay > full.days.first()) {
+        val i0 = full.days.indexOfFirst { it >= startDay }
+        if (i0 < 0) return null
+        h = ValueHistory(full.days.drop(i0), full.bySymbol.mapValues { it.value.copyOfRange(i0, it.value.size) }, full.total.copyOfRange(i0, full.total.size))
+        val opening = if (i0 > 0) full.total[i0 - 1] else 0.0
+        val kept = flows.filterKeys { it >= h.days.first() }.toSortedMap()
+        if (opening != 0.0) kept[h.days.first()] = (kept[h.days.first()] ?: 0.0) + opening
+        flows = kept
+    }
     val twr = timeWeightedReturn(h.total, h.days, flows)
     val endValue = h.total.last()
     val (mwr, annual) = moneyWeightedReturn(flows, endValue, h.days.last())
-    val bench = if (benchmark != null && benchmark.isNotEmpty()) benchmarkReturn(benchmark, h.days.first(), h.days.last()) else emptyList()
+    val hasBench = benchmark != null && benchmark.isNotEmpty()
+    val bench = if (hasBench) benchmarkReturn(benchmark!!, h.days.first(), h.days.last()) else emptyList()
+    val shadow = if (hasBench) shadowBenchmark(flows, benchmark!!, h.days) else DoubleArray(0)
     val b = bench.lastOrNull()?.second
+    val sv = shadow.lastOrNull()
+    val (sMwr, sAnnual) = if (sv != null) moneyWeightedReturn(flows, sv, h.days.last()) else null to null
+    val aheadPp = if (annual != null && sAnnual != null) annual - sAnnual else if (mwr != null && sMwr != null) mwr - sMwr else null
     val invested = flows.values.sum()
-    return Performance(h, twr, bench, PerformanceSummary(endValue, invested, endValue - invested, twr.last(), mwr, annual, b, b?.let { twr.last() - it }))
+    val summary = PerformanceSummary(
+        endValue, invested, endValue - invested, twr.last(), mwr, annual, b, b?.let { twr.last() - it },
+        sv, sMwr, sAnnual, sv?.let { endValue - it }, aheadPp,
+    )
+    return Performance(h, twr, bench, summary, shadow)
 }
 
 /** Daily returns per symbol on the days all of them trade (desktop `returns_frame`). */

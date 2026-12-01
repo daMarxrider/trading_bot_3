@@ -1,0 +1,12 @@
+date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
+2023-09-25;02:00:00;Executed;WWEK 51597383;iShares Core FTSE 100 (Dist);Cash;Distribution;IE0005042456;;;56,78;0,00;0,00;EUR
+2023-09-08;02:00:00;Executed;6ZIYZYKQ;Scalable Capital Broker Auszahlung;Cash;Withdrawal;;;;-5.743,51;0,00;;EUR
+2023-08-20;10:00:00;Pending;SCALPEND;iShares Core S&P 500;Security;Buy;IE00B5BMR087;1;500,00;-500,00;0,99;;EUR
+2023-08-15;09:30:00;Executed;SCALSELL1;iShares Core S&P 500;Security;Sell;IE00B5BMR087;2;520,00;1.040,00;0,99;12,50;EUR
+2023-08-01;14:11:01;Executed;SCALT68r1eJqD4Q;iShares BIC 50 (Dist);Security;Savings plan;IE00B1W57M07;3,505;21,395;-74,989475;0,00;0,00;EUR
+2023-07-31;02:00:00;Executed;7BBVUKMM;Scalable Capital Broker 7x Sparplan;Cash;Deposit;;;;550,00;0,00;;EUR
+2023-07-01;09:00:00;Executed;SCALBUY2;iShares Core S&P 500;Security;Buy;IE00B5BMR087;3;480,00;-1.440,00;0,99;;EUR
+2023-06-01;09:00:00;Executed;SCALBUY1;iShares Core S&P 500;Security;Buy;IE00B5BMR087;2;450,00;-900,00;0,99;;EUR
+2023-05-01;09:00:00;Executed;CORP1;Some Corp;Security;Corporate action;US0000000001;10;;;;;EUR
+2023-04-15;09:00:00;Executed;SCALSOLD2;Old Fund;Security;Sell;LU0000000002;5;11,00;55,00;0,00;;EUR
+2023-04-01;09:00:00;Executed;SCALSOLD;Old Fund;Security;Buy;LU0000000002;5;10,00;-50,00;0,00;;EUR

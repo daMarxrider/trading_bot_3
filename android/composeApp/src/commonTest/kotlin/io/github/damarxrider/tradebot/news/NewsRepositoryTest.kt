@@ -120,6 +120,17 @@ class NewsRepositoryTest {
     }
 
     @Test
+    fun textAndPublisherFiltersWorkAsTheDesktops() {
+        val fed = NewsItem("Fed holds rates", "Reuters", "https://t/1", now, summary = "Bond yields slip")
+        val btc = NewsItem("Bitcoin rallies", "CoinDesk", "https://t/2", now, symbols = listOf("BTC/USDT"))
+        val all = listOf(fed, btc)
+        assertEquals(listOf(fed), filterNews(all, NewsCategory.All, emptyList(), query = "YIELDS"), "the summary counts, any case")
+        assertEquals(listOf(btc), filterNews(all, NewsCategory.All, emptyList(), query = "btc/"), "and the symbols")
+        assertEquals(listOf(btc), filterNews(all, NewsCategory.All, emptyList(), publisher = "CoinDesk"))
+        assertEquals(emptyList(), filterNews(all, NewsCategory.All, emptyList(), query = "fed", publisher = "CoinDesk"))
+    }
+
+    @Test
     fun defaultSourcesAreTheDesktopDefaults() {
         assertEquals(
             listOf("yahoo_rss", "google_stocks", "google_crypto", "cnbc", "marketwatch", "coindesk", "cointelegraph", "decrypt", "theblock"),

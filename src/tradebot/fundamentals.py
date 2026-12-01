@@ -66,6 +66,7 @@ class Fundamentals:
     earnings_growth: float | None = None
     dividend_yield: float | None = None  #: fraction of the price per year (0.02 = 2 %)
     market_cap: float | None = None
+    quote_type: str = ""  #: Yahoo's: EQUITY, ETF, MUTUALFUND, CRYPTOCURRENCY, ... (#285)
 
     def has_data(self) -> bool:
         return any(getattr(self, f) is not None for f in FIELDS)
@@ -144,6 +145,7 @@ def parse_info(info: dict) -> Fundamentals:
         earnings_growth=_num(info.get("earningsGrowth")),
         dividend_yield=dy,
         market_cap=_num(info.get("marketCap")),
+        quote_type=str(info.get("quoteType") or ""),
     )
 
 

@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
 
@@ -269,6 +269,28 @@ class Entitlement:
     @property
     def amount(self) -> float:
         return self.shares * self.per_share
+
+
+def journal_changes(fills: Iterable[dict]) -> tuple[list[ShareChange], dict[str, str]]:
+    """The journal as a dated source (#277): live fills of stocks as share changes, keyed by their
+    symbol, and that key's ticker (the symbol itself). Paper and dry-run fills aren't shares anyone
+    owned, and crypto pairs pay no dividends, so both are left out."""
+    out = []
+    for f in fills:
+        sym = str(f.get("symbol", ""))
+        if f.get("mode") != "live" or not sym or "/" in sym:
+            continue
+        sign = 1 if f.get("side") == "buy" else -1
+        out.append(ShareChange(_fill_day(f["time"]), sym, sym, sign * float(f["amount"])))
+    out.sort(key=lambda c: c.day)
+    return out, {c.isin: c.isin for c in out}
+
+
+def _fill_day(value) -> date:
+    """The (UTC) day of a journal time: an ISO string or a datetime."""
+    if isinstance(value, datetime):
+        return value.date()
+    return datetime.fromisoformat(str(value)).date()
 
 
 def entitlements(changes: list[ShareChange], tickers: dict[str, str], snaps: dict[str, Snapshot],

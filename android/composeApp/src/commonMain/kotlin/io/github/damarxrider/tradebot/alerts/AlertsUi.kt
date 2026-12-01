@@ -194,7 +194,7 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
                             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (a.kind == AlertKind.Price) TbIcons.Bell else TbIcons.Chart, null, tint = colors.muted)
+                        Icon(when (a.kind) { AlertKind.Price -> TbIcons.Bell; AlertKind.Indicator -> TbIcons.Chart; AlertKind.Scan -> TbIcons.Scanner }, null, tint = colors.muted)
                         Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
                             Text(a.describe(), color = if (a.enabled) colors.text else colors.muted, style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val sub = buildList {
@@ -234,7 +234,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
     // the alert as the form reads now
     val current = when (a.kind) {
         AlertKind.Price -> a.copy(value = num(priceText) ?: Double.NaN)
-        AlertKind.Indicator -> if (a.signal != null) a else {
+        AlertKind.Indicator, AlertKind.Scan -> if (a.signal != null) a else {
             val f = a.filter ?: ScanFilter(0, 0, Indicators.find(a.indicatorId)?.plotOutputs?.firstOrNull() ?: "value", FilterOp.Outside, 30.0, 70.0)
             val low = num(lowText) ?: Double.NaN
             val high = if (f.op.twoBounds) num(highText) ?: Double.NaN else low
@@ -253,16 +253,37 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
     ModalBottomSheet(onDismissRequest = { state.editing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().keepSheetInPlace().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
             Text(if (isNew) "New alert" else "Edit alert", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
-            SubHeader("Symbol")
-            OutlinedButton(
-                onClick = { markets.openSearch(SearchTarget.Pick("Alert on symbol") { info -> a = a.copy(symbol = info.symbol) }) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) { Text(a.symbol.ifBlank { "Pick a symbol" }, Modifier.weight(1f)); Icon(TbIcons.Search, null, Modifier.size(18.dp)) }
+            if (a.kind == AlertKind.Scan) {
+                // the desktop's scan alert (#286): a watchlist's symbols, or symbols added one by one
+                SubHeader("Symbols")
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    markets.watchlists.lists.forEach { list ->
+                        FilterChip("List: ${list.name}", a.symbols.isNotEmpty() && a.symbols == list.symbols, onClick = { a = a.copy(symbols = list.symbols) })
+                    }
+                    FilterChip("Add a symbol", false, onClick = {
+                        markets.openSearch(SearchTarget.Pick("Add to the scan") { info -> a = a.copy(symbols = (a.symbols + info.symbol).distinct()) })
+                    })
+                }
+                Text(
+                    if (a.symbols.isEmpty()) "No symbols yet" else a.symbols.joinToString(", "),
+                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = colors.muted, style = type.secondary, maxLines = 3,
+                )
+            } else {
+                SubHeader("Symbol")
+                OutlinedButton(
+                    onClick = { markets.openSearch(SearchTarget.Pick("Alert on symbol") { info -> a = a.copy(symbol = info.symbol) }) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                ) { Text(a.symbol.ifBlank { "Pick a symbol" }, Modifier.weight(1f)); Icon(TbIcons.Search, null, Modifier.size(18.dp)) }
+            }
             SubHeader("When")
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip("Price", a.kind == AlertKind.Price, onClick = { a = a.copy(kind = AlertKind.Price) })
                 FilterChip("Indicator", a.kind == AlertKind.Indicator, onClick = {
                     a = a.copy(kind = AlertKind.Indicator, indicatorId = a.indicatorId.ifBlank { "rsi" })
+                })
+                FilterChip("Scan", a.kind == AlertKind.Scan, onClick = {
+                    val first = markets.watchlists.lists.firstOrNull()?.symbols.orEmpty()
+                    a = a.copy(kind = AlertKind.Scan, indicatorId = a.indicatorId.ifBlank { "rsi" }, symbols = a.symbols.ifEmpty { first })
                 })
             }
             when (a.kind) {
@@ -277,7 +298,13 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     )
                 }
-                AlertKind.Indicator -> IndicatorCondition(a, onChange = { a = it }, lowText, { lowText = it }, highText, { highText = it })
+                AlertKind.Indicator, AlertKind.Scan -> IndicatorCondition(a, onChange = { a = it }, lowText, { lowText = it }, highText, { highText = it })
+            }
+            if (a.kind == AlertKind.Scan) {
+                Text(
+                    "Each run reports the symbols that newly meet the condition; the ones still meeting it from the last run stay quiet.",
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.secondary,
+                )
             }
             SubHeader("Candles and checks")
             FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -287,7 +314,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
                 listOf(1, 5, 15, 60).forEach { m -> FilterChip(if (m == 60) "hourly" else "every $m min", a.every == m, onClick = { a = a.copy(every = m) }) }
                 FilterChip("at each close", a.every == null, onClick = { a = a.copy(every = null) })
             }
-            Row(
+            if (a.kind != AlertKind.Scan) Row(
                 Modifier.fillMaxWidth().selectable(selected = a.repeat, role = Role.Switch, onClick = { a = a.copy(repeat = !a.repeat) })
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,

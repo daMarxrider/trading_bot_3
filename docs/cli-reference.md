@@ -237,7 +237,7 @@ Dividends of the portfolio (#270): income and yields per holding, the dividends 
 
 ## `tradebot portfolio-analytics`
 
-Portfolio over time (time- and money-weighted return vs a benchmark, from the journal), correlation matrix, risk shares and rebalancing suggestions toward a target allocation.
+Portfolio over time (time- and money-weighted return vs a benchmark, from the journal, and against the same deposits invested in the benchmark), correlation matrix, risk shares and rebalancing suggestions toward a target allocation.
 
 | Option | Default | Description |
 |---|---|---|
@@ -248,6 +248,7 @@ Portfolio over time (time- and money-weighted return vs a benchmark, from the jo
 | `--mode` | `real` | Journal fills to build the history from: real, live, paper or dry |
 | `--days` | `365` | Price history to load for correlation and risk |
 | `--plot`, `--no-plot` | `True` | Draw the return curves in the terminal |
+| `--period` | `all` | Compare from this period's first day (1m, 3m, ytd, 1y or all), the value then counting as the first deposit |
 
 ## `tradebot screen`
 

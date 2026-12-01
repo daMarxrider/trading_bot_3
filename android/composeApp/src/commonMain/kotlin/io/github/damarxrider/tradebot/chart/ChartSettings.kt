@@ -32,6 +32,15 @@ class ChartSettings(private val store: KeyValueStore) {
     var bars by mutableStateOf(store.get(KEY_BARS)?.toIntOrNull()?.takeIf { it in BAR_CHOICES })
         private set
 
+    /** Volume bars along the bottom of the price pane (desktop setting #116, off by default); the Volume indicator is the pane. */
+    var volumeOverlay by mutableStateOf(store.get(KEY_VOLUME_OVERLAY) == "1")
+        private set
+
+    fun chooseVolumeOverlay(on: Boolean) {
+        volumeOverlay = on
+        store.put(KEY_VOLUME_OVERLAY, if (on) "1" else "0")
+    }
+
     fun chooseEvents(on: Boolean) {
         events = on
         store.put(KEY_EVENTS, if (on) "1" else "0")
@@ -87,6 +96,7 @@ class ChartSettings(private val store: KeyValueStore) {
         const val KEY_EVENTS = "chart.events"
         const val KEY_LIVE = "chart.live"
         const val KEY_BARS = "chart.bars"
+        const val KEY_VOLUME_OVERLAY = "chart.volume_overlay"
 
         /** History lengths on offer besides the recent range (the desktop offers 200 to 5,000). */
         val BAR_CHOICES = listOf(2_000, 5_000, 10_000)

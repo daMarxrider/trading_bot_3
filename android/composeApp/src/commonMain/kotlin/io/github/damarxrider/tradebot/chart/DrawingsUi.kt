@@ -67,7 +67,7 @@ fun DrawingRail(state: DrawingsState, modifier: Modifier = Modifier) {
         DrawTool.entries.forEach { t ->
             RailButton(t.icon(), t.label, state.tool == t) { state.chooseTool(if (state.tool == t) null else t) }
         }
-        RailButton(TbIcons.Magnet, "Magnet: snap to the candle's open, high, low or close", state.magnet) { state.magnet = !state.magnet }
+        RailButton(TbIcons.Magnet, "Magnet: snap to the candle's open, high, low or close", state.magnet) { state.chooseMagnet(!state.magnet) }
     }
 }
 

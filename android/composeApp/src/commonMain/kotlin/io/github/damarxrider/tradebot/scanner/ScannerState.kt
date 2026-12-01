@@ -24,6 +24,9 @@ const val SCAN_PARALLEL = 4
  * as long as the app, so switching tabs keeps the feed; the page's poll loop stops while the page isn't shown or
  * the app is in the background (there is no background service).
  */
+/** Candles per symbol, as the desktop scanner loads them (`scanner.BARS`). */
+const val SCAN_BARS = 500
+
 class ScannerState(private val market: MarketData, private val store: KeyValueStore) {
     var setup by mutableStateOf(store.get(KEY_SETUP)?.let(ScanSetup::fromJson) ?: ScanSetup())
         private set
@@ -79,7 +82,7 @@ class ScannerState(private val market: MarketData, private val store: KeyValueSt
                         val scan = permits.withPermit {
                             gate()
                             try {
-                                val candles = market.candles(symbol, setup.timeframe)
+                                val candles = market.candles(symbol, setup.timeframe).takeLast(SCAN_BARS) // the desktop's 500 (#286)
                                 withContext(Dispatchers.Default) { scanSymbol(symbol, candles, setup, nowMillis()) }
                             } catch (e: MarketDataException) {
                                 failed++

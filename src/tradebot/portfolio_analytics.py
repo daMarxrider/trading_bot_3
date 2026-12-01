@@ -127,24 +127,85 @@ def benchmark_return(close: pd.Series, start, end=None) -> pd.Series:
     return out[out.index <= _day(end)] if end is not None else out
 
 
-def performance(fills: list[dict], closes: dict[str, pd.Series], benchmark: pd.Series | None = None) -> dict:
-    """Everything the page and CLI show: ``value`` (frame), ``flows``, ``twr`` and ``bench`` (cumulative series),
-    ``summary`` (dict: value, invested, profit, twr, mwr, mwr_annual, benchmark, excess)."""
+def shadow_benchmark(flows: pd.Series, close: pd.Series, index: pd.DatetimeIndex) -> pd.Series:
+    """The same money in the benchmark (#276): every day's net flow buys (money in) or sells (money
+    out) benchmark units at that day's close, valued daily over ``index``. A flow before the
+    benchmark's first close uses that first close. Selling more than the shadow holds empties it:
+    a negative holding of an index means nothing."""
+    c = _daily(close)
+    if c.empty or not len(index):
+        return pd.Series(dtype=float)
+    px = c.reindex(index.union(c.index)).ffill().bfill().reindex(index)
+    f = (flows.groupby(level=0).sum().reindex(index).fillna(0.0) if len(flows)
+         else pd.Series(0.0, index=index))
+    units, out = 0.0, []
+    for day in index:
+        p = float(px[day])
+        if f[day] and p > 0:
+            units = max(0.0, units + float(f[day]) / p)
+        out.append(units * p)
+    return pd.Series(out, index=index, dtype=float)
+
+
+def period_start(name: str, end) -> pd.Timestamp | None:
+    """The first day of the period chip ``name`` (``1m``, ``3m``, ``ytd``, ``1y``; ``all``: None)
+    ending on ``end``."""
+    e = _day(end)
+    starts = {"1m": e - pd.DateOffset(months=1), "3m": e - pd.DateOffset(months=3),
+              "ytd": e.replace(month=1, day=1), "1y": e - pd.DateOffset(years=1)}
+    if name not in starts and name != "all":
+        raise ValueError(f"unknown period {name!r}: 1m, 3m, ytd, 1y or all")
+    return starts.get(name)
+
+
+def performance(fills: list[dict], closes: dict[str, pd.Series], benchmark: pd.Series | None = None,
+                start=None) -> dict:
+    """Everything the page and CLI show: ``value`` (frame), ``flows``, ``twr`` and ``bench``
+    (cumulative series), ``shadow`` (the same money in the benchmark, #276), ``summary`` (dict:
+    value, invested, profit, twr, mwr, mwr_annual, benchmark, excess, shadow, shadow_mwr,
+    shadow_mwr_annual, ahead, ahead_pp).
+
+    ``start`` (a period chip's first day) restarts everything there: the value on the day before is
+    the first deposit, into the portfolio and into the shadow alike."""
     value = value_history(fills, closes)
+    empty = {"value": value, "flows": pd.Series(dtype=float), "twr": pd.Series(dtype=float),
+             "bench": pd.Series(dtype=float), "shadow": pd.Series(dtype=float), "summary": {}}
     if value.empty:
-        return {"value": value, "flows": pd.Series(dtype=float), "twr": pd.Series(dtype=float),
-                "bench": pd.Series(dtype=float), "summary": {}}
+        return empty
     flows = cash_flows([f for f in fills if f["symbol"] in closes and len(closes[f["symbol"]])])
+    if start is not None and _day(start) > value.index[0]:
+        first = _day(start)
+        before = value["total"][value.index < first]
+        value = value[value.index >= first]
+        if value.empty:
+            return empty
+        flows = flows[flows.index >= first]
+        opening = float(before.iloc[-1]) if len(before) else 0.0
+        if opening:
+            flows = pd.concat([pd.Series({value.index[0]: opening}), flows]).groupby(level=0).sum()
     twr = time_weighted_return(value["total"], flows)
     end_value = float(value["total"].iloc[-1])
     mwr, annual = money_weighted_return(flows, end_value, value.index[-1])
-    bench = benchmark_return(benchmark, value.index[0], value.index[-1]) if benchmark is not None and len(benchmark) \
-        else pd.Series(dtype=float)
+    has_bench = benchmark is not None and len(benchmark)
+    bench = shadow = pd.Series(dtype=float)
+    if has_bench:
+        bench = benchmark_return(benchmark, value.index[0], value.index[-1])
+        shadow = shadow_benchmark(flows, benchmark, value.index)
     b = float(bench.iloc[-1]) if len(bench) else None
+    sv = float(shadow.iloc[-1]) if len(shadow) else None
+    s_mwr, s_annual = (money_weighted_return(flows, sv, value.index[-1]) if sv is not None
+                       else (None, None))
+    if annual is not None and s_annual is not None:
+        ahead_pp = annual - s_annual
+    else:
+        ahead_pp = mwr - s_mwr if mwr is not None and s_mwr is not None else None
     summary = {"value": end_value, "invested": float(flows.sum()), "profit": end_value - float(flows.sum()),
                "twr": float(twr.iloc[-1]), "mwr": mwr, "mwr_annual": annual, "benchmark": b,
-               "excess": float(twr.iloc[-1]) - b if b is not None else None}
-    return {"value": value, "flows": flows, "twr": twr, "bench": bench, "summary": summary}
+               "excess": float(twr.iloc[-1]) - b if b is not None else None,
+               "shadow": sv, "shadow_mwr": s_mwr, "shadow_mwr_annual": s_annual,
+               "ahead": end_value - sv if sv is not None else None, "ahead_pp": ahead_pp}
+    return {"value": value, "flows": flows, "twr": twr, "bench": bench, "shadow": shadow,
+            "summary": summary}
 
 
 def returns_frame(closes: dict[str, pd.Series]) -> pd.DataFrame:
@@ -221,7 +282,7 @@ def rebalance(values: dict[str, float], prices: dict[str, float], targets: dict[
 
 
 def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets: dict[str, float] | None = None,
-            tolerance: float = 0.0) -> dict:
+            tolerance: float = 0.0, period: str = "all") -> dict:
     """The whole report for the page and the CLI. ``get_close(symbol)`` gives a daily close series (it may raise,
     that symbol is then skipped), ``summary`` is a :class:`~tradebot.portfolio.PortfolioSummary`, ``fills`` the
     journal fills. Keys: ``performance``, ``correlation``, ``risk``, ``rebalance`` (None when not computable).
@@ -243,7 +304,8 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
     closes = {s: c for s in {f["symbol"] for f in fills} if (c := close(s)) is not None}
     bench = close(benchmark) if benchmark else None
     if fills and closes:
-        out["performance"] = performance(fills, closes, bench)
+        end = max(_daily(c).index[-1] for c in closes.values() if len(c))
+        out["performance"] = performance(fills, closes, bench, period_start(period, end))
     held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
     hc = {s: c for s in held if (c := close(s)) is not None}
     if len(hc) >= 2:

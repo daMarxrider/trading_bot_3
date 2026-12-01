@@ -1,0 +1,16 @@
+date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
+2023-11-14;10:00:00;Executed;S1;Example Ord.;Security;Sell;DE00TEST0021;1,543210;50,27;77,5772;0,99;0,00;EUR
+2023-10-20;02:00:00;Executed;R2;Example Bank;Security;Reinvestment_Distribution;XS00TEST0031;12,5;0,8123;-10,15375;0,00;0,00;EUR
+2023-09-04;02:00:00;Executed;C1;Example Pref.;Security;Corporate action;DE00TEST0013;-1,543210;0,00;0,00;;;EUR
+2023-09-04;02:00:00;Executed;C2;Example Ord.;Security;Corporate action;DE00TEST0021;1,543210;0,00;0,00;;;EUR
+2023-07-12;02:00:00;Executed;R1;Example Pref.;Security;Reinvestment_Distribution;DE00TEST0013;0,543210;61,73;-33,5324;0,00;0,00;EUR
+2023-05-04;02:00:00;Executed;T2;Example Bank;Security;Security transfer;XS00TEST0031;3.150;0,6033;1.900,395;;;EUR
+2023-05-04;02:00:00;Executed;T4;Example Pref.;Security;Security transfer;DE00TEST0013;1;65,13;65,13;;;EUR
+2023-05-03;02:00:00;Executed;T1;Example Bank;Security;Security transfer;XS00TEST0031;-3.150;0,5911;-1.861,965;;;EUR
+2023-05-03;02:00:00;Executed;T3;Example Pref.;Security;Security transfer;DE00TEST0013;-1;64,21;-64,21;;;EUR
+2023-03-21;10:00:00;Executed;B3;Example Pref.;Security;Buy;DE00TEST0013;1;55,37;-55,37;0,99;;EUR
+2023-02-08;10:00:00;Executed;B2;Example Bank;Security;Buy;XS00TEST0031;1.150;0,4031;-463,565;0,99;;EUR
+2023-01-17;10:00:00;Executed;B1;Example Bank;Security;Buy;XS00TEST0031;2.000;0,5017;-1.003,40;0,99;;EUR
+2022-11-29;02:00:00;Executed;X1;Old Holding Co;Security;Corporate action;US00TEST0012;-4;503,77;-2.015,08;;;EUR
+2022-11-29;02:00:00;Executed;X2;New Holding Co;Security;Corporate action;US00TEST0020;4;503,77;2.015,08;;;EUR
+2022-10-11;10:00:00;Executed;B0;Old Holding Co;Security;Buy;US00TEST0012;4;481,13;-1.924,52;0,99;;EUR

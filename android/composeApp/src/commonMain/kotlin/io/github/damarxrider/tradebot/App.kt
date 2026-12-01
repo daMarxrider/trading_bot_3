@@ -105,6 +105,17 @@ fun App(
     // first: saved studies, alerts and strategies may use the scripts' indicators
     val scripts = remember(store) { ScriptsState(ScriptStore(store).also { it.loadAll() }) }
     val settings = remember(store) { AppSettings(store).also { NewsService.repository.sources = it.newsSources } }
+    // #268: one check for a newer release per start of the app (not per rotation or resume)
+    val updates = remember(store) { io.github.damarxrider.tradebot.update.UpdateState(store) }
+    val updateInstaller = io.github.damarxrider.tradebot.update.rememberUpdateInstaller()
+    val appVersion = rememberAppVersion()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val session = io.github.damarxrider.tradebot.update.UpdateSession
+        if (!session.checked && updates.enabled && updateInstaller?.automatic == true && appVersion.isNotEmpty()) {
+            session.checked = true
+            updates.offer = io.github.damarxrider.tradebot.update.checkForUpdate(http, appVersion)
+        }
+    }
     val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
@@ -178,7 +189,8 @@ fun App(
                 when (page) {
                     // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
                     Page.Chart -> androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
-                        if (maxWidth >= EXPANDED_WIDTH) {
+                        // a tablet shows the watchlist beside the chart; a phone on its side keeps the full width (#287)
+                        if (maxWidth >= EXPANDED_WIDTH && io.github.damarxrider.tradebot.shell.LocalFullScreen.current == null) {
                             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
                                 Box(Modifier.width(300.dp).fillMaxHeight()) { WatchlistPanel(markets) }
                                 androidx.compose.material3.VerticalDivider()
@@ -250,7 +262,7 @@ fun App(
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
             if (screener.builderOpen) ScreenBuilderScreen(screener, universes)
             if (scanner.setupOpen) ScanSetupScreen(scanner, markets.watchlists)
-            if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
+            if (studies.listOpen) ActiveStudiesScreen(studies, drawings, chartSettings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)
@@ -259,14 +271,17 @@ fun App(
             OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(
                 settings,
-                remember(brokerKeys, http, delivery, markets) {
+                remember(brokerKeys, http, delivery, markets, updates, updateInstaller) {
                     SettingsDeps(
                         brokerKeys, http, delivery,
                         clearMemoryCache = { (markets.market as? CachedMarketData)?.clear() },
                         now = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+                        updates = updates,
+                        installer = updateInstaller,
                     )
                 },
             )
+            io.github.damarxrider.tradebot.update.UpdateDialogs(updates, updateInstaller, appVersion)
         }
     }
 }

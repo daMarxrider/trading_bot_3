@@ -60,6 +60,16 @@ def main():
     ]
     pf = pa.performance(fills, closes, bench)
     s = pf["summary"]
+    # #276: the same money in the benchmark, over everything and restarted at the period chips
+    end = pf["value"].index[-1]
+    periods = {}
+    for name in ("1m", "3m", "ytd", "1y", "all"):
+        first = pa.period_start(name, end)
+        pp = pa.performance(fills, closes, bench, first)
+        periods[name] = {"start": None if first is None else int(first.timestamp() // 86400),
+                         "days": [int(t.timestamp() // 86400) for t in pp["value"].index],
+                         "shadow": [num(x) for x in pp["shadow"]],
+                         "summary": {k: num(v) for k, v in pp["summary"].items()}}
     weights = {"BTC/USDT": 0.5, "AAPL": 0.3, "ETH/USDT": 0.2}
     corr = pa.correlation(closes)
     risk = pa.risk_contributions(closes, weights)
@@ -95,6 +105,7 @@ def main():
         "perf": {"days": [int(t.timestamp() // 86400) for t in pf["value"].index], "total": [num(x) for x in pf["value"]["total"]],
                  "twr": [num(x) for x in pf["twr"]], "bench": [[int(t.timestamp() // 86400), num(v)] for t, v in pf["bench"].items()],
                  "summary": {k: num(v) for k, v in s.items()}},
+        "periods": periods,
         "corr": {"names": list(corr.columns), "matrix": corr.to_numpy().tolist()},
         "risk": [[i, num(r.weight), num(r.volatility), num(r.risk_share)] for i, r in risk.iterrows()],
         "rebalance": [[r.symbol, num(r.value), num(r.weight), num(r.target), num(r.trade_value), num(r.quantity), r.action] for r in reb.itertuples()],

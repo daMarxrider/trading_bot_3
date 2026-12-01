@@ -916,3 +916,37 @@ private suspend fun walkForwardEvolve(main: Evolver, settings: EvolveSettings, f
     }
     return WalkForward(out)
 }
+
+/** The parts of an evolution, in order (desktop `PARTS`). */
+val PARTS = listOf("train", "validation", "test")
+
+/**
+ * [report]'s equity per part on one axis (desktop `curves`): each part continues where the one before ended, and is
+ * NaN outside its own stretch, so the parts draw as one line in their own colours.
+ */
+fun chainedEquity(report: SymbolReport): List<Pair<String, DoubleArray>> =
+    chainedEquity(PARTS.mapNotNull { p -> report.part(p)?.equity?.let { p to it } })
+
+/** [chainedEquity] over (part, equity) in order; empty parts are left out. */
+fun chainedEquity(given: List<Pair<String, DoubleArray>>): List<Pair<String, DoubleArray>> {
+    val parts = given.filter { it.second.isNotEmpty() }
+    val total = parts.sumOf { it.second.size }
+    var offset = 0
+    var last: Double? = null
+    return parts.map { (name, eq) ->
+        val scale = last?.let { l -> if (eq[0] != 0.0) l / eq[0] else 1.0 } ?: 1.0
+        val out = DoubleArray(total) { Double.NaN }
+        eq.forEachIndexed { i, v -> out[offset + i] = v * scale }
+        // the next part starts at this one's last value, so the line has no gap
+        offset += eq.size
+        last = eq.last() * scale
+        name to out
+    }
+}
+
+/**
+ * A baseline's equity on the chained parts' axis (desktop: buy and hold and monthly investing over the shown symbol's
+ * candles): its last [length] values, NaN before when it is shorter.
+ */
+fun alignBaseline(equity: DoubleArray, length: Int): DoubleArray =
+    DoubleArray(length) { i -> equity.getOrNull(equity.size - length + i) ?: Double.NaN }

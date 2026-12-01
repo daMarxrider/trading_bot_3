@@ -66,6 +66,26 @@ class TradegateClient(private val http: HttpClient, private val base: String = "
 
 /** OpenFIGI (Bloomberg's open identifiers): the tickers of ISINs per exchange code, up to 10 ISINs per request without a key. */
 class OpenFigiClient(private val http: HttpClient, private val url: String = "https://api.openfigi.com/v3/mapping") {
+    /**
+     * OpenFIGI's entry for one [id] of [idType] (`ID_ISIN`, `ID_WERTPAPIER` for a WKN), as [figiMatches] reads it;
+     * throws [MarketDataException] when the service can't be reached, so search counts it as unavailable.
+     */
+    suspend fun mapping(id: String, idType: String): JsonElement? {
+        val body = buildJsonArray { add(buildJsonObject { put("idType", idType); put("idValue", id) }) }.toString()
+        val text = try {
+            val r = http.post(url) { contentType(ContentType.Application.Json); setBody(body) }
+            if (!r.status.isSuccess()) throw MarketDataException("OpenFIGI: HTTP ${r.status.value}")
+            r.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: MarketDataException) {
+            throw e
+        } catch (e: Exception) {
+            throw MarketDataException("OpenFIGI: ${e.message}", e)
+        }
+        return (runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonArray)?.firstOrNull()
+    }
+
     /** ISIN -> (exchange code, ticker) of every listing; ISINs the service doesn't know map to nothing. */
     suspend fun listings(isins: List<String>): Map<String, List<Pair<String, String>>> {
         val out = LinkedHashMap<String, List<Pair<String, String>>>()

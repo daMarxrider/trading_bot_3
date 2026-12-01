@@ -117,12 +117,13 @@ class MarketsStateTest {
         val again = MarketsState(FakeMarket(), store)
         assertEquals(SymbolInfo("SOL/USDT", "Solana", "Binance"), again.symbol)
         assertEquals(Timeframe.D1, again.timeframe)
-        assertEquals(listOf("Main", "Crypto", "Swing"), again.watchlists.lists.map { it.name })
+        assertEquals(listOf("Main", "Swing"), again.watchlists.lists.map { it.name }, "the desktop's one first-run list, then the new one")
     }
 
     @Test
     fun pickAddsToTheTargetWatchlistAndClosesSearch() {
         val state = MarketsState(FakeMarket(), MapStore())
+        state.editWatchlists { it.addList("Crypto") }
         state.openSearch(SearchTarget.Watchlist(1))
         state.pick(SearchTarget.Watchlist(1), SymbolInfo("DOGE/USDT"))
         assertEquals("DOGE/USDT", state.watchlists.lists[1].symbols.last())
@@ -132,6 +133,7 @@ class MarketsStateTest {
     @Test
     fun deletingTheCurrentListKeepsTheSelectionInRange() {
         val state = MarketsState(FakeMarket(), MapStore())
+        state.editWatchlists { it.addList("Crypto") }
         state.currentList = 1
         state.editWatchlists { it.removeList(1) }
         assertEquals(0, state.currentList)

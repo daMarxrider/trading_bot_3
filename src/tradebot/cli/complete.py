@@ -31,7 +31,7 @@ def _starting(incomplete: str, items: Completion) -> Completion:
 def symbols(incomplete: str) -> Completion:
     from tradebot.config import watchlist
     from tradebot.data.cache import DiskCache
-    from tradebot.symbols import cli_symbol_search
+    from tradebot.symbols import cli_symbol_search, is_isin, is_wkn
 
     if not incomplete.strip():  # nothing typed yet: the watchlist, no network
         return [(s, "watchlist") for s in dict.fromkeys(watchlist())]
@@ -41,7 +41,11 @@ def symbols(incomplete: str) -> Completion:
     matches = search.search(incomplete) if len(incomplete.strip()) >= 2 else search.local(incomplete)
     # shells match suggestions against the typed word, not the description, so a search by company
     # name can't surface in a terminal; tickers are matched case-insensitively ("sol" -> SOL/USDT)
-    return _starting(incomplete, [(m.symbol, m.label[len(m.symbol):].lstrip(" —·")) for m in matches])
+    items = [(m.symbol, m.label[len(m.symbol):].lstrip(" —·")) for m in matches]
+    if is_isin(incomplete) or is_wkn(incomplete):
+        # its listings don't start with it; bash puts them in its place (#263)
+        return [i for i, m in zip(items, matches, strict=True) if m.via]
+    return _starting(incomplete, items)
 
 
 def algorithms(incomplete: str) -> Completion:

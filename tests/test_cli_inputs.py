@@ -164,6 +164,20 @@ def test_portfolio_analytics_draws_the_return_curves(capsys):
     assert "return since first fill" in capsys.readouterr().out
 
 
+def test_portfolio_analytics_prints_the_same_money_in_the_benchmark(capsys):
+    out = analytics(perf_summary=True)
+    out["performance"]["summary"] |= {"shadow": 1050.0, "shadow_mwr": 0.05, "ahead": 50.0,
+                                      "ahead_pp": 0.04}
+    main._print_analytics(out, plot=False, benchmark="SPY")
+    text = " ".join(capsys.readouterr().out.split())  # the console wraps at its width
+    assert "the same money in SPY: 1,050.00" in text and "▲ 50.00 (+4.0 points) ahead" in text
+
+
+def test_portfolio_analytics_refuses_an_unknown_period(offline):
+    result = run("portfolio-analytics", "--period", "2w", "--no-plot")
+    assert result.exit_code == 2 and "1m, 3m, ytd, 1y or all" in message(result)
+
+
 def test_portfolio_analytics_without_journal_history_says_so(capsys):
     main._print_analytics(analytics(perf_summary=False), plot=True, benchmark="SPY")
     assert "No journal fills" in capsys.readouterr().out

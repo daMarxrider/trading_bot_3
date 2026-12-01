@@ -223,7 +223,7 @@ def _offline_cli(monkeypatch, snaps):
     monkeypatch.setattr(
         portfolio,
         "build_portfolio",
-        lambda pos, price: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
+        lambda pos, price, **kw: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
     )
     monkeypatch.setattr(
         fund, "load_many", lambda symbols, *a, **k: {s: snaps[s] for s in symbols if s in snaps}
@@ -367,7 +367,7 @@ def test_isin_tickers_prefer_a_euro_listing_and_are_cached(tmp_path, monkeypatch
         return {"IE00B3RBWM25": ["VWRL.L", "VWRL.AS", "VGWL.DE"], "US1912161007": ["KO"]}.get(i, [])
 
     got = isin_mod.resolve(["IE00B3RBWM25", "US1912161007", "XF000BTC0017", "BAD", "NONE"],
-                           known={"US1912161007": "KO.X"}, search=search)
+                           known={"US1912161007": "KO.X"}, search=search, figi=lambda i: {})
     assert got == {"IE00B3RBWM25": "VGWL.DE", "US1912161007": "KO.X", "XF000BTC0017": "BTC/EUR"}
     assert calls == ["IE00B3RBWM25", "BAD", "NONE"]
     assert isin_mod.resolve(["IE00B3RBWM25"], search=lambda i: pytest.fail("cached")) == {
@@ -384,6 +384,7 @@ def test_the_dividends_command_shows_history_growth_and_a_projection(config, tmp
     config.write_text(f'[brokers.scalable]\nholdings_csv = "{holdings.as_posix()}"\n'
                       f'transactions_csv = "{tx.as_posix()}"\n', encoding="utf-8")
     monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: [])  # Other Co: nothing found
+    monkeypatch.setattr(isin_mod, "openfigi_listings", lambda isins: {})
     acme = yearly(2009, [1.1 ** i for i in range(18)])
     acme.events.append(Event(date(2024, 5, 10), "dividend", "", 0.25))
     _offline_cli(monkeypatch, {"ACME": acme})
@@ -394,3 +395,58 @@ def test_the_dividends_command_shows_history_growth_and_a_projection(config, tmp
     assert "▲ +10.0 %" in out.output, "ACME's growth"
     assert "projected dividends" in out.output and "+10.0 %" in out.output
     assert CliRunner().invoke(app, ["dividends", "--project", "3", "--period", "7"]).exit_code != 0
+
+
+def test_isin_tickers_take_openfigis_euro_listing_over_yahoos_pence_line(tmp_path, monkeypatch):
+    """#283: Yahoo's search knew only the London line (pence); OpenFIGI's Xetra line wins, and a
+    euro listing Yahoo has no price for is passed over."""
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    listings = {
+        "GB0000000001": [("LN", "ACME"), ("GF", "AC1"), ("GY", "AC2"), ("US", "ACMEY")],
+        "GB0000000002": [("GY", "GONE")],
+        "GB0000000003": [("LN", "ONLY")],
+    }
+    asked = []
+
+    def figi(isins):
+        asked.append(list(isins))
+        return {i: listings[i] for i in isins if i in listings}
+
+    got = isin_mod.resolve(
+        ["GB0000000001", "GB0000000002", "GB0000000003"], figi=figi,
+        priced=lambda s: s != "GONE.DE",
+        search=lambda i: {"GB0000000001": ["ACME.L"], "GB0000000002": ["GONE.L", "GONE.F"],
+                          "GB0000000003": ["ONLY.L"]}[i])
+    assert got == {"GB0000000001": "AC2.DE", "GB0000000002": "GONE.F",
+                   "GB0000000003": "ONLY.L"}, "Xetra first; else the search, as before"
+    assert asked == [["GB0000000001", "GB0000000002", "GB0000000003"]], "one batch for all"
+    assert isin_mod.resolve(["GB0000000001"], figi=lambda i: pytest.fail("cached")) == {
+        "GB0000000001": "AC2.DE"}
+
+
+def test_openfigi_answers_and_euro_venues_parse_as_android_does():
+    payload = [{"data": [{"exchCode": "LN", "ticker": "VOD"}, {"exchCode": "GY", "ticker": "VODI"},
+                         {"exchCode": "GF", "ticker": "VODI"}, {"exchCode": "GY"}]},
+               {"warning": "No identifier found."}]
+    got = isin_mod.parse_openfigi(["GB00BH4HKS39", "XX0000000000"], payload)
+    assert got == {"GB00BH4HKS39": [("LN", "VOD"), ("GY", "VODI"), ("GF", "VODI")],
+                   "XX0000000000": []}
+    assert isin_mod.euro_candidates(got["GB00BH4HKS39"]) == ["VODI.DE", "VODI.F"]
+
+
+def test_the_journals_live_stock_fills_are_a_dated_source():
+    """#277: bought and sold through the app; paper, dry runs and crypto pairs don't count."""
+    def fill(day, symbol, side, amount, mode="live"):
+        return {"time": f"{day}T15:00:00+00:00", "symbol": symbol, "side": side, "amount": amount,
+                "mode": mode}
+
+    fills = [fill("2024-03-01", "KO", "buy", 10), fill("2024-01-05", "KO", "buy", 5),
+             fill("2024-06-01", "KO", "sell", 4), fill("2024-02-01", "PEP", "buy", 9, "paper"),
+             fill("2024-02-01", "BTC/USDT", "buy", 1)]
+    changes, tickers = dv.journal_changes(fills)
+    assert [(c.day, c.isin, c.shares) for c in changes] == [
+        (date(2024, 1, 5), "KO", 5.0), (date(2024, 3, 1), "KO", 10.0),
+        (date(2024, 6, 1), "KO", -4.0)]
+    assert tickers == {"KO": "KO"}, "the symbol is its own ticker: no ISIN lookup"
+    assert dv.shares_on(changes, "KO", date(2024, 5, 1)) == 15.0
+    assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0

@@ -58,6 +58,7 @@ from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, watchlists
 from tradebot.brokers import BROKERS, create_broker
+from tradebot.portfolio import KINDS
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
 from tradebot.gui.common import (
@@ -75,6 +76,7 @@ from tradebot.gui.common import (
     run_async,
     shortfall,
     tooltip,
+    signed_html,
     up_down_mark,
 )
 from tradebot.gui.chart import PriceAxis, visible_y_range
@@ -613,6 +615,12 @@ class DonutChart(QWidget):
         p.end()
 
 
+TOTAL_RETURN_TIP = ("What the portfolio has made since the first purchase, as Scalable Capital's "
+                    "\"since purchase\" counts it: the current positions' gain (open), what "
+                    "sales realised after fees (sold), and the dividends after tax. Realised "
+                    "gains need the dated transactions (Transactions CSV in Settings, Brokers).")
+
+
 class PortfolioView(QWidget):
     open_symbol = pyqtSignal(str)
     status = pyqtSignal(str)
@@ -654,6 +662,10 @@ class PortfolioView(QWidget):
         self.kpis = {k: Kpi(label) for k, label in (
             ("value", "Total equity"), ("cost", "Cost basis"), ("gain", "Unrealised gain"))}
         self.kpis["gain"].value.setTextFormat(Qt.TextFormat.RichText)
+        # as Scalable's "since purchase" counts it (#282): unrealised + realised + dividends
+        self.kpis["total"] = Kpi("Total return since purchase", DASH)
+        self.kpis["total"].value.setTextFormat(Qt.TextFormat.RichText)
+        self.kpis["total"].setToolTip(TOTAL_RETURN_TIP)
         self.donut = DonutChart(self.themes)
         self.by_class = DonutChart(self.themes)
         self.model = DataFrameModel(formats={
@@ -683,13 +695,31 @@ class PortfolioView(QWidget):
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.analyze_btn = QPushButton("Analyze")
         self.analyze_btn.clicked.connect(self.analyze)
+        # #276: a period restarts the comparison; Value shows the money against the same money in
+        # the benchmark, Return the time-weighted lines
+        self.perf_period = QComboBox(
+            toolTip="Restart the comparison at the period's first day, with the value then as the "
+                    "first deposit")
+        for key, text in PERF_PERIODS.items():
+            self.perf_period.addItem(text, key)
+        self.perf_period.setCurrentIndex(len(PERF_PERIODS) - 1)
+        self.perf_period.currentIndexChanged.connect(self._period_changed)
+        self.perf_view = QComboBox(
+            toolTip="Return: time-weighted, cash flows removed. Value: the portfolio against every "
+                    "deposit invested in the benchmark")
+        self.perf_view.addItems(["Return", "Value"])
+        self.perf_view.currentIndexChanged.connect(self._view_changed)
+        self._last_analysis: dict | None = None
         row = QHBoxLayout()
         row.addWidget(QLabel("Benchmark:"))
         row.addWidget(self.benchmark)
+        row.addWidget(self.perf_period)
+        row.addWidget(self.perf_view)
         row.addWidget(self.targets, 2)
         row.addWidget(self.analyze_btn)
         self.perf_summary = QLabel("Load the portfolio, then Analyze: needs the journal for the history.")
         self.perf_summary.setWordWrap(True)
+        self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.addLegend()
         self.perf_plot.setMinimumHeight(180)
@@ -727,6 +757,7 @@ class PortfolioView(QWidget):
         from tradebot.journal import Journal
 
         pf, bench, engine = self._pf, self.benchmark.text().strip(), self.engine
+        period = self.perf_period.currentData() or "all"
         factory = self._journal_factory or Journal
         self.status.emit("analysing the portfolio …")
 
@@ -739,25 +770,45 @@ class PortfolioView(QWidget):
             if first is not None:
                 first = first.tz_localize("UTC") if first.tzinfo is None else first
                 since = min(since, first - pd.Timedelta(days=5))
-            return analyse(lambda s: engine.get_ohlc(s, "1d", start=since)["close"], pf, fills, bench, targets)
+            def close(sym):
+                return engine.get_ohlc(sym, "1d", start=since)["close"]
+
+            return analyse(close, pf, fills, bench, targets, period=period)
 
         run_async(work, self.show_analytics, lambda e: self.status.emit(f"analysis failed: {e}"))
 
+    def _period_changed(self, _index: int):
+        if self._pf is not None and self._last_analysis is not None:
+            self.analyze()
+
+    def _view_changed(self, _index: int):
+        if self._last_analysis is not None:
+            self.show_analytics(self._last_analysis)
+
     def show_analytics(self, out: dict):
         t = self.themes.current
+        self._last_analysis = out
         self.perf_plot.clear()
         perf = out["performance"]
         s = perf["summary"] if perf else {}
         if s:
-            for (name, ser), color in zip((("Portfolio (TWR)", perf["twr"]), (self.benchmark.text() or "Benchmark",
-                                                                             perf["bench"])), t.series):
+            bench_name = self.benchmark.text() or "Benchmark"
+            if self.perf_view.currentText() == "Value":
+                lines = (("Portfolio", perf["value"]["total"], 1),
+                         (f"Same money in {bench_name}", perf["shadow"], 1))
+            else:
+                lines = (("Portfolio (TWR)", perf["twr"], 100), (bench_name, perf["bench"], 100))
+            for (name, ser, scale), color in zip(lines, t.series):
                 if len(ser):
-                    self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * 100,
+                    self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * scale,
                                         pen=pg.mkPen(qcolor(color), width=2), name=name)
-            self.perf_summary.setText(
-                f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, profit {s['profit']:,.2f}. "
-                f"Time-weighted {pct(s['twr'])}, money-weighted {pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), "
-                f"benchmark {pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
+            text = (f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, "
+                    f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
+                    f"{pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), benchmark "
+                    f"{pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
+            if s.get("shadow") is not None:
+                text += "<br>" + _shadow_line(s, bench_name, t)
+            self.perf_summary.setText(text)
         else:
             self.perf_summary.setText("No journal fills with price data: the history needs orders recorded in the journal.")
         corr, risk, reb = out["correlation"], out["risk"], out["rebalance"]
@@ -768,14 +819,14 @@ class PortfolioView(QWidget):
         self.status.emit("portfolio analysis done")
 
     def load(self):
-        from tradebot.portfolio import build_portfolio
+        from tradebot.portfolio import build_portfolio, yf_describe
 
         names = [n for n, cb in self.checks.items() if cb.isChecked()]
         self.status.emit(f"loading portfolio from {', '.join(names)} …")
 
         def work():
             positions = [p for n in names for p in create_broker(n, data=self.engine).get_positions()]
-            return build_portfolio(positions, self.engine.latest_price)
+            return build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
 
@@ -787,51 +838,106 @@ class PortfolioView(QWidget):
         cost = sum(h.cost for h in with_cost)
         self.kpis["cost"].set(f"{cost:,.2f}" if with_cost else DASH)
         gain = sum(h.value for h in with_cost) - cost
-        colour = t.up if gain > 0 else t.down if gain < 0 else t.text
-        mark = f"{up_down_mark(gain)} " if gain else ""
-        self.kpis["gain"].set(f"<span style='color:{colour}'>{mark}{gain:+,.2f}"
-                              f" ({gain / cost * 100:+.1f} %)</span>" if cost else DASH)
+        pct_of = f" ({gain / cost * 100:+.1f} %)" if cost else ""
+        self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
+        self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
-        self.by_class.set_weights(pf.allocation("asset_class"))
+        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k)))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
         self._load_dividends(pf, [n for n, cb in self.checks.items() if cb.isChecked()])
 
+    def _show_total_return(self, pf, sales, dists):
+        """Total return since purchase (#282): unrealised + realised + dividends after tax; a dash
+        without the dated transactions (``sales`` None), which realised gains need."""
+        from tradebot.ledger import total_return
+
+        if sales is None:
+            self.kpis["total"].set(DASH, "needs the transactions CSV")
+            return
+        held = [(h.value, h.cost) for h in pf.holdings if h.cost]
+        r = total_return(held, sales, sum(d.net for d in dists))
+        t = self.themes.current
+        self.kpis["total"].set(signed_html(r.total, t),
+                               f"{r.unrealised:+,.0f} open · {r.realised:+,.0f} sold · "
+                               f"{r.dividends:+,.0f} dividends")
+
     def _load_dividends(self, pf, brokers: list[str]):
         """The Dividends tab's data (#270): the stocks' dividend dates and the dividends the brokers
         booked. A broker whose transactions can't be read is named in the status bar."""
+        from tradebot import dividends as dv
         from tradebot import fundamentals, isin
+        from tradebot.ledger import Ledger
 
         stocks = [h.symbol for h in pf.holdings
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
 
         def work():
-            dists, changes, known, failed = [], [], {}, []
+            dists, changes, sales, known, failed, dated = [], [], [], {}, [], False
             for name in brokers:
                 b = create_broker(name, data=self.engine)
                 if hasattr(b, "transactions"):
                     try:
-                        dists += b.distributions()
-                        changes += b.share_changes()
+                        rows = b.transactions()  # read once: dividends, history, realised (#282)
                         known |= b.isin_tickers()
                     except (OSError, ValueError) as exc:
                         failed.append(f"{name}: {exc}")
+                        continue
+                    dated = dated or bool(rows)
+                    dists += dv.distributions(rows)
+                    changes += dv.share_changes(rows)
+                    sales += Ledger(rows).realisations
+            # the journal's live fills are dated too (#277): stocks bought and sold through the app
+            from tradebot.journal import Journal
+
+            j = (self._journal_factory or Journal)()
+            try:
+                jc, jt = dv.journal_changes(j.fills("live"))
+            finally:
+                j.close()
+            changes, known = changes + jc, known | jt
             # every security ever held, sold ones too, for the history (#270)
             tickers = isin.resolve([c.isin for c in changes], known)
             symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}
-            return fundamentals.load_many(sorted(symbols)), dists, (changes, tickers), failed
+            snaps = fundamentals.load_many(sorted(symbols))
+            return snaps, dists, (changes, tickers), (sales if dated else None), failed
 
         def done(out):
-            snaps, dists, timeline, failed = out
+            snaps, dists, timeline, sales, failed = out
             self.dividends.set_data(pf, snaps, dists, timeline=timeline)
+            self._show_total_return(pf, sales, dists)
             if failed:
-                self.status.emit("dividends received: " + "; ".join(failed))
+                self.status.emit("transactions: " + "; ".join(failed))
 
         run_async(work, done, lambda e: self.status.emit(f"dividends failed: {e}"))
 
 
 # -- backtest lab -----------------------------------------------------------------------------------------
+#: the analytics' period choice (#276): key for ``portfolio_analytics.period_start``, label
+PERF_PERIODS = {"1m": "1M", "3m": "3M", "ytd": "YTD", "1y": "1Y", "all": "All"}
+
+
+def _shadow_line(s: dict, bench: str, t) -> str:
+    """"The same money in SPY: 12,300.00 (money-weighted +8.1 % a year). You are ▲ 450.00 (+2.3
+    points a year) ahead." with the gap in the theme's up or down colour (#276)."""
+    import html
+
+    annual = s.get("shadow_mwr_annual")
+    rate = (f"money-weighted {pct(annual)} a year" if annual is not None
+            else f"money-weighted {pct(s.get('shadow_mwr'))}")
+    head = f"The same money in {html.escape(bench)}: {s['shadow']:,.2f} ({rate})."
+    ahead, pp = s.get("ahead"), s.get("ahead_pp")
+    if ahead is None or abs(ahead) < 0.005:
+        return head + " You are level with it."
+    unit = " points a year" if s.get("mwr_annual") is not None and annual is not None else " points"
+    gap = f"{up_down_mark(ahead)} {abs(ahead):,.2f}"
+    if pp is not None:
+        gap += f" ({pp * 100:+.1f}{unit})"
+    colour, where = (t.up, "ahead") if ahead > 0 else (t.down, "behind")
+    return f"{head} You are <span style='color:{colour}'>{gap}</span> {where}."
+
+
 def _earnings_default() -> int:
     from tradebot import fundamentals
 

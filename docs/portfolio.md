@@ -1,7 +1,7 @@
 # Portfolio
 
 The **💼 Portfolio** page shows what you hold at one or more brokers in three tabs: **Holdings** (total equity, gain,
-allocation donuts by holding and by asset class, the holdings table), **Dividends** (income, dividends received and
+allocation donuts by holding and by type: stocks, ETFs and funds, crypto; the holdings table), **Dividends** (income, dividends received and
 the upcoming ex-dates) and **Analytics**. The terminal twins are `tradebot portfolio`, `tradebot dividends` and
 `tradebot portfolio-analytics`.
 
@@ -20,7 +20,9 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 | Figure | Meaning |
 |---|---|
 | Total equity | Value of all holdings |
+| Type | Stock, ETF or fund, or crypto: Yahoo's quote type, else the name (Acc/Dist, UCITS, ETF/ETC/ETN, a fund issuer such as iShares or Vanguard). The allocation by type and the holdings table use it |
 | Cost basis, unrealised gain | What the holdings with an average cost cost you, and what they're worth more (▲) or less (▼) now |
+| Total return since purchase | What the portfolio has made since the first purchase, as Scalable Capital's "since purchase" counts it: the unrealised gain (open), what sales realised after fees (sold), and the dividends after tax. Needs the dated transactions (`transactions_csv`); transfers and corporate actions move cost without realising anything |
 | Current dividend yield | Forward annual dividend divided by the price |
 | Annual (trailing) yield | Dividends paid in the last 12 months divided by the price |
 | Yield on cost | Forward annual dividend divided by your average purchase price |
@@ -44,6 +46,8 @@ of the next 90 days with the expected payments (a dashed date is estimated), and
 
 The tab has three views. **Overview** is the above. **History** shows per year what the shares you held on each
 ex-date were entitled to (outlined bars) next to what the broker paid (filled), with gross, tax and net in a table.
+The shares held come from dated transactions: Scalable Capital's transaction export, and the stocks you bought and
+sold live through the app (the [journal](journal.md); paper trades don't count).
 **Growth & projection** lists each holding's dividend per share since its first payment with the average yearly
 growth over 5, 10 and 15 years, and projects your dividends 1 to 30 years ahead (10 by default) with each growing at
 its 5, 10 or 15-year average. The details are below.
@@ -93,7 +97,7 @@ Below the table, **Analyze** (and `tradebot portfolio-analytics`) adds four view
 
 | View | What it shows |
 |---|---|
-| Performance | Value over time rebuilt from the [journal](journal.md)'s live and paper fills, with the **time-weighted return** (TWR, independent of when money went in, the figure to compare with a benchmark), the **money-weighted return** (MWR, the annualised internal rate of return of your deposits and withdrawals) and the same period of a **benchmark** (`SPY` by default; `URTH` for MSCI World, `BTC/USDT` for Bitcoin) |
+| Performance | Value over time rebuilt from the [journal](journal.md)'s live and paper fills, with the **time-weighted return** (TWR, independent of when money went in, the figure to compare with a benchmark), the **money-weighted return** (MWR, the annualised internal rate of return of your deposits and withdrawals) and the same period of a **benchmark** (`SPY` by default; `URTH` for MSCI World, `BTC/USDT` for Bitcoin). Below it, **the same money in the benchmark**: every buy invested in the benchmark on its day and every sale taken out of it, valued daily, with its money-weighted return and how far you are ahead or behind, in money and in points a year. **Value** draws your portfolio against it in money, **Return** the time-weighted lines; the period (1M, 3M, YTD, 1Y, All) restarts both on its first day with the value then as the first deposit |
 | Correlation | Correlation matrix of the daily returns of the current holdings (last year, days on which all of them trade) |
 | Risk | Per holding: weight, annualised volatility and **share of risk**, the part of the portfolio's variance it causes. A share well above the weight marks a volatile or highly correlated holding |
 | Rebalancing | Fill in a **target allocation** (`AAPL=40, MSFT=40, BTC/USDT=20`, percent, any scale) to see what to buy or sell to get back to it. Sells fund the buys, so the amounts net to zero. A holding without a target is sold |
@@ -109,4 +113,6 @@ tradebot portfolio-analytics --target "AAPL=50,MSFT=30,BTC/USDT=20" --tolerance 
 ```
 
 `--tolerance` leaves holdings within that many percentage points of their target alone; `--mode` picks which journal
-fills to use (default `real`: live and paper).
+fills to use (default `real`: live and paper); `--period 1y` (or `1m`, `3m`, `ytd`, `all`) compares from that period's
+first day. Prices are compared as quoted, without currency conversion: for a portfolio in euros, a euro listing of the
+benchmark (`SXR8.DE` for the S&P 500, `EUNL.DE` for MSCI World) compares like for like.

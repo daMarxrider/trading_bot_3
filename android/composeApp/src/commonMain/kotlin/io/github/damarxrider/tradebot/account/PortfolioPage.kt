@@ -64,6 +64,9 @@ import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
 
+/** "+7,298" / "−1,204": a part of the total return, whole units, always signed. */
+internal fun signed0(v: Double): String = (if (v < 0) "−" else "+") + money(kotlin.math.round(kotlin.math.abs(v))).substringBefore('.')
+
 /** Money as the page shows it: "48,213.70". */
 fun money(v: Double): String {
     val neg = v < 0
@@ -115,6 +118,18 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                         ChangeText(day / (total - day) * 100, decimals = 2, style = type.secondary)
                         Text("  today · ${money(day)}", color = colors.muted, style = type.label)
                     }
+                }
+                // as Scalable's "since purchase" counts it (#282); for all brokers, as the export covers them
+                val tr = state.totalReturn
+                if (tr != null && state.brokerFilter == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Since purchase  ", color = colors.muted, style = type.label)
+                        ChangeText(tr.total, decimals = 2, suffix = "", style = type.secondary)
+                    }
+                    Text(
+                        "${signed0(tr.unrealised)} open · ${signed0(tr.realised)} sold · ${signed0(tr.dividends)} dividends",
+                        color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
@@ -217,7 +232,7 @@ private fun Allocation(state: PortfolioState) {
         // the five largest get a colour each, the rest share one slice
         val top = all.take(5)
         val rest = all.drop(5).sumOf { it.second }
-        val slices = top.mapIndexed { i, (k, w) -> Triple(if (state.byClass) AssetClass.entries.firstOrNull { it.key == k }?.label ?: k else k, w, colors.series[i % colors.series.size]) } +
+        val slices = top.mapIndexed { i, (k, w) -> Triple(if (state.byClass) KINDS[k] ?: k else k, w, colors.series[i % colors.series.size]) } +
             (if (rest > 0) listOf(Triple("Other", rest, colors.border)) else emptyList())
         Box(Modifier.fillMaxWidth().height(240.dp).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(220.dp)) {
@@ -267,11 +282,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
         if (p != null) {
             val days = p.history.days
             val last = days.last()
-            val from = when (state.period) {
-                Period.Ytd -> Day(Day.ofMillis(last * 86_400_000L).year, 1, 1).epochDay.toLong()
-                Period.All -> days.first()
-                else -> last - state.period.days!!
-            }
+            val from = periodStart(state.period.key, last) ?: days.first()
             val i0 = days.indexOfFirst { it >= from }.coerceAtLeast(0)
             val base = 1 + p.twr[i0]
             val mine = DoubleArray(days.size - i0) { ((1 + p.twr[i0 + it]) / base - 1) * 100 }
@@ -279,8 +290,20 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             val bBase = benchMap.filterKeys { it <= days[i0] }.values.lastOrNull() ?: p.bench.firstOrNull()?.second
             var lastB = Double.NaN
             val theirs = DoubleArray(days.size - i0) { k -> benchMap[days[i0 + k]]?.let { lastB = it }; if (bBase == null || lastB.isNaN()) Double.NaN else ((1 + lastB) / (1 + bBase) - 1) * 100 }
-            Legend(listOf("Portfolio (time-weighted)" to colors.series[3], state.benchmark to colors.muted))
-            LineChart(listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp), description = "Portfolio return against ${state.benchmark}", dashed = setOf(1))
+            // #276: Value compares the money with every deposit invested in the benchmark on its day
+            var valueView by remember { mutableStateOf(false) }
+            val restarted = remember(p, state.period) { state.performanceFor(state.period) }
+            ChipRow(listOf("Return", "Value"), if (valueView) 1 else 0) { valueView = it == 1 }
+            if (valueView && restarted != null && restarted.shadow.isNotEmpty()) {
+                Legend(listOf("Portfolio" to colors.series[3], "Same money in ${state.benchmark}" to colors.muted))
+                LineChart(
+                    listOf(restarted.history.total to colors.series[3], restarted.shadow to colors.muted),
+                    Modifier.fillMaxWidth().height(190.dp), description = "Portfolio value against the same money in ${state.benchmark}", dashed = setOf(1),
+                )
+            } else {
+                Legend(listOf("Portfolio (time-weighted)" to colors.series[3], state.benchmark to colors.muted))
+                LineChart(listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp), description = "Portfolio return against ${state.benchmark}", dashed = setOf(1))
+            }
             val pr = mine.last() / 100
             val br = theirs.lastOrNull { !it.isNaN() }?.div(100)
             KpiGrid(
@@ -291,10 +314,18 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     "Money-weighted, a year" to { p.summary.mwrAnnual?.let { BigChange(it) } ?: Big("—") },
                     "Invested" to { Big(money(p.summary.invested)) },
                     "Profit" to { ChangeText(p.summary.profit, decimals = 2, suffix = "", style = type.title.copy(fontWeight = FontWeight.SemiBold)) },
-                ),
+                ) + restarted?.summary?.shadow.let { shadow ->
+                    val s = restarted?.summary
+                    if (shadow == null || s == null) emptyList() else listOf<Pair<String, @Composable () -> Unit>>(
+                        "Same money in ${state.benchmark}" to { Big(money(shadow)) },
+                        "Ahead of it" to { ChangeText(s.ahead ?: 0.0, decimals = 2, suffix = "", style = type.title.copy(fontWeight = FontWeight.SemiBold)) },
+                        "Ahead, a year" to { s.aheadPp?.let { ChangeText(it * 100, decimals = 1, suffix = " pp", style = type.title.copy(fontWeight = FontWeight.SemiBold)) } ?: Big("—") },
+                    )
+                },
             )
             Text(
-                "Rebuilt from the journal's fills: the quantity held each day at that day's close. Time-weighted return leaves out when money went in; money-weighted rewards good timing.",
+                "Rebuilt from the journal's fills: the quantity held each day at that day's close. Time-weighted return leaves out when money went in; money-weighted rewards good timing. " +
+                    "The same money in ${state.benchmark}: every buy invested in it on its day, every sale taken out of it; a period starts with the value then as the first deposit.",
                 Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label,
             )
         }

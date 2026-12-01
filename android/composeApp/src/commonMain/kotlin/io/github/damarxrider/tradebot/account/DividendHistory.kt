@@ -72,7 +72,7 @@ private fun YearBars(bars: List<Triple<String, Double?, Double>>, every: Int = 1
 internal fun HistoryView(state: PortfolioState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val changes = state.shareChanges
+    val changes = state.historyChanges
     if (changes.isEmpty()) {
         Text(
             "The history rebuilds the shares you held on each ex-date from the dates of your transactions: share Scalable Capital's transaction export (web broker, Transactions, Export CSV) to tradebot, or use Import next to Scalable Capital on the Holdings tab.",

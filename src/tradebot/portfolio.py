@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -19,6 +20,27 @@ from tradebot.core.models import AssetClass, Position
 
 log = logging.getLogger(__name__)
 STABLECOINS = {"USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD"}
+
+#: what a holding is, for the allocation and the tables (#285): key -> label
+KINDS = {"stock": "Stocks", "etf": "ETFs and funds", "crypto": "Crypto"}
+_FUND_WORDS = re.compile(
+    # fund-only issuers; Amundi, Invesco, WisdomTree, Franklin are listed companies too (their funds
+    # say ETF or UCITS anyway)
+    r"\b(ETF|ETC|ETN|ETP|UCITS)\b|\((Acc|Dist)\)|\b(iShares|Vanguard|Xtrackers|SPDR|Lyxor|"
+    r"CoinShares|HANetf|Scalable MSCI)\b", re.IGNORECASE)
+
+
+def security_kind(asset_class: AssetClass, quote_type: str = "", name: str = "") -> str:
+    """``stock``, ``etf`` (ETFs, ETCs and funds) or ``crypto``: Yahoo's quote type when there is one,
+    else the name (Acc/Dist, UCITS, ETF/ETC/ETN, a fund issuer)."""
+    q = quote_type.upper()
+    if asset_class is AssetClass.CRYPTO or q == "CRYPTOCURRENCY":
+        return "crypto"
+    if q in ("ETF", "MUTUALFUND"):
+        return "etf"
+    if q == "EQUITY":
+        return "stock"
+    return "etf" if _FUND_WORDS.search(name or "") else "stock"
 
 
 @dataclass
@@ -35,6 +57,7 @@ class Holding:
     avg_cost: float | None
     dividends: DividendInfo
     asset_class: AssetClass
+    kind: str = "stock"  #: :data:`KINDS`: stock, etf or crypto
 
     @property
     def value(self) -> float:
@@ -91,8 +114,8 @@ class PortfolioSummary:
     def allocation(self, by: str = "symbol") -> pd.Series:
         """Weights by ``symbol`` or ``asset_class``."""
         s = pd.Series({h.symbol: h.value for h in self.holdings}, dtype=float)
-        if by == "asset_class":
-            s = pd.Series([h.value for h in self.holdings], index=[h.asset_class.value for h in self.holdings]).groupby(level=0).sum()
+        if by == "asset_class":  # stocks, ETFs and funds, crypto (#285)
+            s = pd.Series([h.value for h in self.holdings], index=[h.kind for h in self.holdings]).groupby(level=0).sum()
         total = s.sum()
         return (s / total).sort_values(ascending=False) if total else s
 
@@ -101,7 +124,7 @@ class PortfolioSummary:
         return pd.DataFrame(
             [
                 {
-                    "symbol": h.symbol, "quantity": h.quantity, "price": h.price, "value": h.value,
+                    "symbol": h.symbol, "type": KINDS.get(h.kind, h.kind), "quantity": h.quantity, "price": h.price, "value": h.value,
                     "weight": alloc.get(h.symbol, 0.0), "avg_cost": h.avg_cost,
                     "current_yield": h.current_yield, "annual_yield": h.annual_yield,
                     "yield_on_cost": h.yield_on_cost, "annual_income": h.annual_income,
@@ -130,6 +153,14 @@ def yf_dividends(symbol: str) -> DividendInfo:
     return DividendInfo(forward or trailing, trailing)
 
 
+def yf_describe(symbol: str) -> tuple[str, str]:
+    """(quote type, name) from the fundamentals cache (a day old at most)."""
+    from tradebot import fundamentals
+
+    f = fundamentals.load(symbol).fundamentals
+    return f.quote_type, f.name
+
+
 def price_symbol(position: Position) -> str:
     """Exchange balances report bare assets (``BTC``); price them against USDT."""
     if position.asset_class is AssetClass.CRYPTO and "/" not in position.symbol:
@@ -141,7 +172,10 @@ def build_portfolio(
     positions: list[Position],
     price: Callable[[str], float],
     dividends: Callable[[str], DividendInfo] = yf_dividends,
+    describe: Callable[[str], tuple[str, str]] | None = None,
 ) -> PortfolioSummary:
+    """``describe(symbol)`` -> (Yahoo's quote type, name) tells ETFs from stocks; without it a stock
+    holding counts as a stock (see :func:`security_kind`, :func:`yf_describe`)."""
     holdings = []
     for pos in positions:
         sym = price_symbol(pos)
@@ -155,5 +189,12 @@ def build_portfolio(
         except Exception as exc:
             log.warning("no dividend data for %s: %s", pos.symbol, exc)
             div = DividendInfo()
-        holdings.append(Holding(pos.symbol, pos.quantity, px, pos.avg_cost, div, pos.asset_class))
+        quote_type, name = "", ""
+        if describe is not None and pos.asset_class is AssetClass.STOCK:
+            try:
+                quote_type, name = describe(pos.symbol)
+            except Exception as exc:
+                log.warning("no description of %s: %s", pos.symbol, exc)
+        kind = security_kind(pos.asset_class, quote_type, name)
+        holdings.append(Holding(pos.symbol, pos.quantity, px, pos.avg_cost, div, pos.asset_class, kind))
     return PortfolioSummary(holdings)

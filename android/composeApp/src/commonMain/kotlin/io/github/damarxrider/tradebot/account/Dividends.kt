@@ -58,6 +58,33 @@ fun readDistributions(text: String?): List<Distribution> = if (text == null) emp
     }
 }.getOrDefault(emptyList())
 
+/** The realisations as stored: a JSON array of [day, isin, name, shares, proceeds, cost] (#282). */
+fun writeRealisations(list: List<Realisation>): String = buildJsonArray {
+    list.forEach { x ->
+        add(buildJsonArray {
+            add(JsonPrimitive(x.day.toString())); add(JsonPrimitive(x.isin)); add(JsonPrimitive(x.name))
+            add(JsonPrimitive(x.shares)); add(JsonPrimitive(x.proceeds)); add(JsonPrimitive(x.cost))
+        })
+    }
+}.toString()
+
+/** The stored realisations; none when nothing is stored or the text is unreadable. */
+fun readRealisations(text: String?): List<Realisation> = if (text == null) emptyList() else runCatching {
+    Json.parseToJsonElement(text).jsonArray.map { e ->
+        val a = (e as JsonArray).map { it.jsonPrimitive.content }
+        Realisation(Day.parse(a[0])!!, a[1], a[2], a[3].toDouble(), a[4].toDouble(), a[5].toDouble())
+    }
+}.getOrDefault(emptyList())
+
+/** Return since purchase (#282, desktop `ledger.TotalReturn`): the current gain, what sales realised, dividends after tax. */
+data class TotalReturn(val unrealised: Double, val realised: Double, val dividends: Double) {
+    val total: Double get() = unrealised + realised + dividends
+}
+
+/** [positions]: (value, cost) of each current holding whose cost is known. */
+fun totalReturn(positions: List<Pair<Double, Double>>, realisations: List<Realisation>, dividendsNet: Double): TotalReturn =
+    TotalReturn(positions.sumOf { it.first - it.second }, realisations.sumOf { it.gain }, dividendsNet)
+
 /** The share changes as stored: a JSON array of [day, isin, name, shares]. */
 fun writeShareChanges(list: List<ShareChange>): String = buildJsonArray {
     list.forEach { c ->
@@ -216,6 +243,15 @@ fun calendarRows(snaps: Map<String, Snapshot>, start: Day, end: Day, today: Day,
 
 /** Shares of a security bought (+) or sold (-), moved in or out, on a day. */
 data class ShareChange(val day: Day, val isin: String, val name: String, val shares: Double)
+
+/**
+ * The journal as a dated source (desktop `journal_changes`, #277): live fills of stocks as share changes keyed by
+ * their symbol, which is its own ticker. Paper and dry-run fills aren't owned shares, and crypto pairs pay nothing.
+ */
+fun journalChanges(fills: List<Fill>): List<ShareChange> = fills
+    .filter { it.mode == "live" && it.symbol.isNotBlank() && '/' !in it.symbol }
+    .map { f -> ShareChange(Day.ofMillis(f.time), f.symbol, f.symbol, if (f.side == "buy") f.amount else -f.amount) }
+    .sortedBy { it.day }
 
 /** The dated share changes of an export's executed rows, oldest first: every security ever held, sold ones too. */
 fun shareChanges(rows: List<ScalableRow>): List<ShareChange> = rows.mapNotNull { r ->

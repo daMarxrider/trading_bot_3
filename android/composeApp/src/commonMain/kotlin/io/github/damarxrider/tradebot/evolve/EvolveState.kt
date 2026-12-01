@@ -24,8 +24,24 @@ enum class EvolveEffort(val label: String) {
 }
 
 /** The Evolve page (desktop #83): setup (A), the running search (B), its result (C). */
-class EvolveState(private val market: MarketData, store: KeyValueStore) {
+class EvolveState(private val market: MarketData, private val store: KeyValueStore) {
     val saved = EvolvedStore(store)
+
+    /** The result's equity on a log scale; remembered (desktop `evolve.log`). */
+    var logScale by mutableStateOf(store.get(KEY_LOG) == "1")
+        private set
+
+    fun chooseLog(on: Boolean) {
+        logScale = on
+        store.put(KEY_LOG, if (on) "1" else "0")
+    }
+
+    /** The candles the last run evolved on, by symbol: the result's baselines (buy and hold, monthly investing). */
+    var frames by mutableStateOf<Map<String, io.github.damarxrider.tradebot.indicators.Ohlc>>(emptyMap())
+        private set
+
+    /** The symbol whose equity the result shows (several evolved together). */
+    var shownSymbol by mutableStateOf<String?>(null)
 
     var symbol by mutableStateOf("BTC/USDT")
     var timeframe by mutableStateOf(Timeframe.D1)
@@ -122,6 +138,7 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
                 "Evolving needs at least 100 candles per symbol: " + problems.entries.joinToString("; ") { "${it.key}: ${it.value}" }
             }
             autoReport = emptyList()
+            this.frames = frames
             var s = settings(frames.values.maxOf { it.size }, frames.size)
             if (effort == EvolveEffort.AutoGood || effort == EvolveEffort.AutoBest) {
                 val level = if (effort == EvolveEffort.AutoGood) "good" else "best"
@@ -164,4 +181,8 @@ class EvolveState(private val market: MarketData, store: KeyValueStore) {
         val r = result ?: throw IllegalArgumentException("Nothing to save yet.")
         saved.save(name.trim(), r.program, fromScratch, description.trim())
     }.exceptionOrNull()?.message
+
+    companion object {
+        const val KEY_LOG = "evolve.log"
+    }
 }

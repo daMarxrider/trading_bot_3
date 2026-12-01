@@ -27,7 +27,8 @@ enum class ManualBroker(val id: String, val title: String) { Scalable("scalable"
 /** Where a broker's holdings came from at the last load. */
 data class BrokerSync(val title: String, val text: String, val failed: Boolean)
 
-enum class Period(val label: String, val days: Int?) { M1("1M", 30), M3("3M", 91), Ytd("YTD", null), Y1("1Y", 365), All("All", null) }
+/** The performance periods; [key] is the desktop's `period_start` name, so both apps start on the same day (#276). */
+enum class Period(val label: String, val key: String) { M1("1M", "1m"), M3("3M", "3m"), Ytd("YTD", "ytd"), Y1("1Y", "1y"), All("All", "all") }
 
 /** The Portfolio page (desktop #169 + `build_portfolio`): holdings across brokers, allocation, performance. */
 class PortfolioState(
@@ -62,6 +63,16 @@ class PortfolioState(
         private set
     var perfError by mutableStateOf<String?>(null)
         private set
+
+    /** The last analysis's fills, closes and benchmark, so a period restarts without loading again. */
+    private var inputs: Triple<List<Fill>, Map<String, Closes>, Closes?>? = null
+
+    /** The performance restarted at [period]'s first day (desktop `performance(start=…)`, #276); null before analysing. */
+    fun performanceFor(period: Period): Performance? {
+        val p = perf ?: return null
+        val (fills, closes, bench) = inputs ?: return p
+        return performance(fills, closes, bench, periodStart(period.key, p.history.days.last())) ?: p
+    }
     var risk by mutableStateOf<List<RiskShare>?>(null)
         private set
     var targets by mutableStateOf(store.get(KEY_TARGETS).orEmpty())
@@ -85,9 +96,33 @@ class PortfolioState(
     var historySnapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
         private set
 
-    /** ISIN -> ticker, as the import found or the user typed them. */
-    fun tickersOf(isins: Collection<String>): Map<String, String> =
-        isins.mapNotNull { i -> store.get("isin.$i")?.takeIf { it.isNotBlank() }?.let { i to it } }.toMap()
+    /** The history's share changes: the import's and the journal's live stock fills (#277), oldest first. */
+    val historyChanges: List<ShareChange> get() = (shareChanges + journalChanges(journal.fills("live"))).sortedBy { it.day }
+
+    /** ISIN -> ticker, as the import found or the user typed them; a journal symbol is its own ticker. */
+    fun tickersOf(isins: Collection<String>): Map<String, String> {
+        val journalSymbols = journalChanges(journal.fills("live")).map { it.isin }.toSet()
+        return isins.mapNotNull { i ->
+            (store.get("isin.$i")?.takeIf { it.isNotBlank() } ?: i.takeIf { it in journalSymbols })?.let { i to it }
+        }.toMap()
+    }
+
+    /** What sales realised, from the transaction export (#282). */
+    var realisations by mutableStateOf(readRealisations(store.get(KEY_REALISED)))
+        private set
+
+    fun saveRealisations(list: List<Realisation>) {
+        realisations = list
+        store.put(KEY_REALISED, writeRealisations(list))
+    }
+
+    /** Total return since purchase, or null without the dated transactions (realised gains need them). */
+    val totalReturn: TotalReturn?
+        get() {
+            val s = summary ?: return null
+            if (shareChanges.isEmpty()) return null
+            return totalReturn(s.holdings.mapNotNull { h -> h.cost?.let { h.value to it } }, realisations, distributions.sumOf { it.net })
+        }
 
     fun saveShareChanges(list: List<ShareChange>) {
         shareChanges = list
@@ -183,6 +218,7 @@ class PortfolioState(
                     q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
                 },
                 dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
+                describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
             )
             summary = s
             missing = miss
@@ -191,7 +227,7 @@ class PortfolioState(
                 s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
                     .map { sym -> async { sym to f.load(sym) } }.awaitAll().toMap() // cached a day: loaded above for the dividends
             }
-            val held = tickersOf(shareChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            val held = tickersOf(historyChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
             historySnapshots = if (f == null) emptyMap() else coroutineScope {
                 held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
             }
@@ -216,6 +252,7 @@ class PortfolioState(
         val closes = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
         val bench = dailyCloses(benchmark)
         perf = if (fills.isEmpty()) null else performance(fills, closes, bench)
+        inputs = Triple(fills, closes, bench)
         if (fills.isEmpty()) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
         val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
@@ -239,6 +276,7 @@ class PortfolioState(
         const val KEY_TARGETS = "portfolio.targets"
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"
         const val KEY_CHANGES = "portfolio.changes.scalable"
+        const val KEY_REALISED = "portfolio.realised.scalable"
 
         /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
         fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol

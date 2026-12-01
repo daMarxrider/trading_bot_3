@@ -18,6 +18,9 @@ import kotlin.time.Clock
 /** At most this many candle requests at once, so a 50-symbol universe doesn't hammer Yahoo or Binance. */
 const val SCREEN_CONCURRENCY = 6
 
+/** Daily history per symbol, as the desktop screener loads it. */
+const val SCREEN_DAYS = 420L
+
 enum class ResultsView { List, Table }
 
 /** Where a run stands: [done] of [total] symbols fetched, [failed] of them without data. */
@@ -120,7 +123,10 @@ class ScreenerState(
                     launch {
                         val row = gate.withPermit {
                             try {
-                                screenRow(symbol, market.candles(symbol, Timeframe.D1))
+                                // the desktop's 420 days (#286): RSI and ATR smooth over the history they get
+                                val candles = market.candles(symbol, Timeframe.D1)
+                                val since = (candles.lastOrNull()?.time ?: 0L) - SCREEN_DAYS * 86_400_000L
+                                screenRow(symbol, candles.filter { it.time >= since })
                             } catch (e: MarketDataException) {
                                 null // the desktop skips a symbol without data too; the count shows how many
                             } catch (e: IllegalArgumentException) {

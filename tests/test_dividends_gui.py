@@ -53,6 +53,7 @@ def make_view(tmp_path, monkeypatch, theme="graphite", transactions=True):
     monkeypatch.setattr(fund, "load_many",
                         lambda symbols, *a, **k: {s: SNAPS[s] for s in symbols if s in SNAPS})
     monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: {"US0000000001": ["ACME"]}.get(i, []))
+    monkeypatch.setattr(isin_mod, "openfigi_listings", lambda isins: {})
     themes = ThemeManager(user_dir=tmp_path / "themes")
     themes.apply(theme)
     v = PortfolioView(object(), themes)
@@ -192,6 +193,52 @@ def test_the_history_and_growth_pages_fit(app, tmp_path, monkeypatch, theme, siz
             for b in d.views.buttons() + d.growth.period.buttons():
                 if b.isVisible():
                     assert_usable(b)
+    finally:
+        v.close()
+        v.deleteLater()
+
+
+def test_total_return_since_purchase_adds_open_sold_and_dividends(app, tmp_path, monkeypatch):
+    from tradebot.brokers.scalable_csv import parse_scalable
+    from tradebot.dividends import distributions
+    from tradebot.ledger import Ledger
+
+    v = make_view(tmp_path, monkeypatch)
+    try:
+        rows = parse_scalable(EXPORT + TRADES.split("\n", 1)[1])
+        realised = Ledger(rows).realised
+        dividends = sum(d.net for d in distributions(rows))
+        # open: ACME 10 x (50 - 40) and BTC 0.1 x (90,000 - 80,000)
+        total = 100.0 + 1000.0 + realised + dividends
+        kpi = v.kpis["total"]
+        assert f"{total:+,.2f}" in kpi.value.text()
+        assert ("▲" if total > 0 else "▼") in kpi.value.text()
+        assert f"{1100:+,.0f} open" in kpi.note.text()
+        assert f"{realised:+,.0f} sold" in kpi.note.text()
+    finally:
+        v.deleteLater()
+
+
+def test_total_return_needs_the_transactions(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch, transactions=False)
+    try:
+        assert "needs the transactions CSV" in v.kpis["total"].note.text()
+    finally:
+        v.deleteLater()
+
+
+@pytest.mark.parametrize("theme", ["graphite", "paper"])
+@pytest.mark.parametrize("size", [(1440, 900), (1024, 640)])
+def test_the_holdings_kpis_fit(app, tmp_path, monkeypatch, theme, size):
+    v = make_view(tmp_path, monkeypatch, theme)
+    try:
+        v.resize(size[0] - 192, size[1])
+        v.show()
+        app.processEvents()
+        for k in v.kpis.values():
+            for label in (k.label, k.value, k.note):
+                if label is not None:
+                    assert label.width() >= label.sizeHint().width(), label.text()
     finally:
         v.close()
         v.deleteLater()

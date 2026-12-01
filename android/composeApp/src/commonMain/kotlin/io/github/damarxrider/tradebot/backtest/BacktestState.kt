@@ -77,6 +77,15 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     /** Saved combos, registered as strategies before anything looks one up. */
     val combos = ComboStore(store).also { it.loadAll() }
 
+    /** The report's equity on a log scale; remembered (desktop `backtest.log`, #76). */
+    var logScale by mutableStateOf(store.get(KEY_LOG) == "1")
+        private set
+
+    fun chooseLog(on: Boolean) {
+        logScale = on
+        store.put(KEY_LOG, if (on) "1" else "0")
+    }
+
     // -- the custom combo's rules (desktop's combo builder, #22) and the pool's members (#21) -----------------
     var comboEntry by mutableStateOf(store.get(KEY_COMBO_ENTRY) ?: "rsi_threshold & close > sma(200)")
         private set
@@ -460,6 +469,7 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
 
     companion object {
         const val CAPITAL = 10_000.0
+        const val KEY_LOG = "backtest.log"
 
         /** The longest backtest: 5,000 candles (about 13 years of daily crypto), a few seconds to load and run. */
         const val HISTORY_BARS = 5_000

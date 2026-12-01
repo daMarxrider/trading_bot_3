@@ -125,6 +125,11 @@ fun parseScalable(text: String): List<ScalableRow> {
     }
 }
 
+/** A sale: shares sold, proceeds after the fee, and the moving-average cost they leave with (desktop `ledger.Realisation`, #282). */
+data class Realisation(val day: io.github.damarxrider.tradebot.data.Day, val isin: String, val name: String, val shares: Double, val proceeds: Double, val cost: Double) {
+    val gain: Double get() = proceeds - cost
+}
+
 /** One position rebuilt from the trades: quantity and average cost per share (fees included), by moving average. */
 data class RebuiltHolding(val isin: String, val name: String, val assetType: String, val quantity: Double, val avgCost: Double?, val currency: String)
 
@@ -139,7 +144,13 @@ class ScalableImport(val rows: List<ScalableRow>) {
     val firstTime: Long? = executed.minOfOrNull { it.time }
     val lastTime: Long? = executed.maxOfOrNull { it.time }
 
-    val holdings: List<RebuiltHolding> by lazy {
+    val holdings: List<RebuiltHolding> get() = rebuilt.first
+
+    /** What each sale realised, oldest first: proceeds after the fee minus the average cost of the shares sold. */
+    val realisations: List<Realisation> get() = rebuilt.second
+
+    private val rebuilt: Pair<List<RebuiltHolding>, List<Realisation>> by lazy {
+        val sales = mutableListOf<Realisation>()
         class Acc(val name: String, val assetType: String, val currency: String) {
             var qty = 0.0
             var cost = 0.0
@@ -186,6 +197,10 @@ class ScalableImport(val rows: List<ScalableRow>) {
                 Effect.Sell, Effect.TransferOut -> {
                     val avg = if (a.qty > 0) a.cost / a.qty else 0.0
                     val q = minOf(shares, a.qty)
+                    if (e == Effect.Sell && q > 0) {
+                        val proceeds = (abs(r.amount ?: 0.0) - abs(r.fee ?: 0.0)) * q / shares
+                        sales += Realisation(io.github.damarxrider.tradebot.data.Day.ofMillis(r.time), r.isin, r.description, q, proceeds, avg * q)
+                    }
                     a.cost -= avg * q
                     a.qty -= q
                     if (e == Effect.TransferOut) {
@@ -199,7 +214,7 @@ class ScalableImport(val rows: List<ScalableRow>) {
         }
         acc.filterValues { it.qty > 1e-9 }.map { (isin, a) ->
             RebuiltHolding(isin, a.name, a.assetType, a.qty, if (a.costKnown && a.qty > 0) a.cost / a.qty else null, a.currency)
-        }.sortedBy { it.name.lowercase() }
+        }.sortedBy { it.name.lowercase() } to sales.toList()
     }
 }
 
