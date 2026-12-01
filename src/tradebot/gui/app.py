@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from tradebot import __version__
+from tradebot import __version__, updater
 from tradebot.config import Settings, config_path, load_config, save_config_value, watchlist
 from tradebot.algorithms.combo import load_combos
 from tradebot.core.registry import load_plugins
@@ -49,6 +49,7 @@ from tradebot.live.risk import kill_active, set_kill
 from tradebot.gui import blur
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
 from tradebot.gui.touch import has_touchscreen
+from tradebot.gui.updates import UpdateBanner, check_enabled
 from tradebot.gui.scanner import ScannerView
 from tradebot.gui.views import BacktestView, NewsView, PortfolioView, ScreenerView
 from tradebot.gui.symbol_dialog import SymbolContext
@@ -202,6 +203,9 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         self.kill_banner = self._build_kill_banner()
         right.addWidget(self.kill_banner)
+        self.update_banner = UpdateBanner()  # a newer release (#302); hidden until one is found
+        self.update_banner.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        right.addWidget(self.update_banner)
         right.addWidget(self.stack, 1)
         lay.addLayout(right, 1)
         self.setCentralWidget(root)
@@ -294,6 +298,7 @@ class MainWindow(QMainWindow):
             dialog.theme_chosen.connect(self._theme_chosen)
             dialog.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
             dialog.cache_changed.connect(self._cache_changed)
+            dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)
@@ -347,6 +352,8 @@ def app_icon() -> QIcon:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if updater.apply_pending():  # a downloaded update (#302): swapped in before anything loads from the install
+        updater.restart()
     quiet_yfinance()
     load_plugins()
     load_combos()
@@ -363,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow(themes, config.get("theme", "graphite"), Settings(), opengl=bool(config.get("gpu_rendering", False)),
                         glass_blur=blur.wants_blur(config))
     window.show()
+    if getattr(sys, "frozen", False) and check_enabled():  # a source install's version number says nothing (#302)
+        QTimer.singleShot(3000, window.update_banner.check)  # in the background, after the window is up
     window.alert_watcher.start()  # price/indicator alerts and scheduled scans while the app is open (#156)
     return app.exec()
 

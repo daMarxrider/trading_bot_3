@@ -130,3 +130,27 @@ class OpenFigiClient(private val http: HttpClient, private val url: String = "ht
             EURO_VENUES.flatMap { (code, suffix) -> listings.filter { it.first == code }.map { it.second + suffix } }.distinct()
     }
 }
+
+/** A listing whose last day is older than the newest candidate's by more than this is not current (#309). */
+const val CURRENT_DAYS = 10
+
+/** A history starting this many days after the first trade still covers it (weekends, the order). */
+const val COVER_DAYS = 5
+
+/** Venues whose history is looked at per security, best first. */
+const val MAX_CANDIDATES = 8
+
+/**
+ * The listing to price a security with (desktop `isin.pick_by_history`): among the [candidates] (best venue first) with a price
+ * history in [spans] (first and last epoch day), the first that covers [firstTrade] and is still current (its last day within
+ * [CURRENT_DAYS] of the newest candidate's); when none covers it, the current one with the longest history. Null when no candidate has
+ * any history. A thin listing with a quote but a chart of one day is not chosen over one with the years before.
+ */
+fun pickByHistory(candidates: List<String>, firstTrade: Long, spans: Map<String, Pair<Long, Long>>): String? {
+    val have = candidates.take(MAX_CANDIDATES).filter { it in spans }
+    if (have.isEmpty()) return null
+    val newest = have.maxOf { spans.getValue(it).second }
+    val current = have.filter { spans.getValue(it).second >= newest - CURRENT_DAYS }
+    return current.firstOrNull { spans.getValue(it).first <= firstTrade + COVER_DAYS }
+        ?: current.minWithOrNull(compareBy({ spans.getValue(it).first }, { candidates.indexOf(it) }))
+}
