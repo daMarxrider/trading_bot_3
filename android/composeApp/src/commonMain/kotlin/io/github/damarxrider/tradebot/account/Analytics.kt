@@ -16,9 +16,17 @@ typealias Closes = List<Pair<Long, Double>>
 
 private fun dayOf(millis: Long): Long = Day.ofMillis(millis).epochDay.toLong()
 
-/** Money paid in (+) or taken out (−) per day: a buy is amount × price + fee, a sell −(proceeds − fee). */
-fun cashFlows(fills: List<Fill>): Map<Long, Double> {
+/**
+ * Money paid in (+) or taken out (−) per day. Without a [cash] ledger a buy is amount × price + fee paid in and a sell
+ * −(proceeds − fee). With one ([accountInputs]) only its external entries are flows, the deposits and withdrawals: money moving
+ * between cash and securities inside the account is not performance and not a flow (#309).
+ */
+fun cashFlows(fills: List<Fill>, cash: List<CashEntry>? = null): Map<Long, Double> {
     val rows = sortedMapOf<Long, Double>()
+    if (cash != null) {
+        for (c in cash) if (c.external) rows[dayOf(c.time)] = (rows[dayOf(c.time)] ?: 0.0) + c.amount
+        return rows
+    }
     for (f in fills) {
         val gross = f.amount * f.price
         val flow = if (f.side == "buy") gross + f.fee else -(gross - f.fee)
@@ -31,36 +39,112 @@ fun cashFlows(fills: List<Fill>): Map<Long, Double> {
 /** The last close per UTC day. */
 fun daily(close: Closes): Map<Long, Double> = sortedMapOf<Long, Double>().also { m -> close.forEach { (t, c) -> m[dayOf(t)] = c } }
 
-/** Daily value per held symbol and in total, from the first fill to the last close (desktop `value_history`). */
-class ValueHistory(val days: List<Long>, val bySymbol: Map<String, DoubleArray>, val total: DoubleArray)
+/** A close older than this many days at the end of the history is flagged as stale (weekends and holidays carry without a flag). */
+const val STALE_DAYS = 5
 
-fun valueHistory(fillsIn: List<Fill>, closes: Map<String, Closes>, end: Long? = null): ValueHistory? {
-    val fills = fillsIn.filter { closes[it.symbol]?.isNotEmpty() == true }
-    if (fills.isEmpty()) return null
-    val start = fills.minOf { dayOf(it.time) }
-    val dailies = fills.map { it.symbol }.distinct().associateWith { daily(closes.getValue(it)) }
-    val last = dailies.values.maxOf { it.keys.last() }
-    val stop = end?.let { dayOf(it) } ?: maxOf(last, start)
-    val days = (start..stop).toList()
+/**
+ * Daily value per held symbol and in total, from the first event to the last close (desktop `value_history`). [cash] is the
+ * cash balance per day when a cash ledger was given (it is part of [total]). [tradePriced] are the held symbols valued at their last
+ * trade price on the last day, [stale] those whose last close is older than [STALE_DAYS], [unpriced] those without any price.
+ */
+class ValueHistory(
+    val days: List<Long>, val bySymbol: Map<String, DoubleArray>, val total: DoubleArray,
+    val cash: DoubleArray? = null,
+    val tradePriced: List<String> = emptyList(), val stale: List<String> = emptyList(), val unpriced: List<String> = emptyList(),
+) {
+    /** The same history from day [i0] on. */
+    fun from(i0: Int): ValueHistory = ValueHistory(
+        days.drop(i0), bySymbol.mapValues { it.value.copyOfRange(i0, it.value.size) }, total.copyOfRange(i0, total.size),
+        cash?.copyOfRange(i0, cash.size), tradePriced, stale, unpriced,
+    )
+}
+
+/** The last trade price per day of one symbol. */
+private fun tradePrices(fills: List<Fill>): Map<Long, Double> {
+    val m = sortedMapOf<Long, Double>()
+    fills.sortedBy { it.time }.forEach { m[dayOf(it.time)] = it.price }
+    return m
+}
+
+/**
+ * The price per day of [days] and whether it is a trade price: the latest close on or before the day, or the last trade price
+ * when that is newer (or no close exists yet): a thin listing with a single close on the last day is worth its trade price
+ * before it, not nothing. Days before the first price take it. Null without any price (desktop `price_series`).
+ */
+fun priceSeries(close: Closes?, trades: Map<Long, Double>?, days: List<Long>): Pair<DoubleArray, BooleanArray>? {
+    val obs = sortedMapOf<Long, Pair<Double, Boolean>>()
+    trades?.forEach { (d, p) -> obs[d] = p to true }
+    close?.let { c -> daily(c).forEach { (d, p) -> obs[d] = p to false } } // a close beats a trade price of the same day
+    if (obs.isEmpty()) return null
+    val keys = obs.keys.toList()
+    var k = 0
+    var cur = obs.getValue(keys.first())
+    val px = DoubleArray(days.size)
+    val fromTrade = BooleanArray(days.size)
+    for (i in days.indices) {
+        while (k < keys.size && keys[k] <= days[i]) { cur = obs.getValue(keys[k]); k++ }
+        px[i] = cur.first
+        fromTrade[i] = cur.second
+    }
+    return px to fromTrade
+}
+
+/** The cash account's balance at the end of every day of [days]. */
+fun cashBalance(cash: List<CashEntry>, days: List<Long>): DoubleArray {
+    val steps = sortedMapOf<Long, Double>()
+    cash.forEach { steps[dayOf(it.time)] = (steps[dayOf(it.time)] ?: 0.0) + it.amount }
+    val keys = steps.keys.toList()
+    var k = 0
+    var bal = 0.0
+    return DoubleArray(days.size) { i ->
+        while (k < keys.size && keys[k] <= days[i]) { bal += steps.getValue(keys[k]); k++ }
+        bal
+    }
+}
+
+/**
+ * Daily value per held symbol (and the cash account), from the first event to [end] (default: the last close or event). A
+ * symbol without a usable close on a day is valued at its last trade price (never dropped, never zero); one without any price
+ * is 0 and named in [ValueHistory.unpriced] (desktop `value_history`, #309).
+ */
+fun valueHistory(
+    fills: List<Fill>, closes: Map<String, Closes>, end: Long? = null,
+    moves: List<Move> = emptyList(), cash: List<CashEntry>? = null,
+): ValueHistory? {
+    val dayList = fills.map { dayOf(it.time) } + moves.map { dayOf(it.time) } + cash.orEmpty().map { dayOf(it.time) }
+    if (dayList.isEmpty()) return null
+    val held = (fills.map { it.symbol } + moves.map { it.symbol }).toSortedSet()
+    val start = dayList.min()
+    val lasts = held.mapNotNull { s -> closes[s]?.takeIf { it.isNotEmpty() }?.let { daily(it).keys.last() } }
+    val stop = end?.let { dayOf(it) } ?: (lasts + dayList).max()
+    val days = (start..maxOf(stop, start)).toList()
+    val trades = fills.groupBy { it.symbol }.mapValues { tradePrices(it.value) }
     val bySymbol = sortedMapOf<String, DoubleArray>()
-    for ((sym, d) in dailies) {
-        val moves = sortedMapOf<Long, Double>()
-        fills.filter { it.symbol == sym }.forEach { f -> moves[dayOf(f.time)] = (moves[dayOf(f.time)] ?: 0.0) + (if (f.side == "buy") 1 else -1) * f.amount }
-        var q = 0.0
-        var px = Double.NaN
-        val keys = d.keys.toList()
+    val openAtEnd = mutableListOf<String>()
+    val tradePriced = mutableListOf<String>()
+    val unpriced = mutableListOf<String>()
+    for (sym in held) {
+        val steps = sortedMapOf<Long, Double>()
+        fills.filter { it.symbol == sym }.forEach { f -> steps[dayOf(f.time)] = (steps[dayOf(f.time)] ?: 0.0) + (if (f.side == "buy") 1 else -1) * f.amount }
+        moves.filter { it.symbol == sym }.forEach { m -> steps[dayOf(m.time)] = (steps[dayOf(m.time)] ?: 0.0) + m.amount }
+        val keys = steps.keys.toList()
         var k = 0
-        // closes on or before the first day carry in (desktop: reindex on the union, then ffill)
-        while (k < keys.size && keys[k] < start) { px = d.getValue(keys[k]); k++ }
-        bySymbol[sym] = DoubleArray(days.size) { i ->
-            val day = days[i]
-            moves[day]?.let { q += it }
-            while (k < keys.size && keys[k] <= day) { px = d.getValue(keys[k]); k++ }
-            q * px
+        var q = 0.0
+        val qty = DoubleArray(days.size) { i ->
+            while (k < keys.size && keys[k] <= days[i]) { q += steps.getValue(keys[k]); k++ }
+            q
+        }
+        val priced = priceSeries(closes[sym], trades[sym], days)
+        bySymbol[sym] = if (priced == null) DoubleArray(days.size) else DoubleArray(days.size) { i -> qty[i] * priced.first[i] }
+        if (qty.last() > 1e-9) {
+            openAtEnd += sym
+            if (priced == null) unpriced += sym else if (priced.second.last()) tradePriced += sym
         }
     }
-    val total = DoubleArray(days.size) { i -> bySymbol.values.sumOf { v -> v[i].takeIf { !it.isNaN() } ?: 0.0 } }
-    return ValueHistory(days, bySymbol, total)
+    val cashLine = cash?.let { cashBalance(it, days) }
+    val total = DoubleArray(days.size) { i -> bySymbol.values.sumOf { v -> v[i].takeIf { !it.isNaN() } ?: 0.0 } + (cashLine?.get(i) ?: 0.0) }
+    val stale = openAtEnd.filter { s -> closes[s]?.isNotEmpty() == true && days.last() - daily(closes.getValue(s)).keys.last() > STALE_DAYS }
+    return ValueHistory(days, bySymbol, total, cashLine, tradePriced, stale, unpriced)
 }
 
 /** Cumulative time-weighted return per day: day t is (V_t − F_t) / V_{t−1} − 1, so deposits don't count as gains. */
@@ -106,6 +190,8 @@ class PerformanceSummary(
     /** The same money in the benchmark (#276): its value, money-weighted return, and how far the portfolio is ahead. */
     val shadow: Double? = null, val shadowMwr: Double? = null, val shadowMwrAnnual: Double? = null,
     val ahead: Double? = null, val aheadPp: Double? = null,
+    /** The cash account's end balance (null without a cash ledger) and what was valued at a trade price, stale or not at all (#309). */
+    val cash: Double? = null, val tradePriced: List<String> = emptyList(), val stale: List<String> = emptyList(), val unpriced: List<String> = emptyList(),
 )
 
 class Performance(
@@ -158,14 +244,17 @@ fun periodStart(name: String, endDay: Long): Long? {
  * The portfolio's performance from the journal's fills, against a benchmark (desktop `performance`). [startDay] (a
  * period's first day) restarts it there: the value on the day before is the first deposit, into both.
  */
-fun performance(fills: List<Fill>, closes: Map<String, Closes>, benchmark: Closes? = null, startDay: Long? = null): Performance? {
-    val full = valueHistory(fills, closes) ?: return null
-    var flows: Map<Long, Double> = cashFlows(fills.filter { closes[it.symbol]?.isNotEmpty() == true })
+fun performance(
+    fills: List<Fill>, closes: Map<String, Closes>, benchmark: Closes? = null, startDay: Long? = null,
+    moves: List<Move> = emptyList(), cash: List<CashEntry>? = null,
+): Performance? {
+    val full = valueHistory(fills, closes, moves = moves, cash = cash) ?: return null
+    var flows: Map<Long, Double> = cashFlows(fills, cash)
     var h = full
     if (startDay != null && startDay > full.days.first()) {
         val i0 = full.days.indexOfFirst { it >= startDay }
         if (i0 < 0) return null
-        h = ValueHistory(full.days.drop(i0), full.bySymbol.mapValues { it.value.copyOfRange(i0, it.value.size) }, full.total.copyOfRange(i0, full.total.size))
+        h = full.from(i0)
         val opening = if (i0 > 0) full.total[i0 - 1] else 0.0
         val kept = flows.filterKeys { it >= h.days.first() }.toSortedMap()
         if (opening != 0.0) kept[h.days.first()] = (kept[h.days.first()] ?: 0.0) + opening
@@ -185,6 +274,7 @@ fun performance(fills: List<Fill>, closes: Map<String, Closes>, benchmark: Close
     val summary = PerformanceSummary(
         endValue, invested, endValue - invested, twr.last(), mwr, annual, b, b?.let { twr.last() - it },
         sv, sMwr, sAnnual, sv?.let { endValue - it }, aheadPp,
+        full.cash?.last(), full.tradePriced, full.stale, full.unpriced,
     )
     return Performance(h, twr, bench, summary, shadow)
 }

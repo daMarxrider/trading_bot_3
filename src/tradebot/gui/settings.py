@@ -478,6 +478,27 @@ class SettingsDialog(QDialog):
         self._save_notify(kind, "events", chosen)
 
     # -- Data & cache ----------------------------------------------------------------------------
+    def _portfolio_prices_box(self) -> QGroupBox:
+        """How the portfolio page prices holdings (#309)."""
+        box = QGroupBox("Portfolio prices")
+        lay = QVBoxLayout(box)
+        self.etps_by_coin = QCheckBox("Price crypto ETPs by the coin itself")
+        self.etps_by_coin.setChecked(bool(load_config().get("portfolio", {}).get("etps_by_coin", False)))
+        self.etps_by_coin.toggled.connect(self._save_etps_by_coin)
+        lay.addWidget(self.etps_by_coin)
+        lay.addWidget(QLabel("Values a physically backed crypto product at the coin's price times the coin per "
+                             "share (derived from both prices, falling with the fee) instead of the product's own "
+                             "quote. The coin trades around the clock and has a longer history. Products that "
+                             "don't name exactly one coin keep their own price, and the page says so.",
+                             objectName="Muted", wordWrap=True))
+        return box
+
+    def _save_etps_by_coin(self, on: bool):
+        if save_config_value("etps_by_coin", on, table="portfolio"):
+            self.message.emit(f"Crypto ETPs priced {'by the coin' if on else 'by their own quote'}")
+        else:
+            self.message.emit(f"Setting not saved: couldn't write {config_path()}")
+
     def _cache_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -499,6 +520,8 @@ class SettingsDialog(QDialog):
         self.cache_max.editingFinished.connect(self._save_cache_max)
         form.addRow("Maximum size", self.cache_max)
         lay.addWidget(box)
+
+        lay.addWidget(self._portfolio_prices_box())
 
         box = QGroupBox("Cached data")
         form = QFormLayout(box)

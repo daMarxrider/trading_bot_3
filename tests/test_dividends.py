@@ -65,16 +65,17 @@ def test_only_executed_cash_distributions_count_as_received():
         date(2024, 12, 16),
     ]
     last = d[-1]
-    assert (last.gross, last.tax, last.net) == (1234.5, 185.18, pytest.approx(1049.32))
+    # the booked amount is what was paid out; the tax was taken before it (a reinvestment buys exactly it)
+    assert (last.net, last.tax, last.gross) == (1234.5, 185.18, pytest.approx(1234.5 + 185.18))
 
 
 def test_received_is_summed_by_year_month_and_holding():
     d = dv.distributions(parse_scalable(EXPORT))
     years = dv.received_by(d, "year")
     assert [(r.key, r.count) for r in years] == [("2023", 1), ("2024", 4)]
-    assert years[1].gross == pytest.approx(40 + 40 + 10 + 1234.5)
+    assert years[1].net == pytest.approx(40 + 40 + 10 + 1234.5)
     assert years[1].tax == pytest.approx(6 + 6 + 185.18)
-    assert years[1].net == pytest.approx(years[1].gross - years[1].tax)
+    assert years[1].gross == pytest.approx(years[1].net + years[1].tax)
     assert [r.key for r in dv.received_by(d, "month")] == [
         "2023-12",
         "2024-06",
@@ -250,7 +251,7 @@ def test_the_dividends_command_shows_income_received_and_upcoming(config, tmp_pa
     out = CliRunner().invoke(app, ["dividends", "--by", "year"], terminal_width=200)
     assert out.exit_code == 0, out.output
     assert "ACME" in out.output and "10.00" in out.output, "income per year: 10 shares x 1.0"
-    assert "2024" in out.output and "1,324.50" in out.output, "the year's gross received"
+    assert "2024" in out.output and "1,324.50" in out.output, "the year's net received (the amount booked)"
     assert out.output.count(f"{soon:%Y-%m-%d}") == 2, "in full in the income table and upcoming"
     assert "3.00" in out.output, "expected: 10 x 0.3"
     assert CliRunner().invoke(app, ["dividends", "--by", "week"]).exit_code != 0
@@ -278,11 +279,11 @@ def test_calendar_dividends_lists_the_watchlist_stocks_dates(config, monkeypatch
 
 def test_received_so_far_compares_the_same_days_of_last_year():
     d = dv.distributions(parse_scalable(EXPORT))
-    # to 16 Sep 2024: D2 (34.00) and D3 (34.00);
+    # to 16 Sep 2024: D2 (40.00) and D3 (40.00), the amounts booked;
     # the year before to 16 Sep 2023: nothing (D1 is in December)
-    assert dv.received_so_far(d, date(2024, 9, 16)) == (pytest.approx(68.0), 0.0)
+    assert dv.received_so_far(d, date(2024, 9, 16)) == (pytest.approx(80.0), 0.0)
     now, before = dv.received_so_far(d, date(2024, 12, 31))
-    assert now == pytest.approx(34 + 34 + 10 + 1234.5 - 185.18) and before == pytest.approx(29.75)
+    assert now == pytest.approx(40 + 40 + 10 + 1234.5) and before == pytest.approx(35)
     assert dv.received_so_far(d, date(2024, 2, 29)) == (0.0, 0.0)  # a leap day compares with 28 Feb
 
 
@@ -316,7 +317,7 @@ def test_entitlements_follow_the_shares_held_on_each_ex_date_including_sold_ones
     assert dv.unresolved(ch, {"US0000000001": "ACME"}, snaps) == ["Other Co"]
     rows = dv.history(ents, dv.distributions(parse_scalable(EXPORT)))
     assert [(r.year, round(r.entitled, 2)) for r in rows] == [(2023, 0.0), (2024, 62.0)]
-    assert rows[1].received_gross == pytest.approx(40 + 40 + 10 + 1234.5)
+    assert rows[1].received_net == pytest.approx(40 + 40 + 10 + 1234.5)
 
 
 def yearly(first, values, symbol="ACME"):
@@ -414,7 +415,7 @@ def test_isin_tickers_take_openfigis_euro_listing_over_yahoos_pence_line(tmp_pat
 
     got = isin_mod.resolve(
         ["GB0000000001", "GB0000000002", "GB0000000003"], figi=figi,
-        priced=lambda s: s != "GONE.DE",
+        priced=lambda s: s != "GONE.DE", span=lambda s: None,
         search=lambda i: {"GB0000000001": ["ACME.L"], "GB0000000002": ["GONE.L", "GONE.F"],
                           "GB0000000003": ["ONLY.L"]}[i])
     assert got == {"GB0000000001": "AC2.DE", "GB0000000002": "GONE.F",
@@ -422,6 +423,27 @@ def test_isin_tickers_take_openfigis_euro_listing_over_yahoos_pence_line(tmp_pat
     assert asked == [["GB0000000001", "GB0000000002", "GB0000000003"]], "one batch for all"
     assert isin_mod.resolve(["GB0000000001"], figi=lambda i: pytest.fail("cached")) == {
         "GB0000000001": "AC2.DE"}
+
+
+def test_the_listing_with_the_history_wins_over_a_thin_one_with_a_quote(tmp_path, monkeypatch):
+    """#309: the Munich line has a quote but one day of chart, the Xetra line the years before it."""
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    spans = {"ETP.DE": (date(2023, 1, 2), date(2025, 6, 2)), "ETP.MU": (date(2025, 6, 2), date(2025, 6, 2)),
+             "NEW.DE": (date(2025, 5, 1), date(2025, 6, 2)), "NEW.F": (date(2022, 1, 3), date(2025, 6, 2)),
+             "OLD.DE": (date(2020, 1, 2), date(2024, 1, 5)), "OLD.F": (date(2020, 1, 2), date(2025, 6, 2))}
+    listings = {"AA0000000001": [("GM", "ETP"), ("GY", "ETP")],
+                "AA0000000002": [("GY", "NEW"), ("GF", "NEW")],
+                "AA0000000003": [("GY", "OLD"), ("GF", "OLD")]}
+    got = isin_mod.resolve(
+        list(listings), figi=lambda isins: listings, span=spans.get, priced=lambda s: True,
+        first_trade={"AA0000000001": date(2024, 3, 1), "AA0000000002": date(2024, 3, 1),
+                     "AA0000000003": date(2021, 3, 1)})
+    assert got["AA0000000001"] == "ETP.DE", "the quote alone does not make a listing"
+    assert got["AA0000000002"] == "NEW.F", "Xetra starts after the first trade, Frankfurt covers it"
+    assert got["AA0000000003"] == "OLD.F", "Xetra stopped in 2024: the current listing"
+    only = {"ETP.MU": (date(2025, 6, 2), date(2025, 6, 2))}
+    assert isin_mod.pick_by_history(["ETP.MU"], date(2024, 1, 1), only.get) == "ETP.MU", "better than none"
+    assert isin_mod.pick_by_history(["X.DE"], date(2024, 1, 1), lambda s: None) is None
 
 
 def test_openfigi_answers_and_euro_venues_parse_as_android_does():
@@ -450,3 +472,12 @@ def test_the_journals_live_stock_fills_are_a_dated_source():
     assert tickers == {"KO": "KO"}, "the symbol is its own ticker: no ISIN lookup"
     assert dv.shares_on(changes, "KO", date(2024, 5, 1)) == 15.0
     assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0
+
+
+def test_dividends_and_the_cash_ledger_count_the_same_money_for_a_distribution():
+    from tradebot.ledger import ledger_events
+
+    rows = parse_scalable(EXPORT)
+    paid = sum(d.net for d in dv.distributions(rows))
+    booked = sum(e.cash for e in ledger_events(rows) if e.kind == "income")
+    assert paid == pytest.approx(booked), "one source of truth: the booked amount is what was paid"

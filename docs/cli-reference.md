@@ -249,6 +249,7 @@ Portfolio over time (time- and money-weighted return vs a benchmark, from the jo
 | `--days` | `365` | Price history to load for correlation and risk |
 | `--plot`, `--no-plot` | `True` | Draw the return curves in the terminal |
 | `--period` | `all` | Compare from this period's first day (1m, 3m, ytd, 1y or all), the value then counting as the first deposit |
+| `--etps-by-coin`, `--own-prices` |  | Price physical crypto ETPs by the coin times the derived entitlement (default: the [portfolio] etps_by_coin setting, off) |
 
 ## `tradebot screen`
 

@@ -190,6 +190,11 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
     io.github.damarxrider.tradebot.rememberPinWidget()?.let { pin ->
         Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
     }
+    SwitchRow(
+        "Price crypto ETPs by the coin itself",
+        "Values a physically backed crypto product at the coin's price times the coin per share, derived from both prices, instead of its own quote. Off: own quote.",
+        settings.etpsByCoin, icon = TbIcons.Database,
+    ) { settings.chooseEtpsByCoin(it) }
     Row(TbIcons.Search, "Glossary", "What the metrics and terms mean, in plain words", { settings.screen = SettingsPage.Glossary }, { Chevron() })
     val updates = deps.updates
     val installer = deps.installer
