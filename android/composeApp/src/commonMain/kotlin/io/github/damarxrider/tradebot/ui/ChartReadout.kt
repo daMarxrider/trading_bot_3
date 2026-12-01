@@ -21,7 +21,8 @@ import kotlin.math.roundToInt
 
 /**
  * The index of the point or bar under a finger or mouse on a chart of [count] items (#300): a press or drag picks it
- * and it stays after the finger lifts, so the value can be read; a mouse shows it while hovering. Touches aren't
+ * and it stays after the finger lifts, so the value can be read; a quick tap (shorter than a long-press, without
+ * moving) hides it again. A mouse shows it while hovering. Touches aren't
  * consumed, so a chart inside a scrolling page still scrolls it. With [slots] the width is split into [count] equal
  * bars; otherwise the items are points from x = 0 to [plotWidth] (the width left of a value-label column).
  */
@@ -37,13 +38,27 @@ fun Modifier.chartReadout(
         return i.coerceIn(0, count - 1)
     }
     awaitPointerEventScope {
+        var downAt = 0L
+        var downPos = Offset.Zero
+        var moved = false
         while (true) {
             val event = awaitPointerEvent()
             val change = event.changes.firstOrNull() ?: continue
             val mouse = change.type == PointerType.Mouse
             when (event.type) {
-                PointerEventType.Press -> onIndex(index(change.position.x))
-                PointerEventType.Move -> if (change.pressed || mouse) onIndex(index(change.position.x))
+                PointerEventType.Press -> {
+                    downAt = change.uptimeMillis
+                    downPos = change.position
+                    moved = false
+                    onIndex(index(change.position.x))
+                }
+                PointerEventType.Move -> {
+                    if (change.pressed && (change.position - downPos).getDistance() > viewConfiguration.touchSlop) moved = true
+                    if (change.pressed || mouse) onIndex(index(change.position.x))
+                }
+                // a quick tap without moving clears the readout; holding or dragging keeps it
+                PointerEventType.Release ->
+                    if (!moved && change.uptimeMillis - downAt < viewConfiguration.longPressTimeoutMillis) onIndex(null)
                 PointerEventType.Exit -> if (mouse) onIndex(null)
                 else -> Unit
             }
