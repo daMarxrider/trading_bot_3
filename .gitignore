@@ -13,3 +13,6 @@ benchmarks/evolve/*.log
 # local design tooling, not published
 .impeccable/
 mockups/
+
+# your own broker exports (private: holdings, trades, dividends)
+exports/
