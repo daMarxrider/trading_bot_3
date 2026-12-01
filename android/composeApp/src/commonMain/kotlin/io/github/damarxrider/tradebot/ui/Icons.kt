@@ -74,6 +74,7 @@ object TbIcons {
     val Text = icon("text", "M5 6h14M12 6v13M9 19h6")
     val Ruler = icon("ruler", "M3 17L17 3l4 4L7 21zM8 12l2 2M11 9l2 2M14 6l2 2")
     val Magnet = icon("magnet", "M6 3v9a6 6 0 0 0 12 0V3h-4v9a2 2 0 0 1-4 0V3zM6 7h4M14 7h4")
+    val Fullscreen = icon("fullscreen", "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5")
     val Palette = icon("palette", "M12 3.5c-3.2 4-6 7-6 10.3a6 6 0 0 0 12 0c0-3.3-2.8-6.3-6-10.3zM9.2 14.2a2.8 2.8 0 0 0 2.6 2.6")
 }
 

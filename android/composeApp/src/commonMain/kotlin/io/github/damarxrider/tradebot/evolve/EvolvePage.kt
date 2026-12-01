@@ -47,6 +47,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** The Evolve page: setup, the running search with its best rule so far, then the result. */
 @Composable
@@ -71,7 +72,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             Text(
                 "Evolve invents whole strategies: entry and exit rules grown from indicators (or from raw candles and maths) by " +
                     "genetic programming, chosen on unseen validation data and scored once on a test part nothing has seen.",
@@ -127,7 +128,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
             )
             state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             Text("Runs on the phone; Best can take a long time. You get a notification when it's done.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-        }
+        }) {
         Button(
             onClick = {
                 if (!delivery.allowed) delivery.requestPermission { }
@@ -138,6 +139,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
             Icon(TbIcons.Dna, null, Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Evolve", style = type.tab)
+        }
         }
     }
 }
@@ -164,7 +166,7 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
     val type = LocalTradebotType.current
     var saving by remember { mutableStateOf(false) }
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             SubHeader("The rule")
             Text("Entry: ${r.program.entry}", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.body.copy(fontFamily = FontFamily.Monospace))
             Text("Exit: ${r.program.exit}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.body.copy(fontFamily = FontFamily.Monospace))
@@ -185,6 +187,7 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
                     }
                 }
             }
+            EquityAndHistory(state, r)
             r.permutation?.let { p ->
                 Text("Shuffled prices: ${p.shuffled.size} runs, p = ${formatFixed(p.p, 2)} on the ${p.part} part (small is good: the rule found more than noise does).", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.secondary)
             }
@@ -212,10 +215,11 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
             }
             r.warnings().forEach { Text("Warning: $it", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.warn, style = type.secondary) }
             Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-        }
+        }) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { state.newRun() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("New run") }
             Button(onClick = { saving = true }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Save as strategy") }
+        }
         }
     }
     if (saving) {
@@ -233,5 +237,50 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
             confirmButton = { TextButton(onClick = { err = state.save(name, ""); if (err == null) saving = false }, enabled = name.isNotBlank()) { Text("Save") } },
             dismissButton = { TextButton(onClick = { saving = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The evolved rule's equity per part (each continuing the one before) and the best score per generation (desktop). */
+@Composable
+private fun EquityAndHistory(state: EvolveState, r: EvolutionResult) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val symbols = r.reports.map { it.symbol }
+    val shown = state.shownSymbol?.takeIf { it in symbols } ?: symbols.firstOrNull() ?: return
+    val report = r.reports.first { it.symbol == shown }
+    val partColors = mapOf("train" to colors.series[0], "validation" to colors.series[1], "test" to colors.series[2])
+    androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { SubHeader("Equity" + if (symbols.size > 1) " · $shown" else "") }
+        Text("Log", color = colors.muted, style = type.label)
+        androidx.compose.material3.Switch(checked = state.logScale, onCheckedChange = { state.chooseLog(it) }, modifier = Modifier.padding(start = 6.dp))
+    }
+    if (symbols.size > 1) io.github.damarxrider.tradebot.backtest.ChipRow(symbols, symbols.indexOf(shown)) { state.shownSymbol = symbols[it] }
+    val curves = remember(report) { chainedEquity(report) }
+    val frame = state.frames[shown]
+    // the desktop's baselines over the same candles: buy and hold (dashed), monthly investing (muted)
+    val bases = remember(frame, curves) {
+        val n = curves.firstOrNull()?.second?.size ?: 0
+        if (frame == null || n == 0) emptyList() else listOf(
+            "buy & hold" to alignBaseline(io.github.damarxrider.tradebot.backtest.buyAndHold(frame).equity, n),
+            "monthly investing" to alignBaseline(io.github.damarxrider.tradebot.backtest.monthlyInvesting(frame).equity, n),
+        )
+    }
+    io.github.damarxrider.tradebot.backtest.Legend(curves.map { (p, _) -> p to partColors.getValue(p) } + bases.map { it.first to colors.muted })
+    io.github.damarxrider.tradebot.ui.LineChart(
+        curves.map { (p, eq) -> eq to partColors.getValue(p) } + bases.map { it.second to colors.muted },
+        Modifier.fillMaxWidth().height(180.dp),
+        description = "Equity of the evolved rule (training, then validation, then test) against buy and hold and monthly investing",
+        labelWidth = 56.dp,
+        dashed = setOf(curves.size),
+        log = state.logScale,
+    )
+    if (r.history.size > 1) {
+        SubHeader("Best ${r.objective.label} per generation")
+        val train = r.history.map { it.first }.toDoubleArray()
+        val valid = r.history.map { it.second }
+        val series = listOf(train to partColors.getValue("train")) +
+            if (valid.all { it != null }) listOf(valid.map { it!! }.toDoubleArray() to partColors.getValue("validation")) else emptyList()
+        io.github.damarxrider.tradebot.backtest.Legend(listOf("training" to partColors.getValue("train")) + if (series.size > 1) listOf("validation" to partColors.getValue("validation")) else emptyList())
+        io.github.damarxrider.tradebot.ui.LineChart(series, Modifier.fillMaxWidth().height(120.dp), description = "Best score per generation")
     }
 }

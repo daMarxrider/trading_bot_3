@@ -123,8 +123,20 @@ internal fun titleKey(title: String): String = title.lowercase().replace(PUBLISH
 enum class NewsCategory(val label: String) { All("All"), Watchlist("Watchlist"), Crypto("Crypto"), Stocks("Stocks") }
 
 /** The items in [category], and only those tagged [symbol] if it is set. */
-fun filterNews(items: List<NewsItem>, category: NewsCategory, watchlist: List<String>, symbol: String? = null): List<NewsItem> =
+fun filterNews(
+    items: List<NewsItem>,
+    category: NewsCategory,
+    watchlist: List<String>,
+    symbol: String? = null,
+    /** Text the title, summary or symbols contain, any case (the desktop's "filter headlines"). */
+    query: String = "",
+    /** Only this publisher's headlines (the desktop's source choice). */
+    publisher: String? = null,
+): List<NewsItem> =
     items.filter { item ->
+        val needle = query.trim().lowercase()
+        if (needle.isNotEmpty() && needle !in (item.title + item.summary + item.symbols.joinToString(" ")).lowercase()) return@filter false
+        if (publisher != null && item.publisher != publisher) return@filter false
         val inCategory = when (category) {
             NewsCategory.All -> true
             NewsCategory.Watchlist -> item.symbols.any { it in watchlist }

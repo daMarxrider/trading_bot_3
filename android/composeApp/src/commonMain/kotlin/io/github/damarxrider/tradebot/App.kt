@@ -178,7 +178,8 @@ fun App(
                 when (page) {
                     // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
                     Page.Chart -> androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
-                        if (maxWidth >= EXPANDED_WIDTH) {
+                        // a tablet shows the watchlist beside the chart; a phone on its side keeps the full width (#287)
+                        if (maxWidth >= EXPANDED_WIDTH && io.github.damarxrider.tradebot.shell.LocalFullScreen.current == null) {
                             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
                                 Box(Modifier.width(300.dp).fillMaxHeight()) { WatchlistPanel(markets) }
                                 androidx.compose.material3.VerticalDivider()
@@ -250,7 +251,7 @@ fun App(
             markets.search?.let { (target, query) -> SymbolSearchScreen(markets, target, query) }
             if (screener.builderOpen) ScreenBuilderScreen(screener, universes)
             if (scanner.setupOpen) ScanSetupScreen(scanner, markets.watchlists)
-            if (studies.listOpen) ActiveStudiesScreen(studies, drawings)
+            if (studies.listOpen) ActiveStudiesScreen(studies, drawings, chartSettings)
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)

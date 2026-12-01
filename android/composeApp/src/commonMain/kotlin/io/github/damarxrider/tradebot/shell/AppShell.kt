@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -33,10 +35,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,17 +91,35 @@ fun AppShell(
         if (pageRequest != null) onPageRequestHandled()
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.bg)) {
+        // a phone on its side (#287): too short for the app bar; the chart goes full screen (mockup "chart" B)
+        val compactHeight = isCompactHeight(maxWidth.value, maxHeight.value)
+        var chromeShown by remember(compactHeight) { mutableStateOf(false) } // "exit full screen" until the next rotation
+        if (compactHeight && selection.page == Page.Chart && !chromeShown) {
+            io.github.damarxrider.tradebot.SystemBars(hidden = true)
+            CompositionLocalProvider(LocalFullScreen provides FullScreen { chromeShown = true }) {
+                pageContent(Page.Chart, Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) { selection = selection.selectPage(it) }
+            }
+            return@BoxWithConstraints
+        }
         val content = @Composable { modifier: Modifier ->
             Column(modifier) {
-                TopAppBar(
-                    title = selection.group.label,
-                    mode = TradingMode.Research,
-                    onSettings = onSettings,
-                    onAlerts = onAlerts,
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
-                )
-                PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
+                val enter: (() -> Unit)? = if (compactHeight) ({ chromeShown = false }) else null
+                androidx.compose.runtime.CompositionLocalProvider(LocalEnterFullScreen provides enter) {
+                if (!compactHeight) {
+                    TopAppBar(
+                        title = selection.group.label,
+                        mode = TradingMode.Research,
+                        onSettings = onSettings,
+                        onAlerts = onAlerts,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+                    )
+                }
+                // without the app bar the tabs keep clear of the status bar themselves
+                Box(if (compactHeight) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier) {
+                    PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
+                }
                 pageContent(selection.page, Modifier.weight(1f).fillMaxWidth()) { selection = selection.selectPage(it) }
+                }
             }
         }
         when (navLayoutFor(maxWidth.value)) {
@@ -109,7 +130,14 @@ fun AppShell(
                 NavBar(selection.group, onSelect = { selection = selection.selectGroup(it) })
             }
             NavLayout.Rail -> Row(Modifier.fillMaxSize()) {
-                NavRail(selection.group, onSelect = { selection = selection.selectGroup(it) })
+                // without the app bar, its bell and gear sit at the bottom of the rail
+                NavRail(
+                    selection.group, onSelect = { selection = selection.selectGroup(it) },
+                    actions = if (compactHeight) ({
+                        IconButton(onClick = onAlerts) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.muted) }
+                        IconButton(onClick = onSettings) { Icon(TbIcons.Settings, contentDescription = "Settings", tint = colors.muted) }
+                    }) else null,
+                )
                 content(
                     Modifier.weight(1f).fillMaxHeight()
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom)),
@@ -222,7 +250,7 @@ private fun NavBar(current: NavGroup, onSelect: (NavGroup) -> Unit) {
 
 /** Mockup `.rail`: 80 dp wide, items 12 dp apart from 8 dp down, 56x32 pill, 1 dp end border. */
 @Composable
-private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit) {
+private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit, actions: (@Composable () -> Unit)? = null) {
     val colors = LocalTradebotColors.current
     Box(Modifier.fillMaxHeight().background(colors.rail)) {
         Column(
@@ -233,6 +261,10 @@ private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit) {
         ) {
             NavGroup.entries.forEach { group ->
                 NavItem(group, group == current, pillWidth = 56.dp, onClick = { onSelect(group) }, Modifier.width(80.dp).height(64.dp))
+            }
+            if (actions != null) {
+                Spacer(Modifier.weight(1f))
+                actions()
             }
         }
         Spacer(Modifier.align(Alignment.TopEnd).width(1.dp).fillMaxHeight().background(colors.border))
@@ -289,4 +321,24 @@ fun PagePlaceholder(page: Page, modifier: Modifier) {
 
 private fun Modifier.topBorder(color: Color): Modifier = drawBehind {
     drawRect(color, Offset.Zero, Size(size.width, 1.dp.toPx()))
+}
+
+/** The full-screen landscape chart (#287): [exit] brings the app's bars back until the phone turns again. */
+class FullScreen(val exit: () -> Unit)
+
+/** On a phone on its side with the app's bars shown: hides them again (the chart's full-screen button). */
+val LocalEnterFullScreen = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
+
+/** Set while the page draws full screen, null otherwise. */
+val LocalFullScreen = androidx.compose.runtime.compositionLocalOf<FullScreen?> { null }
+
+/** A window on its side and short (a phone in landscape): under 480 dp tall and wider than tall. */
+fun isCompactHeight(widthDp: Float, heightDp: Float): Boolean = heightDp < 480f && widthDp > heightDp
+
+/** [isCompactHeight] for the whole window, for screens drawn over the shell (the study form). */
+@Composable
+fun windowIsCompactHeight(): Boolean {
+    val size = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    return with(density) { isCompactHeight(size.width.toDp().value, size.height.toDp().value) }
 }

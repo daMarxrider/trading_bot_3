@@ -240,6 +240,8 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
     val start = remember(target) { indicator.resolve(target.params) }
     var texts by remember(target) { mutableStateOf(indicator.params.associate { it.name to paramText(it, start[it.name]) }) }
     var color by remember(target) { mutableIntStateOf(target.color ?: state.active.freeColor()) }
+    var width by remember(target) { mutableStateOf(target.width) }
+    var dash by remember(target) { mutableStateOf(target.dash) }
     var naming by remember(target) { mutableStateOf(false) }
     val form = checkForm(indicator, texts)
     var lastValid by remember(target) { mutableStateOf(start.asMap()) }
@@ -256,44 +258,60 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
                 }
             },
         )
-        StudyPreview(state, indicator.id, form.params ?: lastValid, color)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
-            Text(indicator.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.muted, style = type.secondary)
-            SubHeader("Inputs")
-            if (indicator.params.isEmpty()) {
-                Text("This indicator has no inputs.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
-            }
-            indicator.params.forEach { spec ->
-                val error = form.errors[spec.name]
-                OutlinedTextField(
-                    value = texts[spec.name].orEmpty(),
-                    onValueChange = { texts = texts + (spec.name to it.take(12)) },
-                    label = { Text(paramLabel(spec)) },
-                    singleLine = true,
-                    isError = error != null,
-                    supportingText = {
-                        Text(error ?: listOf(rangeText(spec), spec.description).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 2)
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                )
-            }
-            SubHeader("Style")
-            ColourPicker(color, onPick = { color = it })
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(TbIcons.Layers, contentDescription = null, tint = colors.muted)
-                Column(Modifier.padding(start = 14.dp)) {
-                    Text("Pane", color = colors.text, style = type.title)
-                    Text(if (indicator.overlay) "On the price pane" else "Own pane below the chart", color = colors.muted, style = type.secondary)
+        val inputs = @Composable { m: Modifier ->
+            Column(m.verticalScroll(rememberScrollState()).imePadding()) {
+                Text(indicator.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.muted, style = type.secondary)
+                SubHeader("Inputs")
+                if (indicator.params.isEmpty()) {
+                    Text("This indicator has no inputs.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+                }
+                indicator.params.forEach { spec ->
+                    val error = form.errors[spec.name]
+                    OutlinedTextField(
+                        value = texts[spec.name].orEmpty(),
+                        onValueChange = { texts = texts + (spec.name to it.take(12)) },
+                        label = { Text(paramLabel(spec)) },
+                        singleLine = true,
+                        isError = error != null,
+                        supportingText = {
+                            Text(error ?: listOf(rangeText(spec), spec.description).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 2)
+                        },
+                        keyboardOptions = KeyboardOptions(keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
+                SubHeader("Style")
+                ColourPicker(color, onPick = { color = it })
+                // the desktop's style dialog (#52): width and dash; here for all of the study's lines
+                val widths = listOf(1.0f to "Thin", DEFAULT_WIDTH to "Normal", 2.2f to "Thick", 3.2f to "Heavy")
+                io.github.damarxrider.tradebot.backtest.ChipRow(widths.map { it.second }, widths.indexOfFirst { it.first == width }.let { if (it < 0) 1 else it }) { width = widths[it].first }
+                val dashes = listOf<String?>(null, "dash", "dot")
+                io.github.damarxrider.tradebot.backtest.ChipRow(listOf("Solid", "Dashed", "Dotted"), dashes.indexOf(dash).coerceAtLeast(0)) { dash = dashes[it] }
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(TbIcons.Layers, contentDescription = null, tint = colors.muted)
+                    Column(Modifier.padding(start = 14.dp)) {
+                        Text("Pane", color = colors.text, style = type.title)
+                        Text(if (indicator.overlay) "On the price pane" else "Own pane below the chart", color = colors.muted, style = type.secondary)
+                    }
+                }
+                Button(
+                    onClick = { form.params?.let { state.apply(target, it, color, width, dash) } },
+                    enabled = form.params != null,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
+                ) {
+                    Text(if (target.editing != null) "Update chart" else "Add to chart", style = type.tab)
                 }
             }
-            Button(
-                onClick = { form.params?.let { state.apply(target, it, color) } },
-                enabled = form.params != null,
-                modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
-            ) {
-                Text(if (target.editing != null) "Update chart" else "Add to chart", style = type.tab)
+        }
+        // on its side (#287) the preview and the inputs sit next to each other, else the preview takes the height
+        if (io.github.damarxrider.tradebot.shell.windowIsCompactHeight()) {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                StudyPreview(state, indicator.id, form.params ?: lastValid, color, width, dash, Modifier.weight(1f).fillMaxHeight())
+                inputs(Modifier.weight(1f).fillMaxHeight())
             }
+        } else {
+            StudyPreview(state, indicator.id, form.params ?: lastValid, color, width, dash, Modifier.fillMaxWidth().height(201.dp))
+            inputs(Modifier.weight(1f).fillMaxWidth())
         }
     }
     if (naming) {
@@ -316,13 +334,15 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
 
 /** The chart's candles with just this study, so a change shows before it is applied. */
 @Composable
-private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<String, Double>, color: Int) {
+private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<String, Double>, color: Int, width: Float, dash: String?, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val candles = state.candles
-    val layers = remember(candles, indicatorId, params, color, colors.series) {
-        renderStudies(listOf(Study(0, indicatorId, params, color)), candles, colors)
+    val layers = remember(candles, indicatorId, params, color, colors.series, width, dash) {
+        renderStudies(listOf(Study(0, indicatorId, params, color, width = width, dash = dash)), candles, colors)
     }
-    Box(Modifier.fillMaxWidth().height(200.dp).background(colors.surface), contentAlignment = Alignment.Center) {
+    // one child for the caller's layout: a Row would otherwise give the full-width divider all the room
+    Column(modifier) {
+    Box(Modifier.weight(1f).fillMaxWidth().background(colors.surface), contentAlignment = Alignment.Center) {
         if (candles.isEmpty()) {
             Text("The preview appears once the chart has loaded.", color = colors.muted, style = LocalTradebotType.current.secondary)
         } else {
@@ -339,6 +359,7 @@ private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<S
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+    }
 }
 
 /** The six series colours as 40 dp swatches; the chosen one has a ring. */
@@ -400,8 +421,9 @@ fun studySubtitle(studies: List<Study>, study: Study, error: String?): String = 
  * this order, panes stack in it), the eye hides one without losing its settings, tapping opens its form.
  */
 @Composable
-fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
+fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, chart: io.github.damarxrider.tradebot.chart.ChartSettings? = null) {
     val colors = LocalTradebotColors.current
+    var message by remember { mutableStateOf<String?>(null) }
     PlatformBackHandler(enabled = true) { state.listOpen = false }
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
@@ -414,12 +436,18 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null) {
         val studies = state.active.studies
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             if (studies.isEmpty()) {
-                SheetNote("No indicators on ${state.chart ?: "this chart"}. Tap + to add one.")
+                SheetNote("No indicators on the chart. Tap + to add one; they stay when you switch symbol.")
             } else {
                 SubHeader("Indicators")
                 ReorderableStudies(state, studies)
             }
+            SignalSection(state)
+            LayoutsSection(state, chart) { message = it }
             if (drawings != null && drawings.items.isNotEmpty()) DrawingsRow(drawings)
+        }
+        message?.let { text ->
+            androidx.compose.runtime.LaunchedEffect(text) { kotlinx.coroutines.delay(4000); message = null }
+            Text(text, Modifier.fillMaxWidth().background(colors.surfaceTop).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
         }
     }
 }
@@ -446,7 +474,7 @@ private fun ReorderableStudies(state: StudiesState, studies: List<Study>) {
             ActiveStudyRow(
                 study = study,
                 subtitle = studySubtitle(order, study, state.errors[study.key]),
-                onOpen = { state.openForm(FormTarget(study.indicatorId, study.params, study.color, editing = study.key)) },
+                onOpen = { state.openForm(FormTarget(study.indicatorId, study.params, study.color, editing = study.key, width = study.width, dash = study.dash)) },
                 onToggle = { state.edit { it.toggle(study.key) } },
                 onRemove = { state.edit { it.remove(study.key) } },
                 onMove = { by ->

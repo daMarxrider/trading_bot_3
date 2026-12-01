@@ -54,6 +54,7 @@ import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /**
  * The order ticket: exchange, pair, side, market or limit, amount. Review shows the rounded order; the first real
@@ -103,7 +104,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
                 Button(onClick = close, modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp)) { Text("Done") }
                 return@Column
             }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            ScrollWithActions(Modifier.weight(1f), content = {
                 val brokers = state.let { settingsBrokers(it) }
                 SubHeader("Exchange")
                 ChipRow(brokers.map { it.title }, brokers.indexOf(state.broker).coerceAtLeast(0)) { state.broker = brokers[it] }
@@ -136,12 +137,13 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
                 }
                 state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
                 Text("Every order is confirmed with your fingerprint, face or screen lock. Not financial advice.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-            }
+            }) {
             Button(
                 enabled = !state.placing && state.rules != null,
                 onClick = { state.check()?.let { review = it } },
                 modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
             ) { Text(if (state.placing) "Placing…" else "Review order") }
+            }
         }
     }
     review?.let { (amount, price) ->

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.studies
 
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import io.github.damarxrider.tradebot.chart.ChartPane
 import io.github.damarxrider.tradebot.chart.OverlaySeries
@@ -151,7 +152,7 @@ fun renderStudies(
             continue
         }
         val lines = indicator.plotOutputs.mapIndexed { j, name ->
-            OverlaySeries(if (j == 0) study.title else "", palette[(study.color + j).mod(palette.size)], out.getValue(name))
+            OverlaySeries(if (j == 0) study.title else "", palette[(study.color + j).mod(palette.size)], out.getValue(name), study.width.dp, study.dash)
         }
         // a market data study without its data says why (as the desktop's legend does), else it would sit empty
         val gone = indicator.marketData.filter { it !in market }

@@ -75,28 +75,19 @@ data class Watchlists(val lists: List<Watchlist>, val recent: List<SymbolInfo> =
     companion object {
         const val MAX_RECENT = 12
 
-        /** The first-run lists, from the mockup's watchlist. */
+        /** The first-run list: the desktop's (config `DEFAULT_WATCHLIST`), in its order (#286). */
         val Default = Watchlists(
             lists = listOf(
                 Watchlist(
                     "Main",
                     listOf(
-                        SymbolInfo("BTC/USDT", "Bitcoin", "Binance"),
-                        SymbolInfo("ETH/USDT", "Ethereum", "Binance"),
-                        SymbolInfo("SOL/USDT", "Solana", "Binance"),
                         SymbolInfo("AAPL", "Apple", "Yahoo"),
-                        SymbolInfo("NVDA", "NVIDIA", "Yahoo"),
                         SymbolInfo("MSFT", "Microsoft", "Yahoo"),
+                        SymbolInfo("NVDA", "NVIDIA", "Yahoo"),
                         SymbolInfo("SAP.DE", "SAP", "Xetra"),
-                    ),
-                ),
-                Watchlist(
-                    "Crypto",
-                    listOf(
                         SymbolInfo("BTC/USDT", "Bitcoin", "Binance"),
                         SymbolInfo("ETH/USDT", "Ethereum", "Binance"),
                         SymbolInfo("SOL/USDT", "Solana", "Binance"),
-                        SymbolInfo("ADA/USDT", "Cardano", "Binance"),
                     ),
                 ),
             ),

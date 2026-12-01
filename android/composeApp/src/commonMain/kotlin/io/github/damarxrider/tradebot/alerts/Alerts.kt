@@ -32,7 +32,8 @@ import kotlinx.serialization.json.put
 // turns true), then either switches itself off or, with repeat, waits until the condition was false again. The
 // phone checks them while the app is open and, in the background, about every 15 minutes (Android's minimum).
 
-enum class AlertKind { Price, Indicator }
+/** Price and indicator alerts watch one symbol; a scan alert runs the indicator's condition over [Alert.symbols]. */
+enum class AlertKind { Price, Indicator, Scan }
 
 enum class PriceOp(val symbol: String) {
     AtOrAbove(">="), AtOrBelow("<="), Above(">"), Below("<");
@@ -79,20 +80,28 @@ data class Alert(
     val lastFired: Long = 0,
     /** Why the last check failed, shown under the alert; null when it worked. */
     val error: String? = null,
+    /** A scan alert's symbols (the desktop's `symbols`). */
+    val symbols: List<String> = emptyList(),
+    /** A scan alert's matches at the last run: only symbols new since then are reported (desktop `last_matches`). */
+    val lastMatches: List<String> = emptyList(),
 ) {
     /** The alert as a sentence: "BTC/USDT reaches or rises above 100,000 (1h close)". */
     fun describe(): String = when (kind) {
         AlertKind.Price -> "$symbol ${op.words} ${formatPrice(value)}"
-        AlertKind.Indicator -> {
-            val ind = Indicators.find(indicatorId)
-            val name = ind?.let { studyTitle(it, params) } ?: indicatorId
-            val cond = when {
-                signal != null -> ind?.alerts?.get(signal)?.replaceFirstChar { it.lowercase() } ?: signal
-                filter != null -> filterText(filter)
-                else -> "any"
-            }
-            "$symbol $name: $cond"
+        AlertKind.Indicator -> "$symbol ${condition()}"
+        AlertKind.Scan -> "Scan of ${symbols.size} symbol${if (symbols.size == 1) "" else "s"}: ${condition()}"
+    }
+
+    /** "RSI 14: value below 30", "MACD: crosses up". */
+    fun condition(): String {
+        val ind = Indicators.find(indicatorId)
+        val name = ind?.let { studyTitle(it, params) } ?: indicatorId
+        val cond = when {
+            signal != null -> ind?.alerts?.get(signal)?.replaceFirstChar { it.lowercase() } ?: signal
+            filter != null -> filterText(filter)
+            else -> "any"
         }
+        return "$name: $cond"
     }
 
     /** "1h candles · checks every 15 min, once" etc. */
@@ -108,14 +117,18 @@ private fun filterText(f: ScanFilter): String {
 }
 
 /** Why [a] could never run, or null. The desktop's `validate`. */
-fun problem(a: Alert): String? = when {
-    a.symbol.isBlank() -> "Pick a symbol"
-    a.every != null && a.every < 1 -> "Check at least every minute"
-    a.kind == AlertKind.Price && !a.value.isFinite() -> "Enter a price"
-    a.kind == AlertKind.Indicator && Indicators.find(a.indicatorId) == null -> "Pick an indicator"
-    a.kind == AlertKind.Indicator && a.signal == null && a.filter == null -> "Add a condition"
-    a.kind == AlertKind.Indicator && a.signal != null && a.signal !in Indicators[a.indicatorId].alerts -> "Unknown signal ${a.signal}"
-    else -> null
+fun problem(a: Alert): String? {
+    val watchesIndicator = a.kind == AlertKind.Indicator || a.kind == AlertKind.Scan
+    return when {
+        a.kind == AlertKind.Scan && a.symbols.isEmpty() -> "Pick the symbols to scan"
+        a.kind != AlertKind.Scan && a.symbol.isBlank() -> "Pick a symbol"
+        a.every != null && a.every < 1 -> "Check at least every minute"
+        a.kind == AlertKind.Price && !a.value.isFinite() -> "Enter a price"
+        watchesIndicator && Indicators.find(a.indicatorId) == null -> "Pick an indicator"
+        watchesIndicator && a.signal == null && a.filter == null -> "Add a condition"
+        watchesIndicator && a.signal != null && a.signal !in Indicators[a.indicatorId].alerts -> "Unknown signal ${a.signal}"
+        else -> null
+    }
 }
 
 /** Due at [now] (ms): enabled, and [Alert.every] minutes since the last run, or a new candle has closed. */
@@ -123,6 +136,35 @@ fun isDue(a: Alert, now: Long): Boolean {
     if (!a.enabled) return false
     val every = a.every ?: return a.lastRun == 0L || now / a.timeframe.millis > a.lastRun / a.timeframe.millis
     return now - a.lastRun >= every * 60_000L
+}
+
+/** Whether [a]'s indicator condition holds for [symbol] at the last closed candle (a cross undone before the close never counts). */
+private fun indicatorHit(a: Alert, symbol: String, candles: List<Candle>, now: Long): Boolean {
+    require(candles.isNotEmpty()) { "No data for $symbol" }
+    val out = Indicators[a.indicatorId].compute(toOhlc(candles), a.params)
+    val at = candles.indexOfLast { it.time + a.timeframe.millis <= now }
+    require(at >= 0) { "No closed ${a.timeframe.label} candle yet for $symbol" }
+    return when {
+        a.signal != null -> out[a.signal]?.getOrNull(at) == 1.0
+        else -> a.filter!!.matches(out[a.filter.output]?.getOrNull(at) ?: Double.NaN)
+    }
+}
+
+/**
+ * One run of scan alert [a] (the desktop's scan alert): the symbols whose condition holds now, and a notification of
+ * those that didn't at the last run. Symbols without data ([candles] lacks them) are skipped; with none at all the
+ * run fails and the last matches are kept.
+ */
+fun evaluateScan(a: Alert, candles: Map<String, List<Candle>>, now: Long): Pair<Alert, Fired?> {
+    val scanned = a.symbols.filter { candles[it].orEmpty().isNotEmpty() }
+    require(scanned.isNotEmpty()) { "No data for any of the ${a.symbols.size} symbols" }
+    val matches = scanned.filter { s -> runCatching { indicatorHit(a, s, candles.getValue(s), now) }.getOrDefault(false) }
+    val new = matches.filter { it !in a.lastMatches }
+    val fired = if (new.isEmpty()) null else Fired(
+        a, "Scan ${Indicators.find(a.indicatorId)?.displayName ?: a.indicatorId} ${a.timeframe.label}: ${new.size} new",
+        new.joinToString(", "),
+    )
+    return a.copy(lastRun = now, error = null, lastMatches = matches, lastFired = if (fired != null) now else a.lastFired) to fired
 }
 
 /** A notification to show. */
@@ -140,17 +182,8 @@ fun evaluate(a: Alert, candles: List<Candle>, now: Long): Pair<Alert, Fired?> {
             val price = candles.last().close
             Triple(a.op.hit(price, a.value), "Price alert ${a.symbol}", "${a.symbol} at ${formatPrice(price)} (${a.op.symbol} ${formatPrice(a.value)})")
         }
-        AlertKind.Indicator -> {
-            val ind = Indicators[a.indicatorId]
-            val out = ind.compute(toOhlc(candles), a.params)
-            val at = candles.indexOfLast { it.time + a.timeframe.millis <= now }
-            require(at >= 0) { "No closed ${a.timeframe.label} candle yet for ${a.symbol}" }
-            val hit = when {
-                a.signal != null -> out[a.signal]?.getOrNull(at) == 1.0
-                else -> a.filter!!.matches(out[a.filter.output]?.getOrNull(at) ?: Double.NaN)
-            }
-            Triple(hit, "Indicator alert ${a.symbol}", a.describe())
-        }
+        AlertKind.Indicator -> Triple(indicatorHit(a, a.symbol, candles, now), "Indicator alert ${a.symbol}", a.describe())
+        AlertKind.Scan -> throw IllegalArgumentException("a scan alert runs over its symbols: evaluateScan")
     }
     var next = a.copy(lastRun = now, error = null)
     var fired: Fired? = null
@@ -185,7 +218,18 @@ class AlertStore(private val store: KeyValueStore) {
         val updated = load().map { a ->
             if (!isDue(a, now)) return@map a
             try {
-                val (next, f) = evaluate(a, market.candles(a.symbol, a.timeframe), now)
+                val (next, f) = if (a.kind == AlertKind.Scan) {
+                    val data = a.symbols.associateWith { s ->
+                        try {
+                            market.candles(s, a.timeframe)
+                        } catch (e: MarketDataException) {
+                            emptyList() // one symbol without data never stops the scan
+                        }
+                    }
+                    evaluateScan(a, data, now)
+                } else {
+                    evaluate(a, market.candles(a.symbol, a.timeframe), now)
+                }
                 f?.let(fired::add)
                 next
             } catch (e: MarketDataException) {
@@ -201,7 +245,7 @@ class AlertStore(private val store: KeyValueStore) {
     }
 
     private fun Alert.mergeRunState(current: Alert) = current.copy(
-        lastRun = lastRun, lastFired = lastFired, armed = armed, error = error,
+        lastRun = lastRun, lastFired = lastFired, armed = armed, error = error, lastMatches = lastMatches,
         enabled = if (current.enabled && !enabled) false else current.enabled,
     )
 
@@ -237,6 +281,8 @@ fun alertsToJson(alerts: List<Alert>): String = buildJsonArray {
             put("last_run", a.lastRun)
             put("last_fired", a.lastFired)
             a.error?.let { put("error", it) }
+            if (a.symbols.isNotEmpty()) put("symbols", buildJsonArray { a.symbols.forEach { add(JsonPrimitive(it)) } })
+            if (a.lastMatches.isNotEmpty()) put("last_matches", buildJsonArray { a.lastMatches.forEach { add(JsonPrimitive(it)) } })
         })
     }
 }.toString()
@@ -259,7 +305,7 @@ fun alertsFromJson(text: String): List<Alert> = try {
         Alert(
             id = p("id")?.content ?: return@mapNotNull null,
             kind = kind,
-            symbol = p("symbol")?.content ?: return@mapNotNull null,
+            symbol = p("symbol")?.content ?: if (kind == AlertKind.Scan) "" else return@mapNotNull null,
             timeframe = Timeframe.entries.firstOrNull { it.name == p("timeframe")?.content } ?: Timeframe.H1,
             op = PriceOp.entries.firstOrNull { it.name == p("op")?.content } ?: PriceOp.AtOrAbove,
             value = p("value")?.doubleOrNull ?: Double.NaN,
@@ -274,6 +320,8 @@ fun alertsFromJson(text: String): List<Alert> = try {
             lastRun = p("last_run")?.longOrNull ?: 0,
             lastFired = p("last_fired")?.longOrNull ?: 0,
             error = p("error")?.content,
+            symbols = (o["symbols"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+            lastMatches = (o["last_matches"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
         ).takeIf { problem(it) == null || !it.enabled }
     }
 } catch (e: SerializationException) {

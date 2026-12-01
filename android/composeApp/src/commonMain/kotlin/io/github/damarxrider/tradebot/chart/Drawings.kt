@@ -137,6 +137,10 @@ class DrawingStore(private val store: KeyValueStore) {
     private fun all(): JsonObject =
         store.get(KEY)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() } ?: JsonObject(emptyMap())
 
+    fun magnet(): Boolean = store.get(KEY_MAGNET) == "1"
+
+    fun saveMagnet(on: Boolean) = store.put(KEY_MAGNET, if (on) "1" else "0")
+
     fun load(symbol: String, fallbackColor: String): List<Drawing> =
         (all()[symbol] as? JsonArray)?.mapNotNull { Drawing.fromJson(it, fallbackColor) }.orEmpty()
 
@@ -148,6 +152,7 @@ class DrawingStore(private val store: KeyValueStore) {
 
     companion object {
         const val KEY = "chart.drawings"
+        const val KEY_MAGNET = "chart.magnet"
     }
 }
 

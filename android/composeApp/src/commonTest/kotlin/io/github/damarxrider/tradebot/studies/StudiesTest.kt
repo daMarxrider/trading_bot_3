@@ -45,20 +45,31 @@ class StudiesTest {
     }
 
     @Test
-    fun studiesAreSavedPerChart() {
+    fun studiesBelongToTheChartAndStayWhenSwitchingSymbol() {
         val store = MapStore()
         val a = StudiesState(store)
         a.show("BTC/USDT")
         a.edit { it.add("rsi", mapOf("period" to 9.0)) }
-        a.show("AAPL")
-        assertTrue(a.active.studies.isEmpty())
+        a.show("AAPL") // the desktop keeps the chart's indicators on a new symbol (#284, #286)
+        assertEquals(listOf("rsi"), a.active.studies.map { it.indicatorId })
         a.edit { it.add("sma").toggle(1) }
 
         val b = StudiesState(store) // a restart
-        b.show("BTC/USDT")
-        assertEquals(listOf("rsi" to mapOf("period" to 9.0)), b.active.studies.map { it.indicatorId to it.params })
-        b.show("AAPL")
-        assertEquals(listOf(false), b.active.studies.map { it.visible })
+        b.show("MSFT")
+        assertEquals(listOf("rsi" to false, "sma" to true), b.active.studies.map { it.indicatorId to it.visible })
+    }
+
+    @Test
+    fun theFirstStartMigratesTheSymbolOnScreensOldSet() {
+        val store = MapStore()
+        store.put(StudyStore.chartKey("AAPL"), ChartStudies().add("ema", mapOf("period" to 50.0)).toJson())
+        store.put(StudyStore.chartKey("BTC/USDT"), ChartStudies().add("rsi").toJson())
+        val s = StudiesState(store)
+        s.show("AAPL")
+        assertEquals(listOf("ema"), s.active.studies.map { it.indicatorId })
+        s.show("BTC/USDT") // later switches keep it, the other old set is not swapped in
+        assertEquals(listOf("ema"), s.active.studies.map { it.indicatorId })
+        assertEquals(listOf("ema"), StudiesState(store).active.studies.map { it.indicatorId }, "saved as the chart's")
     }
 
     @Test
@@ -130,5 +141,26 @@ class StudiesTest {
         val list = s.studies
         assertEquals(listOf("Overlay", "Hidden", "Pane 2"), list.map { studySubtitle(list, it, null) })
         assertEquals("Can't draw: boom", studySubtitle(list, list[0], "boom"))
+    }
+
+    @Test
+    fun lineWidthAndDashAreKeptAndSaved() {
+        val s = ChartStudies().add("sma").let { it.restyle(it.studies.last().key, 2.2f, "dash") }
+        val read = ChartStudies.fromJson(s.toJson()).studies.single()
+        assertEquals(2.2f to "dash", read.width to read.dash)
+        val clamped = s.restyle(1, 20f, "wiggly").studies.single()
+        assertEquals(8f to null, clamped.width to clamped.dash, "the desktop's 0.5..8 range; unknown dashes are solid")
+        assertEquals(DEFAULT_WIDTH, ChartStudies.fromJson("""[{"key":1,"id":"sma"}]""").studies.single().width, "older saves draw as before")
+    }
+
+    @Test
+    fun theFormAppliesTheStyle() {
+        val s = StudiesState(MapStore())
+        s.show("ETH/USDT")
+        s.apply(FormTarget("rsi"), emptyMap(), 2, 3.2f, "dot")
+        val added = s.active.studies.single()
+        assertEquals(3.2f to "dot", added.width to added.dash)
+        s.apply(FormTarget("rsi", editing = added.key), emptyMap(), 2)
+        assertEquals(DEFAULT_WIDTH to null, s.active.studies.single().let { it.width to it.dash })
     }
 }

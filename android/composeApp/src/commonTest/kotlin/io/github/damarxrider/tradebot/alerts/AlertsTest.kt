@@ -14,6 +14,7 @@ import io.github.damarxrider.tradebot.scanner.ScanFilter
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -71,6 +72,28 @@ class AlertsTest {
         val above = cross.copy(signal = null, filter = ScanFilter(0, 0, "value", FilterOp.Above, 13.0))
         assertNotNull(evaluate(above, c, now).second, "SMA 3 at the closed candle is 13.33")
         assertNull(evaluate(above.copy(filter = ScanFilter(0, 0, "value", FilterOp.Above, 14.0)), c, now).second)
+    }
+
+    @Test
+    fun aScanReportsOnlySymbolsNewSinceTheLastRun() {
+        // SMA 3 above 13 at the closed candle: X and Y meet it, Z stays flat, GONE has no data
+        val up = candles(10.0, 10.0, 10.0, 10.0, 20.0, 5.0)
+        val flat = candles(10.0, 10.0, 10.0, 10.0, 10.0, 10.0)
+        val now = up.last().time + hour / 2
+        val scan = Alert(
+            "s", AlertKind.Scan, "", indicatorId = "sma", params = mapOf("period" to 3.0),
+            filter = ScanFilter(0, 0, "value", FilterOp.Above, 13.0), symbols = listOf("X", "Y", "Z", "GONE"), lastMatches = listOf("Y"),
+        )
+        val (next, fired) = evaluateScan(scan, mapOf("X" to up, "Y" to up, "Z" to flat), now)
+        assertEquals(listOf("X", "Y"), next.lastMatches, "remembered for the next run")
+        assertEquals("X", fired!!.text, "Y matched last time already")
+        assertTrue(fired.title.endsWith("1 new"))
+        assertTrue(next.enabled, "a scan keeps running")
+        assertNull(evaluateScan(next, mapOf("X" to up, "Y" to up, "Z" to flat), now).second, "nothing new")
+        assertFailsWith<IllegalArgumentException> { evaluateScan(scan, emptyMap(), now) }
+        assertEquals("Pick the symbols to scan", problem(scan.copy(symbols = emptyList())))
+        assertNull(problem(scan), "a scan has no single symbol")
+        assertEquals(listOf(scan), alertsFromJson(alertsToJson(listOf(scan))))
     }
 
     @Test

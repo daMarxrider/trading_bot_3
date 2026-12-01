@@ -240,6 +240,21 @@ fun ChartPage(
             )
         }
     }
+    // the chart's signal (desktop: Signal, #286): ▲ where its position rises, ▼ where it falls, on the real candles
+    val signal = studies.signal
+    val signalPositions = remember(candles, signal, chartType) {
+        val strategy = signal?.strategy
+        if (strategy == null || candles.isEmpty() || chartType == ChartType.Compare || chartType == ChartType.Renko) null
+        else runCatching { strategy.positions(io.github.damarxrider.tradebot.studies.toOhlc(candles), signal.params) }.getOrNull()
+    }
+    val signalLabels = remember(signalPositions, shown, colorsNow) {
+        val pos = signalPositions
+        if (pos == null || pos.size != shown.size) emptyList() else io.github.damarxrider.tradebot.studies.signalChanges(pos).map { (i, buy) ->
+            io.github.damarxrider.tradebot.studies.ChartLabel(
+                i, if (buy) shown[i].low else shown[i].high, if (buy) "▲" else "▼", if (buy) colorsNow.up else colorsNow.down, above = !buy, chip = false,
+            )
+        }
+    }
     val markers = remember(shown, snapshot, econ, showEvents, colorsNow) {
         if (!showEvents) emptyList() else chartMarkers(shown, snapshot?.events.orEmpty(), econ, colorsNow)
     }
@@ -251,10 +266,25 @@ fun ChartPage(
     }
     var reading by remember { mutableStateOf<NewsItem?>(null) }
 
+    val fullScreen = io.github.damarxrider.tradebot.shell.LocalFullScreen.current
+    // on its side (#287) the chart keeps the height: the info sheet waits for portrait (the symbol picker has the lists)
+    val sheet = !io.github.damarxrider.tradebot.shell.windowIsCompactHeight()
     BoxWithConstraints(modifier) {
         val sheetMax = maxHeight
         Column(Modifier.fillMaxSize()) {
-            ChartChips(state)
+            val tools = @Composable {
+                ChartTools(
+                    onAdd = { studies.sheetOpen = true },
+                    onLayers = { studies.listOpen = true },
+                    onOptions = { settings.sheetOpen = true },
+                    drawing = drawings.railOpen && canDraw,
+                    onDraw = if (canDraw) ({ drawings.railOpen = !drawings.railOpen; drawings.chooseTool(null) }) else null,
+                    onExitFullScreen = fullScreen?.exit,
+                    onEnterFullScreen = io.github.damarxrider.tradebot.shell.LocalEnterFullScreen.current,
+                )
+            }
+            // full screen (landscape, #287): the tools join the symbol row so the chart gets the height
+            ChartChips(state, compact = fullScreen != null, trailing = if (fullScreen != null) tools else null)
             Readout(
                 shown,
                 crosshair,
@@ -271,6 +301,16 @@ fun ChartPage(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (signal != null && signalPositions != null) {
+                // the desktop's legend line: the signal and its state at the crosshair (else the last candle)
+                val at = crosshair ?: signalPositions.lastIndex
+                val state = io.github.damarxrider.tradebot.studies.signalState(signalPositions, at)
+                val tint = when (state) { "buy", "long" -> LocalTradebotColors.current.up; "sell", "short" -> LocalTradebotColors.current.down; else -> LocalTradebotColors.current.muted }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Signal: ${signal.title} ", color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(state, color = tint, style = LocalTradebotType.current.label)
+                }
+            }
             marks?.let { m ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Backtest: ${m.strategy} · ${m.trades.size} trades", Modifier.weight(1f), color = LocalTradebotColors.current.text, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -280,12 +320,8 @@ fun ChartPage(
             Legend(
                 legendSeries(priceStyle, overlays),
                 note = legendNote(chartType, settings.versus, symbol),
-                volume = chartType != ChartType.Renko && divisor == null,
-                onAdd = { studies.sheetOpen = true },
-                onLayers = { studies.listOpen = true },
-                onOptions = { settings.sheetOpen = true },
-                drawing = drawings.railOpen && canDraw,
-                onDraw = if (canDraw) ({ drawings.railOpen = !drawings.railOpen; drawings.chooseTool(null) }) else null,
+                volume = settings.volumeOverlay && chartType != ChartType.Renko && divisor == null,
+                tools = if (fullScreen == null) tools else null,
             )
             Row(Modifier.weight(1f).fillMaxWidth()) {
             if (drawings.railOpen && canDraw && shown.isNotEmpty()) DrawingRail(drawings)
@@ -306,9 +342,10 @@ fun ChartPage(
                         onManualScale = { settings.chooseAutoFit(false) },
                         drawings = if (canDraw) drawings else null,
                         markers = markers,
-                        labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels,
+                        labels = (if (chartType.hidesOverlays) emptyList() else layers.labels) + tradeLabels + signalLabels,
                         zones = if (chartType.hidesOverlays) emptyList() else layers.zones,
                         shades = if (chartType.hidesOverlays) emptyList() else layers.shades,
+                        volume = settings.volumeOverlay,
                     )
                     error != null -> Problem(error!!, onRetry = { attempt++ })
                     candles.isNotEmpty() && chartType == ChartType.Renko -> Problem("Not enough movement for a Renko brick yet.", onRetry = null)
@@ -339,9 +376,9 @@ fun ChartPage(
                 }
             }
             }
-            Spacer(Modifier.height(SHEET_PEEK))
+            if (sheet) Spacer(Modifier.height(SHEET_PEEK))
         }
-        InfoSheet(
+        if (sheet) InfoSheet(
             state,
             sources.fundamentals,
             peek = SHEET_PEEK,
@@ -409,9 +446,11 @@ private fun legendNote(type: ChartType, versus: List<String>, symbol: String): S
 
 /** The symbol chip (opens the picker sheet) and the timeframe chips, scrolling sideways on narrow phones. */
 @Composable
-private fun ChartChips(state: MarketsState) {
+private fun ChartChips(state: MarketsState, compact: Boolean = false, trailing: (@Composable () -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().padding(end = if (trailing != null) 4.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp),
+        Modifier.weight(1f).horizontalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = if (compact) 4.dp else 10.dp, bottom = if (compact) 2.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -425,6 +464,8 @@ private fun ChartChips(state: MarketsState) {
         Timeframe.entries.forEach { tf ->
             FilterChip(tf.label, selected = tf == state.timeframe, onClick = { state.chooseTimeframe(tf) })
         }
+    }
+    trailing?.invoke()
     }
 }
 
@@ -467,14 +508,11 @@ private fun Legend(
     series: List<OverlaySeries>,
     note: String?,
     volume: Boolean,
-    onAdd: () -> Unit,
-    onLayers: () -> Unit,
-    onOptions: () -> Unit,
-    drawing: Boolean,
-    onDraw: (() -> Unit)?,
+    /** The chart's buttons; null when they sit in the symbol row (full screen). */
+    tools: (@Composable () -> Unit)?,
 ) {
     val colors = LocalTradebotColors.current
-    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp, top = if (tools == null) 2.dp else 0.dp, bottom = if (tools == null) 4.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -483,6 +521,23 @@ private fun Legend(
             series.filter { it.name.isNotEmpty() }.forEach { LegendItem(it.name, it.color) }
             if (volume) LegendItem("Volume", colors.up.copy(alpha = 0.4f))
         }
+        tools?.invoke()
+    }
+}
+
+/** Drawing tools, chart type and scale, add indicator, on this chart; and in full screen, leaving it. */
+@Composable
+private fun ChartTools(
+    onAdd: () -> Unit,
+    onLayers: () -> Unit,
+    onOptions: () -> Unit,
+    drawing: Boolean,
+    onDraw: (() -> Unit)?,
+    onExitFullScreen: (() -> Unit)?,
+    onEnterFullScreen: (() -> Unit)?,
+) {
+    val colors = LocalTradebotColors.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
         if (onDraw != null) {
             IconButton(onClick = onDraw) {
                 Icon(TbIcons.Trend, contentDescription = if (drawing) "Hide drawing tools" else "Drawing tools", tint = if (drawing) colors.accent else colors.muted)
@@ -491,6 +546,8 @@ private fun Legend(
         IconButton(onClick = onOptions) { Icon(TbIcons.Chart, contentDescription = "Chart type and scale", tint = colors.muted) }
         IconButton(onClick = onAdd) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.muted) }
         IconButton(onClick = onLayers) { Icon(TbIcons.Layers, contentDescription = "Indicators on this chart", tint = colors.muted) }
+        if (onExitFullScreen != null) IconButton(onClick = onExitFullScreen) { Icon(TbIcons.Fullscreen, contentDescription = "Exit full screen", tint = colors.accent) }
+        if (onEnterFullScreen != null) IconButton(onClick = onEnterFullScreen) { Icon(TbIcons.Fullscreen, contentDescription = "Full screen", tint = colors.muted) }
     }
 }
 
