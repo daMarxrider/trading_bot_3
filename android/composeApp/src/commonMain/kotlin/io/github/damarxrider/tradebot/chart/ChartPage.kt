@@ -71,6 +71,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 private const val CANDLE_REFRESH_MS = 20_000L
 private const val QUOTE_REFRESH_MS = 10_000L
@@ -307,14 +309,24 @@ fun ChartPage(
                 val state = io.github.damarxrider.tradebot.studies.signalState(signalPositions, at)
                 val tint = when (state) { "buy", "long" -> LocalTradebotColors.current.up; "sell", "short" -> LocalTradebotColors.current.down; else -> LocalTradebotColors.current.muted }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Signal: ${signal.title} ", color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    Text(state, color = tint, style = LocalTradebotType.current.label)
+                    Tip(
+                        "The signal drawn on this chart and what it says at the crosshair, or at the last candle: buy or sell where it " +
+                            "changes, long or short while it holds. Change it in the indicators list.",
+                        Modifier.weight(1f, fill = false),
+                    ) {
+                        Row {
+                            Text("Signal: ${signal.title} ", Modifier.weight(1f, fill = false), color = LocalTradebotColors.current.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(state, color = tint, style = LocalTradebotType.current.label)
+                        }
+                    }
                 }
             }
             marks?.let { m ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Backtest: ${m.strategy} · ${m.trades.size} trades", Modifier.weight(1f), color = LocalTradebotColors.current.text, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { state.backtestTrades = null }) { Text("Clear", color = LocalTradebotColors.current.accent, style = LocalTradebotType.current.label) }
+                    Tip("Removes the backtest's buy and sell marks from the chart.") {
+                        TextButton(onClick = { state.backtestTrades = null }) { Text("Clear", color = LocalTradebotColors.current.accent, style = LocalTradebotType.current.label) }
+                    }
                 }
             }
             Legend(
@@ -460,9 +472,10 @@ private fun ChartChips(state: MarketsState, compact: Boolean = false, trailing: 
             onClick = { state.pickerOpen = true },
             bold = true,
             trailing = TbIcons.ChevronDown,
+            tip = "Switch the symbol: your watchlists, recent symbols and a search of every exchange.",
         )
         Timeframe.entries.forEach { tf ->
-            FilterChip(tf.label, selected = tf == state.timeframe, onClick = { state.chooseTimeframe(tf) })
+            FilterChip(tf.label, selected = tf == state.timeframe, onClick = { state.chooseTimeframe(tf) }, tip = tf.tip)
         }
     }
     trailing?.invoke()
@@ -539,15 +552,17 @@ private fun ChartTools(
     val colors = LocalTradebotColors.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (onDraw != null) {
-            IconButton(onClick = onDraw) {
-                Icon(TbIcons.Trend, contentDescription = if (drawing) "Hide drawing tools" else "Drawing tools", tint = if (drawing) colors.accent else colors.muted)
-            }
+            TipIconButton(
+                TbIcons.Trend, if (drawing) "Hide drawing tools" else "Drawing tools",
+                "Trend lines, levels, zones, Fibonacci, time lines, notes and a measure tool. Drawings are saved per symbol, in the desktop's format.",
+                onDraw, tint = if (drawing) colors.accent else colors.muted,
+            )
         }
-        IconButton(onClick = onOptions) { Icon(TbIcons.Chart, contentDescription = "Chart type and scale", tint = colors.muted) }
-        IconButton(onClick = onAdd) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.muted) }
-        IconButton(onClick = onLayers) { Icon(TbIcons.Layers, contentDescription = "Indicators on this chart", tint = colors.muted) }
-        if (onExitFullScreen != null) IconButton(onClick = onExitFullScreen) { Icon(TbIcons.Fullscreen, contentDescription = "Exit full screen", tint = colors.accent) }
-        if (onEnterFullScreen != null) IconButton(onClick = onEnterFullScreen) { Icon(TbIcons.Fullscreen, contentDescription = "Full screen", tint = colors.muted) }
+        TipIconButton(TbIcons.Chart, "Chart type and scale", "Chart type (candles, line, Heikin-Ashi, Renko, compare, ratio), how much history to load, extra data and the price scale.", onOptions, tint = colors.muted)
+        TipIconButton(TbIcons.Plus, "Add indicator", "Adds an indicator such as a moving average, RSI or MACD, or one of your scripts.", onAdd, tint = colors.muted)
+        TipIconButton(TbIcons.Layers, "Indicators on this chart", "The indicators and the signal on this chart: change their settings, hide or remove them, and save the set as a layout.", onLayers, tint = colors.muted)
+        if (onExitFullScreen != null) TipIconButton(TbIcons.Fullscreen, "Exit full screen", "Shows the app bar and tabs again until you turn the phone.", onExitFullScreen, tint = colors.accent)
+        if (onEnterFullScreen != null) TipIconButton(TbIcons.Fullscreen, "Full screen", "Hides the app bar and tabs so the chart gets the whole screen.", onEnterFullScreen, tint = colors.muted)
     }
 }
 
@@ -566,7 +581,7 @@ private fun Problem(message: String, onRetry: (() -> Unit)?) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 320.dp).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(message, color = colors.muted, style = LocalTradebotType.current.secondary, textAlign = TextAlign.Center)
-            if (onRetry != null) TextButton(onClick = onRetry) { Text("Retry", color = colors.accent, style = LocalTradebotType.current.tab) }
+            if (onRetry != null) Tip("Loads the candles again.") { TextButton(onClick = onRetry) { Text("Retry", color = colors.accent, style = LocalTradebotType.current.tab) } }
         }
     }
 }

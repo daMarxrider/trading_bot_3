@@ -72,6 +72,8 @@ import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /**
  * The Screener page. Before the first run it shows the builder (mockup C) in place; after a run, the results as
@@ -109,9 +111,7 @@ fun ScreenBuilderScreen(state: ScreenerState, universes: List<Universe>) {
         ScreenBar(
             "Edit screen",
             lead = {
-                IconButton(onClick = { state.builderOpen = false }) {
-                    Icon(TbIcons.Close, contentDescription = "Close", tint = colors.text)
-                }
+                TipIconButton(TbIcons.Close, "Close", "Closes the editor. The results stay as they were until you run the screen again.", { state.builderOpen = false })
             },
             actions = {},
         )
@@ -134,14 +134,16 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
                     (if (draft.universe.note == "largest members") "largest members" else "symbols"),
                 options = universes.map { u -> "${u.title} · ${u.symbols.size}" + if (u.note.isNotEmpty()) " (${u.note})" else "" },
                 onPick = { state.draft = draft.copy(universe = universes[it]) },
+                tip = "The symbols to screen: the largest members of a market index, or one of your watchlists.",
             )
             PickerField(
                 label = "Preset",
                 value = draft.preset ?: "Custom",
                 options = Presets.map { it.name },
                 onPick = { state.draft = draft.withPreset(Presets[it]) },
+                tip = "Ready-made sets of conditions, such as oversold (RSI below 30) or an uptrend (close above SMA 50 above SMA 200). Picking one replaces the conditions below.",
             )
-            SubHeader("Conditions")
+            SubHeader("Conditions", tip = "Each condition compares a column with a number or with another column, such as RSI 14 < 30 or Close > SMA 50. Tap one to edit it.")
             if (draft.conditions.isEmpty()) {
                 Text(
                     "No conditions: every symbol in the universe is listed.",
@@ -158,18 +160,20 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
                     onRemove = { state.draft = draft.edit(draft.conditions.filterIndexed { j, _ -> j != i }) },
                 )
             }
-            OutlinedButton(
+            Tip("Adds a condition: pick a column, a comparison, and a number or another column.", Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { OutlinedButton(
                 onClick = { editing = draft.conditions.size },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
                 Icon(TbIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Add condition", style = type.tab)
-            }
-            SubHeader("Logic")
+            } }
+            SubHeader("Logic", tip = "Whether a symbol has to pass every condition or only one of them.")
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Logic.entries.forEach { logic ->
-                    FilterChip(logic.label, draft.logic == logic, onClick = { state.draft = draft.copy(logic = logic) })
+                    FilterChip(
+                        logic.label, draft.logic == logic, onClick = { state.draft = draft.copy(logic = logic) },
+                        tip = if (logic == Logic.All) "A symbol is listed only if it passes every condition (AND)." else "A symbol is listed if it passes at least one condition (OR).",
+                    )
                 }
             }
             Text(
@@ -179,15 +183,15 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
                 style = type.secondary,
             )
         }) {
-        Button(
+        Tip(RUN_TIP, Modifier.fillMaxWidth().padding(16.dp)) { Button(
             onClick = { state.requestRun() },
             enabled = draft.universe.symbols.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
             Icon(TbIcons.Play, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Run screen", style = type.tab)
-        }
+        } }
         }
     }
     editing?.let { index ->
@@ -206,11 +210,11 @@ private fun BuilderForm(state: ScreenerState, universes: List<Universe>, modifie
 
 /** Mockup `fld`: label over the value with a chevron; tapping opens a menu of [options]. */
 @Composable
-private fun PickerField(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
+private fun PickerField(label: String, value: String, options: List<String>, onPick: (Int) -> Unit, tip: String? = null) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     var open by remember { mutableStateOf(false) }
-    Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+    Tip(tip, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), label) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(4.dp))
                 .border(1.dp, colors.outline, RoundedCornerShape(4.dp))
@@ -254,9 +258,7 @@ private fun ConditionCard(badge: String, condition: Condition, onEdit: () -> Uni
         )
         Text(condition.label(), Modifier.weight(1f), color = colors.text, style = type.body)
         Box {
-            IconButton(onClick = { menu = true }) {
-                Icon(TbIcons.More, contentDescription = "Options for ${condition.label()}", tint = colors.muted)
-            }
+            TipIconButton(TbIcons.More, "Options for ${condition.label()}", "Edit or remove this condition.", { menu = true }, tint = colors.muted)
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Edit", style = type.body) }, onClick = { menu = false; onEdit() })
                 DropdownMenuItem(text = { Text("Remove", style = type.body) }, onClick = { menu = false; onRemove() })
@@ -286,11 +288,13 @@ private fun ConditionDialog(initial: Condition?, onDismiss: () -> Unit, onSave: 
         title = { Text(if (initial == null) "Add condition" else "Edit condition") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                MenuButton(column.title, ScreenColumn.entries.map { it.title }) { column = ScreenColumn.entries[it] }
+                Tip(column.tip, Modifier.fillMaxWidth(), column.title) {
+                    MenuButton(column.title, ScreenColumn.entries.map { it.title }) { column = ScreenColumn.entries[it] }
+                }
                 MenuButton(op.shown, Op.entries.map { it.shown }) { op = Op.entries[it] }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip("Number", against == null, onClick = { against = null })
-                    FilterChip("Column", against != null, onClick = { against = ScreenColumn.entries.first { it != column } })
+                    FilterChip("Number", against == null, onClick = { against = null }, tip = "Compare with a fixed number, such as RSI 14 < 30.")
+                    FilterChip("Column", against != null, onClick = { against = ScreenColumn.entries.first { it != column } }, tip = "Compare with another column of the same symbol, such as Close > SMA 200.")
                 }
                 if (against == null) {
                     OutlinedTextField(
@@ -342,7 +346,9 @@ private fun ResultChips(state: ScreenerState) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconChip(TbIcons.Tune, "Edit screen") { state.editScreen() }
+        Tip("Opens the screen editor: universe, preset, conditions and logic.", title = "Edit screen") {
+            IconChip(TbIcons.Tune, "Edit screen") { state.editScreen() }
+        }
         spec.conditions.forEach { c ->
             FilterChip(
                 c.label(),
@@ -350,17 +356,28 @@ private fun ResultChips(state: ScreenerState) {
                 onClick = { state.removeCondition(c) },
                 trailing = TbIcons.Close,
                 modifier = Modifier.semantics { contentDescription = "${c.label()}. Tap to remove this filter." },
+                tip = "A condition of this screen. Tap to remove it; the list updates without a new run.",
             )
         }
-        FilterChip(spec.universe.title, selected = false, onClick = { state.editScreen() }, trailing = TbIcons.ChevronDown)
+        FilterChip(
+            spec.universe.title, selected = false, onClick = { state.editScreen() }, trailing = TbIcons.ChevronDown,
+            tip = "The symbols screened: ${spec.universe.symbols.size}. Tap to pick another index or watchlist.",
+        )
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        IconChip(
-            if (state.view == ResultsView.List) TbIcons.Grid else TbIcons.Menu,
-            if (state.view == ResultsView.List) "Show as table" else "Show as list",
-        ) { state.view = if (state.view == ResultsView.List) ResultsView.Table else ResultsView.List }
+        Tip(
+            if (state.view == ResultsView.List) "Shows every column side by side in a table; tap a header to sort." else "Shows the results as a list with the main figures.",
+            title = if (state.view == ResultsView.List) "Table" else "List",
+        ) {
+            IconChip(
+                if (state.view == ResultsView.List) TbIcons.Grid else TbIcons.Menu,
+                if (state.view == ResultsView.List) "Show as table" else "Show as list",
+            ) { state.view = if (state.view == ResultsView.List) ResultsView.Table else ResultsView.List }
+        }
         Box {
-            IconChip(TbIcons.Sort, "Sort by ${state.sortedBy.title}") { sortMenu = true }
+            Tip("Sorted by ${state.sortedBy.title}, ${if (state.descending) "highest" else "lowest"} first. Tap to pick another column; picking the same one flips the order.", title = "Sort") {
+                IconChip(TbIcons.Sort, "Sort by ${state.sortedBy.title}") { sortMenu = true }
+            }
             DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                 ScreenColumn.entries.forEach { col ->
                     val arrow = if (col == state.sortedBy) (if (state.descending) "  ▾" else "  ▴") else ""
@@ -534,7 +551,7 @@ private fun HeaderCell(text: String, column: ScreenColumn?, state: ScreenerState
     val colors = LocalTradebotColors.current
     val on = column != null && column == state.sortedBy
     val arrow = if (on) (if (state.descending) " ▾" else " ▴") else ""
-    Text(
+    Tip(column?.let { "${it.tip} Tap to sort by it; again to flip the order." } ?: "Tap a row to chart the symbol.", title = column?.title ?: text) { Text(
         text + arrow,
         Modifier.width(width).height(40.dp)
             .then(if (column != null) Modifier.selectable(selected = on, role = Role.Button, onClick = { state.sortBy(column) }) else Modifier)
@@ -543,29 +560,33 @@ private fun HeaderCell(text: String, column: ScreenColumn?, state: ScreenerState
         style = LocalTradebotType.current.label,
         textAlign = align,
         maxLines = 1,
-    )
+    ) }
 }
 
+
+private const val RUN_TIP = "Loads the daily candles of every symbol in the universe and lists those that pass. Large universes take a minute."
 
 /** Run again with the same screen, or Stop while it runs. */
 @Composable
 private fun RunButton(state: ScreenerState, modifier: Modifier) {
     if (state.running) {
-        ExtendedFloatingActionButton(
-            onClick = { state.stop() },
-            icon = { Icon(TbIcons.Stop, contentDescription = null) },
-            text = { Text("Stop") },
-            modifier = modifier,
-        )
+        Tip("Stops loading candles. The symbols checked so far stay in the list.", modifier) {
+            ExtendedFloatingActionButton(
+                onClick = { state.stop() },
+                icon = { Icon(TbIcons.Stop, contentDescription = null) },
+                text = { Text("Stop") },
+            )
+        }
     } else {
-        ExtendedFloatingActionButton(
-            onClick = {
-                state.applied?.let { state.draft = it }
-                state.requestRun()
-            },
-            icon = { Icon(TbIcons.Play, contentDescription = null) },
-            text = { Text("Run screen") },
-            modifier = modifier,
-        )
+        Tip(RUN_TIP, modifier) {
+            ExtendedFloatingActionButton(
+                onClick = {
+                    state.applied?.let { state.draft = it }
+                    state.requestRun()
+                },
+                icon = { Icon(TbIcons.Play, contentDescription = null) },
+                text = { Text("Run screen") },
+            )
+        }
     }
 }

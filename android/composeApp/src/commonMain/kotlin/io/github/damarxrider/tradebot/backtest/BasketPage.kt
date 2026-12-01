@@ -48,6 +48,9 @@ import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
+import io.github.damarxrider.tradebot.glossary.Glossary
 
 /** The Basket page: mockup A's symbol list and settings, then B's result with C's correlation check. */
 @Composable
@@ -69,42 +72,58 @@ private fun BasketSetup(state: BasketState, markets: MarketsState, modifier: Mod
     Column(modifier) {
         ScrollWithActions(Modifier.weight(1f), content = {
             val all = Strategies.all
-            Field("Strategy", state.strategy.displayName, all.map { it.displayName }) { state.strategy = all[it] }
+            Field("Strategy", state.strategy.displayName, all.map { it.displayName }, tip = "The strategy every symbol trades. Saved combos are listed too.") { state.strategy = all[it] }
             val (_, fromBacktest) = state.params()
             Text(
                 if (fromBacktest) "With the parameters typed in Backtest." else "With its default parameters (pick the same strategy in Backtest to use your own).",
                 Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label,
             )
-            SubHeader("Symbols") { Text("${state.symbols.size}", Modifier.padding(end = 12.dp), color = colors.muted, style = type.label) }
+            SubHeader("Symbols", tip = "The symbols in the basket, at least two. They share one account of 10,000.") {
+                Text("${state.symbols.size}", Modifier.padding(end = 12.dp), color = colors.muted, style = type.label)
+            }
             state.symbols.forEach { s ->
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     SymbolAvatar(s)
                     Text(s, Modifier.weight(1f).padding(start = 12.dp), color = colors.text, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { state.remove(s) }) { Icon(TbIcons.Close, "Remove $s", tint = colors.muted) }
+                    TipIconButton(TbIcons.Close, "Remove $s", "Takes $s out of the basket.", { state.remove(s) }, tint = colors.muted)
                 }
             }
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { markets.openSearch(SearchTarget.Pick("Add to basket") { state.add(it.symbol) }) }) {
-                    Icon(TbIcons.Plus, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add symbol")
+                Tip("Search for a symbol to add to the basket.") {
+                    OutlinedButton(onClick = { markets.openSearch(SearchTarget.Pick("Add to basket") { state.add(it.symbol) }) }) {
+                        Icon(TbIcons.Plus, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add symbol")
+                    }
                 }
             }
             val lists = markets.watchlists.lists.filter { it.symbols.size >= 2 }
             if (lists.isNotEmpty()) {
-                Field("Fill from a watchlist", "Choose…", lists.map { "${it.name} (${it.symbols.size})" }) { i -> lists[i].symbols.forEach { state.add(it) } }
+                Field(
+                    "Fill from a watchlist", "Choose…", lists.map { "${it.name} (${it.symbols.size})" },
+                    tip = "Adds every symbol of a watchlist to the basket. Symbols already in it stay.",
+                ) { i -> lists[i].symbols.forEach { state.add(it) } }
             }
-            SubHeader("Timeframe")
-            ChipRow(Timeframe.entries.map { it.label }, Timeframe.entries.indexOf(state.timeframe)) { state.timeframe = Timeframe.entries[it] }
-            SubHeader("Positions at a time")
+            SubHeader("Timeframe", tip = Glossary.explain("timeframe"))
+            ChipRow(Timeframe.entries.map { it.label }, Timeframe.entries.indexOf(state.timeframe), tips = Timeframe.entries.map { it.tip }) { state.timeframe = Timeframe.entries[it] }
+            SubHeader("Positions at a time", tip = "How many symbols can be held at once.")
             val counts = listOf<Int?>(null) + (1 until state.symbols.size).toList()
-            ChipRow(counts.map { it?.toString() ?: "One per symbol" }, counts.indexOf(state.maxPositions).coerceAtLeast(0)) { state.maxPositions = counts[it] }
+            ChipRow(
+                counts.map { it?.toString() ?: "One per symbol" }, counts.indexOf(state.maxPositions).coerceAtLeast(0),
+                tips = counts.map { n -> n?.let { "At most $it at once; the strongest new signals take the free slots." } ?: "Every symbol can be held at the same time." },
+            ) { state.maxPositions = counts[it] }
             Text("With fewer slots than symbols, the strongest new signals take the free ones; empty slots stay in cash.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
-            SubHeader("Allocation")
-            ChipRow(Allocation.entries.map { it.label }, state.allocation.ordinal) { state.allocation = Allocation.entries[it] }
+            SubHeader("Allocation", tip = "How the money is split between the positions held.")
+            ChipRow(
+                Allocation.entries.map { it.label }, state.allocation.ordinal,
+                tips = Allocation.entries.map { it.description.replaceFirstChar { c -> c.uppercase() } + "." },
+            ) { state.allocation = Allocation.entries[it] }
             Text(state.allocation.description.replaceFirstChar { it.uppercase() } + ".", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
-            SubHeader("Rebalancing")
-            ChipRow(Rebalance.entries.map { it.label }, state.rebalance.ordinal) { state.rebalance = Rebalance.entries[it] }
+            SubHeader("Rebalancing", tip = "When the positions are set back to their target shares. More often keeps the split exact and costs more fees.")
+            ChipRow(
+                Rebalance.entries.map { it.label }, state.rebalance.ordinal,
+                tips = Rebalance.entries.map { if (it == Rebalance.None) "Never rebalances: positions drift with their prices." else "Rebalances " + it.description + "." },
+            ) { state.rebalance = Rebalance.entries[it] }
             Text(state.rebalance.description.replaceFirstChar { it.uppercase() } + ".", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
             Text("Fees and slippage as set in Backtest. Fills at the close, no leverage.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             state.error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.secondary) }
@@ -129,7 +148,7 @@ private fun BasketResultView(state: BasketState, r: BasketResult, modifier: Modi
     val m = r.run.metrics
     Column(modifier.verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { state.back() }) { Icon(TbIcons.Back, "Back to the settings", tint = colors.text) }
+            TipIconButton(TbIcons.Back, "Back to the settings", "Back to the basket's settings.", { state.back() })
             Text("${state.strategy.displayName} on ${r.symbols.size} symbols", color = colors.text, style = type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         KpiGrid(
@@ -141,6 +160,10 @@ private fun BasketResultView(state: BasketState, r: BasketResult, modifier: Modi
                 "Trades" to { Big("${m.trades}") },
                 "Positions on average" to { Big(formatFixed(r.run.avgPositions, 1)) },
             ),
+            tips = mapOf(
+                "vs buy & hold basket" to "The basket's return minus that of buying every symbol in equal parts at the start and holding.",
+                "Positions on average" to "How many symbols were held at the same time, on average over the test.",
+            ),
         )
         Legend(listOf("Basket" to colors.series[3], "Equal-weight buy & hold" to colors.series[0]))
         LineChart(
@@ -148,11 +171,13 @@ private fun BasketResultView(state: BasketState, r: BasketResult, modifier: Modi
             Modifier.fillMaxWidth().height(180.dp),
             description = "Equity of the basket and of equal-weight buy and hold",
             dashed = setOf(1),
+            names = listOf("Basket", "Buy & hold"),
+            valueText = { formatFixed(it, 0) },
         )
         if (state.skipped.isNotEmpty()) {
             Text("Left out: " + state.skipped.entries.joinToString("; ") { "${it.key} (${it.value})" }, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.label)
         }
-        SubHeader("Contribution")
+        SubHeader("Contribution", tip = "What each symbol added to or took from the result, as a share of the starting capital, costs included.")
         val rows = r.perSymbol()
         val maxAbs = rows.maxOf { abs(it[1] as Double) }.takeIf { it > 0 } ?: 1.0
         rows.forEach { row ->
@@ -173,7 +198,10 @@ private fun BasketResultView(state: BasketState, r: BasketResult, modifier: Modi
             }
         }
         Text("Under each symbol: its trades and the share of the time it was held. The figure is the part of the starting capital it made or lost, costs included.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label)
-        SubHeader("Correlation · candle returns")
+        SubHeader(
+            "Correlation · candle returns",
+            tip = "How alike each pair of symbols moved, from −1 (opposite) to 1 (together). A basket of highly correlated symbols spreads less risk than it seems.",
+        )
         CorrelationGrid(r.symbols, r.correlation())
         correlationWarning(r.symbols, r.correlation())?.let {
             Row(

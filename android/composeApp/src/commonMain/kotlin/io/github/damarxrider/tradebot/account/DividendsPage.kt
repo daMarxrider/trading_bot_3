@@ -44,6 +44,12 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.formatFixed
+import io.github.damarxrider.tradebot.ui.chartReadout
+import io.github.damarxrider.tradebot.ui.drawReadout
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import io.github.damarxrider.tradebot.ui.Tip
 
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 private val SIGNS = mapOf("EUR" to "€", "USD" to "$", "GBP" to "£")
@@ -69,7 +75,14 @@ internal fun DividendsView(state: PortfolioState, onOpenSymbol: (String) -> Unit
     var view by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         // Overview | History | Growth (#270, the user's pick)
-        ChipRow(listOf("Overview", "History", "Growth"), view) { view = it }
+        ChipRow(
+            listOf("Overview", "History", "Growth"), view,
+            tips = listOf(
+                "Yearly income, yields, what came in by month, and the next ex-dividend dates.",
+                "Per year, what the shares you held were entitled to next to what the broker paid, sold holdings included.",
+                "How fast each holding's dividend grew over 5, 10 and 15 years, and a projection of your income.",
+            ),
+        ) { view = it }
         when (view) {
             1 -> HistoryView(state)
             2 -> GrowthView(state)
@@ -99,15 +112,21 @@ private fun Overview(
                     "Trailing yield" to { Big(pct(s.annualYield)) },
                     "Yield on cost" to { Big(pct(s.yieldOnCost)) },
                 ),
+                tips = mapOf(
+                    "Income per year" to "What your current holdings pay in a year at their latest dividend rate, before tax.",
+                    "Current yield" to "Income per year as a percent of the holdings' value today.",
+                    "Trailing yield" to "The dividends paid over the last 12 months as a percent of today's value.",
+                    "Yield on cost" to "Income per year as a percent of what you paid for the shares. It grows as dividends rise.",
+                ),
             )
         }
         Received(state.distributions, today)
-        SubHeader("Upcoming")
+        SubHeader("Upcoming", tip = "Ex-dividend dates in the next 90 days: own the shares before that day to get the payment. A dashed date is estimated from past payments.")
         val soon = nexts.values.filter { it.next.exDay.epochDay - today.epochDay <= 90 }.sortedBy { it.next.exDay }
         if (soon.isEmpty()) Text("No ex-dividend dates in the next 90 days.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
         soon.forEach { u -> UpcomingRow(u) { onOpenAt(u.symbol, u.next.exDay) } }
         if (stocks.isNotEmpty()) {
-            SubHeader("Income per holding")
+            SubHeader("Income per holding", tip = "What each stock pays you in a year at its latest rate, its yield, and its next ex-date. Tap one to chart it.")
             stocks.sortedByDescending { it.annualIncome }.forEach { h ->
                 val n = nexts[h.symbol]?.next
                 val next = n?.let { " · next ${it.exDay.day} ${MONTHS[it.exDay.month - 1]}" + if (it.estimated) "~" else "" }.orEmpty()
@@ -125,7 +144,7 @@ private fun Overview(
         }
         val byHolding = receivedBy(state.distributions, "holding")
         if (byHolding.isNotEmpty()) {
-            SubHeader("Received per holding")
+            SubHeader("Received per holding", tip = "Every dividend paid into your account by holding, after tax, from the broker's transaction export.")
             byHolding.forEach { r ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -145,7 +164,7 @@ private fun Received(dists: List<Distribution>, today: Day) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     var by by rememberSaveable { mutableIntStateOf(0) }
-    SubHeader("Received")
+    SubHeader("Received", tip = "Dividends paid into your account after tax. Touch a bar to read its amount.")
     if (dists.isEmpty()) {
         Text(
             "The dividends received come from Scalable Capital's transaction export: in the web broker, Transactions, Export CSV, then share it to tradebot, or use Import next to Scalable Capital on the Holdings tab.",
@@ -162,7 +181,10 @@ private fun Received(dists: List<Distribution>, today: Day) {
             Text(" vs ${today.year - 1}", color = colors.muted, style = type.figure)
         }
     }
-    ChipRow(listOf("Month", "Year"), by) { by = it }
+    ChipRow(
+        listOf("Month", "Year"), by,
+        tips = listOf("This year by month, next to the same month last year.", "Every year since the first payment."),
+    ) { by = it }
     val bars: List<Triple<String, Double, Double?>> = if (by == 0) {
         val months = receivedBy(dists, "month").groupBy { it.key }.mapValues { (_, rs) -> rs.sumOf { it.net } }
         (1..12).map { m ->
@@ -171,7 +193,12 @@ private fun Received(dists: List<Distribution>, today: Day) {
         }
     } else receivedBy(dists, "year").groupBy { it.key }.map { (y, rs) -> Triple(y, rs.sumOf { it.net }, null) }
     val top = bars.maxOf { maxOf(it.second, it.third ?: 0.0) }.takeIf { it > 0 } ?: 1.0
-    Canvas(Modifier.fillMaxWidth().height(130.dp).padding(horizontal = 16.dp, vertical = 6.dp)) {
+    val measurer = rememberTextMeasurer()
+    var picked by remember(by, bars.size) { mutableStateOf<Int?>(null) }
+    Canvas(
+        Modifier.fillMaxWidth().height(130.dp).padding(horizontal = 16.dp, vertical = 6.dp)
+            .chartReadout(bars.size, slots = true) { picked = it },
+    ) {
         val gw = size.width / bars.size
         drawLine(colors.grid, Offset(0f, size.height), Offset(size.width, size.height))
         bars.forEachIndexed { i, (_, net, last) ->
@@ -184,6 +211,15 @@ private fun Received(dists: List<Distribution>, today: Day) {
             }
             if (last != null) bar(x0, last, colors.outline)
             bar(if (two) x0 + bw + 2.dp.toPx() else x0, net, colors.accent)
+        }
+        picked?.let { i ->
+            val (label, net, last) = bars[i]
+            val lines = if (by == 0) {
+                listOf(MONTHS[i] to null, "${today.year - 1}: ${money(last ?: 0.0)}" to colors.outline, "${today.year}: ${money(net)} net" to colors.accent)
+            } else {
+                listOf(label to null, "${money(net)} net" to colors.accent)
+            }
+            drawReadout((i + 0.5f) * gw, lines, measurer, type.label, colors)
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {

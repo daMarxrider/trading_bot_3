@@ -32,6 +32,7 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.SubHeader
 import kotlin.time.Clock
+import io.github.damarxrider.tradebot.ui.Tip
 
 /**
  * The Info tab (desktop sidebar "Info", #165): valuation, margins, growth and dividend yield of a stock, then its
@@ -53,6 +54,19 @@ internal fun InfoPanel(symbol: String, client: FundamentalsClient, active: Boole
     }
 }
 
+/** What each of Yahoo's figures means (#300). */
+private val FIELD_TIPS = mapOf(
+    "P/E" to "Price to earnings: the share price divided by the last 12 months' earnings per share. Roughly how many years of today's profit the price pays for. Compare it with companies in the same sector.",
+    "Forward P/E" to "The share price divided by the earnings per share analysts expect for the next fiscal year.",
+    "P/S" to "Price to sales: the market cap divided by the last 12 months' revenue. Still works when a company makes no profit yet.",
+    "Profit margin" to "The share of revenue left as net profit after all costs, interest and taxes.",
+    "Operating margin" to "The share of revenue left after the costs of running the business, before interest and taxes.",
+    "Revenue growth" to "Revenue of the latest quarter against the same quarter a year earlier.",
+    "Earnings growth" to "Earnings of the latest quarter against the same quarter a year earlier.",
+    "Dividend yield" to "The dividends of one year as a percent of the share price.",
+    "Market cap" to "The share price times the number of shares: what the market values the whole company at.",
+)
+
 @Composable
 private fun Facts(s: Snapshot) {
     val colors = LocalTradebotColors.current
@@ -70,7 +84,7 @@ private fun Facts(s: Snapshot) {
                 Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(label, Modifier.weight(1f), color = colors.muted, style = type.body)
+                Tip(FIELD_TIPS[label], Modifier.weight(1f), label) { Text(label, color = colors.muted, style = type.body) }
                 if (label.endsWith("growth") && value != null) {
                     ChangeText(value * 100, decimals = 1, style = type.figure)
                 } else {
@@ -80,9 +94,9 @@ private fun Facts(s: Snapshot) {
         }
         val upcoming = s.events.filter { it.day >= today }.sortedBy { it.day }
         val past = s.events.filter { it.day < today }.sortedByDescending { it.day }.take(12)
-        if (upcoming.isNotEmpty()) SubHeader("Next")
+        if (upcoming.isNotEmpty()) SubHeader("Next", tip = "Coming earnings reports, ex-dividend dates and splits, as far as Yahoo knows them.")
         upcoming.forEach { EventRow(it.label, it.day, "in ${it.day.epochDay - today.epochDay} days") }
-        if (past.isNotEmpty()) SubHeader("Past")
+        if (past.isNotEmpty()) SubHeader("Past", tip = "Recent earnings reports, ex-dividend dates and splits. The chart marks them with E, D and S when Events is on.")
         past.forEach { EventRow(it.label, it.day, null) }
     }
 }

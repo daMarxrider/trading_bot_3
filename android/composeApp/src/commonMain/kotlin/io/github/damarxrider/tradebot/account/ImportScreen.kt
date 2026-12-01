@@ -56,6 +56,7 @@ import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** A CSV to import (#269): shared to the app from another one (Scalable's export) or picked in Portfolio. */
 class ImportState(
@@ -225,7 +226,7 @@ fun ImportScreen(state: ImportState) {
     LaunchedEffect(state.text) { state.resolve() }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = READABLE_WIDTH).fillMaxSize()) {
-            ScreenBar("Import CSV", lead = { IconButton(onClick = { state.close() }) { Icon(TbIcons.Close, "Close", tint = colors.text) } }, actions = {})
+            ScreenBar("Import CSV", lead = { TipIconButton(TbIcons.Close, "Close", "Closes without importing anything.", { state.close() }) }, actions = {})
             ScrollWithActions(Modifier.weight(1f), content = form@{
                 Text(state.kind.label, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.text, style = type.title)
                 state.done?.let {
@@ -236,8 +237,11 @@ fun ImportScreen(state: ImportState) {
                     CsvKind.ScalableTransactions -> ScalablePart(state)
                     CsvKind.Holdings -> {
                         Text("Positions with symbol, quantity and the average buy price. They replace the chosen broker's holdings.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
-                        SubHeader("Broker")
-                        ChipRow(ManualBroker.entries.map { it.title }, state.broker.ordinal) { state.broker = ManualBroker.entries[it] }
+                        SubHeader("Broker", tip = "The broker these positions are at. Its holdings in Portfolio are replaced by the file's.")
+                        ChipRow(
+                            ManualBroker.entries.map { it.title }, state.broker.ordinal,
+                            tips = ManualBroker.entries.map { "Import as the holdings at ${it.title}." },
+                        ) { state.broker = ManualBroker.entries[it] }
                     }
                     CsvKind.JournalTrades -> Text("Trades exported from tradebot's Journal. Fills that are already here are skipped.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
                     CsvKind.Unknown -> Text(
@@ -295,7 +299,7 @@ private fun ScalablePart(state: ImportState) {
             )
         }
     }
-    SubHeader("Positions now")
+    SubHeader("Positions now", tip = "What you hold after every booking in the file, with the ticker used for its chart. Edit a ticker if the guess is wrong.")
     if (s.holdings.isEmpty()) Text("No open positions after these bookings.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
     s.holdings.forEach { h ->
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

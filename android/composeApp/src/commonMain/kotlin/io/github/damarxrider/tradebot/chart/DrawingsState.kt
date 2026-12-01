@@ -18,6 +18,17 @@ enum class DrawTool(val label: String, val hint: String) {
     ;
 
     val twoPoint: Boolean get() = this == Trend || this == Zone || this == Fib || this == Measure
+
+    /** The rail button's tooltip (#300): what the drawing is for, then [hint]. */
+    val tip: String get() = when (this) {
+        Trend -> "A straight line between two points, such as along the lows of an uptrend."
+        Level -> "A horizontal line at one price, such as support or resistance."
+        Time -> "A vertical line at one moment, such as an earnings date."
+        Zone -> "A shaded box over a price range and a stretch of time."
+        Fib -> "Fibonacci retracement: lines at 23.6, 38.2, 50, 61.8 and 78.6 % of a move (and extensions to 161.8 %), where pullbacks often pause."
+        Note -> "A short text pinned to a point on the chart."
+        Measure -> "Shows the change in price, percent and time between two points."
+    } + " $hint."
 }
 
 /**

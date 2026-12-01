@@ -21,6 +21,10 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import kotlin.math.abs
 import kotlin.math.pow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 /**
  * Lines over the same candles (NaN = gap), dashed horizontal [bands], and the range's bounds as labels on the right.
@@ -41,11 +45,23 @@ fun LineChart(
      * value is above 0; otherwise the axis stays linear.
      */
     log: Boolean = false,
+    /** The readout's names for [series] (same order); without, it shows the values with their colour only. */
+    names: List<String> = emptyList(),
+    /** The readout's first line for point i, such as its date. */
+    xLabel: ((Int) -> String)? = null,
+    /** How the readout writes a value. */
+    valueText: (Double) -> String = ::readoutNumber,
 ) {
     val colors = LocalTradebotColors.current
     val measurer = rememberTextMeasurer()
     val labelStyle = LocalTradebotType.current.label.copy(color = colors.muted)
-    Canvas(modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { contentDescription = description }) {
+    val count = series.maxOfOrNull { it.first.size } ?: 0
+    var picked by remember(count, series.size) { mutableStateOf<Int?>(null) }
+    val labelPx = with(androidx.compose.ui.platform.LocalDensity.current) { labelWidth.toPx() }
+    Canvas(
+        modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { contentDescription = description }
+            .chartReadout(count, slots = false, plotWidth = { it - labelPx }) { picked = it },
+    ) {
         val raw = series.flatMap { (s, _) -> s.filter { it.isFinite() } } + bands.map { it.first }
         if (raw.isEmpty()) return@Canvas
         val logScale = log && fixed == null && raw.all { it > 0 }
@@ -90,8 +106,19 @@ fun LineChart(
         }
         label(hi, true)
         label(lo, false)
+        picked?.let { i ->
+            val step = if (count > 1) w / (count - 1) else 0f
+            val lines = listOfNotNull(xLabel?.let { it(i) to null }) + series.mapIndexedNotNull { k, (s, c) ->
+                val v = s.getOrNull(i)?.takeIf { it.isFinite() } ?: return@mapIndexedNotNull null
+                (names.getOrNull(k)?.let { "$it " } ?: "") + valueText(v) to c
+            }
+            drawReadout(i * step, lines, measurer, labelStyle, colors)
+        }
     }
 }
+
+/** A readout value: two decimals below 1,000, none above. */
+fun readoutNumber(v: Double): String = formatFixed(v, if (abs(v) >= 1000) 0 else 2)
 
 private fun formatAxis(v: Double): String = when {
     abs(v) >= 1000 -> formatFixed(v, 0)

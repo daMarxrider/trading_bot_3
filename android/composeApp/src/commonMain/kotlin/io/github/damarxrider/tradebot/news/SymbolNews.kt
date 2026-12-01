@@ -116,9 +116,11 @@ private fun SymbolNewsRow(symbol: String, item: NewsItem, now: Instant, changeSi
             Text(sourceLine(item, now), color = colors.muted, style = type.label, maxLines = 1)
             Text(item.title, color = colors.text, style = type.sheetHeadline)
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("since", color = colors.muted, style = type.label)
-            ChangeText(change ?: Double.NaN)
+        io.github.damarxrider.tradebot.ui.Tip("How much the price has moved since the headline was published.", title = "Since") {
+            Column(horizontalAlignment = Alignment.End) {
+                Text("since", color = colors.muted, style = type.label)
+                ChangeText(change ?: Double.NaN)
+            }
         }
     }
 }

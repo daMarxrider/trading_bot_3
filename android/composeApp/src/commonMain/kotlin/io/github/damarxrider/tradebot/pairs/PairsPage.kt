@@ -78,6 +78,10 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
+import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.TimeStyle
 
 /**
  * The Pairs page: mockup B's candidate list (search a group or a watchlist), which opens mockup A's analysis of one
@@ -114,12 +118,16 @@ fun PairsPage(state: PairsState, markets: MarketsState, onOpenSymbol: (String) -
                 )
             }
         }
-        ExtendedFloatingActionButton(
-            onClick = { if (!state.searching) scope.launch { state.search() } },
-            icon = { if (state.searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(TbIcons.Search, null) },
-            text = { Text(if (state.searching) "Searching…" else "Search pairs") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
+        Tip(
+            "Tests every pair of symbols in the group for cointegration on daily closes and lists those that pass, strongest first. A big group takes a while.",
+            Modifier.align(Alignment.BottomEnd).padding(16.dp),
+        ) {
+            ExtendedFloatingActionButton(
+                onClick = { if (!state.searching) scope.launch { state.search() } },
+                icon = { if (state.searching) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Icon(TbIcons.Search, null) },
+                text = { Text(if (state.searching) "Searching…" else "Search pairs") },
+            )
+        }
     }
 }
 
@@ -131,24 +139,26 @@ private fun LegsRow(state: PairsState, markets: MarketsState, onAnalyse: () -> U
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LegChip(state.legA, Modifier.weight(1f)) {
+        LegChip(state.legA, Modifier.weight(1f), "The first symbol of the pair. Tap to pick another.") {
             markets.openSearch(SearchTarget.Pick("First leg") { state.legA = it.symbol })
         }
         Icon(TbIcons.Pairs, contentDescription = null, tint = LocalTradebotColors.current.muted, modifier = Modifier.size(20.dp))
-        LegChip(state.legB, Modifier.weight(1f)) {
+        LegChip(state.legB, Modifier.weight(1f), "The second symbol of the pair. Tap to pick another.") {
             markets.openSearch(SearchTarget.Pick("Second leg") { state.legB = it.symbol })
         }
-        FilledTonalButton(onClick = onAnalyse, enabled = state.legA.isNotBlank() && state.legB.isNotBlank() && state.legA != state.legB) {
-            Text("Analyse", style = LocalTradebotType.current.tab)
+        Tip("Tests these two symbols: whether their gap returns to normal, how far it is from normal now, and how fast it closes.") {
+            FilledTonalButton(onClick = onAnalyse, enabled = state.legA.isNotBlank() && state.legB.isNotBlank() && state.legA != state.legB) {
+                Text("Analyse", style = LocalTradebotType.current.tab)
+            }
         }
     }
 }
 
 @Composable
-private fun LegChip(symbol: String, modifier: Modifier, onClick: () -> Unit) {
+private fun LegChip(symbol: String, modifier: Modifier, tip: String, onClick: () -> Unit) = Tip(tip, modifier) {
     val colors = LocalTradebotColors.current
     Box(
-        modifier.height(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.accentContainer)
+        Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.accentContainer)
             .selectable(selected = false, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = "Leg $symbol. Tap to change." },
         contentAlignment = Alignment.Center,
@@ -168,7 +178,10 @@ private fun ListChips(state: PairsState, universes: List<PairUniverse>) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box {
-            FilterChip(state.universe.title, true, onClick = { universeMenu = true }, trailing = TbIcons.ChevronDown)
+            FilterChip(
+                state.universe.title, true, onClick = { universeMenu = true }, trailing = TbIcons.ChevronDown,
+                tip = "The group searched for pairs. Pairs work best within one sector or asset class, where prices share a cause.",
+            )
             DropdownMenu(expanded = universeMenu, onDismissRequest = { universeMenu = false }) {
                 universes.forEach { u ->
                     DropdownMenuItem(
@@ -178,7 +191,10 @@ private fun ListChips(state: PairsState, universes: List<PairUniverse>) {
                 }
             }
         }
-        FilterChip("|z| ≥ ${formatFixed(state.settings.entry, 0)}", state.onlyWide, onClick = { state.onlyWide = !state.onlyWide })
+        FilterChip(
+            "|z| ≥ ${formatFixed(state.settings.entry, 0)}", state.onlyWide, onClick = { state.onlyWide = !state.onlyWide },
+            tip = "Only pairs whose gap is at least ${formatFixed(state.settings.entry, 0)} standard deviations from normal now: the ones with a trade on.",
+        )
         Box {
             FilterChip(
                 when (state.correction) {
@@ -187,7 +203,10 @@ private fun ListChips(state: PairsState, universes: List<PairUniverse>) {
                     PairSearch.Correction.None -> "No correction"
                 },
                 false,
-                onClick = { correctionMenu = true }, trailing = TbIcons.ChevronDown)
+                onClick = { correctionMenu = true }, trailing = TbIcons.ChevronDown,
+                tip = "Testing many pairs lets some pass by luck. False discovery rate keeps about 5 % of the listed pairs false; " +
+                    "Bonferroni is stricter, about one false pair in the whole search; None lets many through.",
+            )
             DropdownMenu(expanded = correctionMenu, onDismissRequest = { correctionMenu = false }) {
                 PairSearch.Correction.entries.forEach { c ->
                     DropdownMenuItem(text = { Text(c.label, style = type.body) }, onClick = { state.correction = c; correctionMenu = false })
@@ -227,19 +246,35 @@ private fun CandidateRow(c: PairSearch.Candidate, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text("${c.a} / ${c.b}", color = colors.text, style = type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                "p ${formatP(c.test.p)} · half-life ${c.halfLife?.let { formatFixed(it, 1) + " d" } ?: "—"} · corr ${formatFixed(c.correlation, 2)}",
-                color = colors.muted,
-                style = type.secondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Tip("p: $P_TIP\nHalf-life: $HALF_LIFE_TIP\nCorr: $CORR_TIP") {
+                Text(
+                    "p ${formatP(c.test.p)} · half-life ${c.halfLife?.let { formatFixed(it, 1) + " d" } ?: "—"} · corr ${formatFixed(c.correlation, 2)}",
+                    color = colors.muted,
+                    style = type.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("z ${signed(c.zscore, 2)}", color = colors.text, style = type.listPrice)
-            Text(if (c.zscore > 0) "short spread" else "long spread", color = colors.muted, style = type.secondary)
+        Tip("$Z_TIP ${if (c.zscore > 0) "Short spread: sell ${c.a}, buy ${c.b}." else "Long spread: buy ${c.a}, sell ${c.b}."}", title = "z ${signed(c.zscore, 2)}") {
+            Column(horizontalAlignment = Alignment.End) {
+                Text("z ${signed(c.zscore, 2)}", color = colors.text, style = type.listPrice)
+                Text(if (c.zscore > 0) "short spread" else "long spread", color = colors.muted, style = type.secondary)
+            }
         }
     }
+}
+
+private const val Z_TIP = "How many standard deviations the gap between the two prices is from its normal level. Far from 0 means the gap is unusually wide."
+private const val P_TIP = "The cointegration test's p-value: the chance of a link this strong between two unrelated prices. Lower is better; below 0.05 is the usual bar."
+private const val HALF_LIFE_TIP = "How many days the gap typically takes to close halfway. Short half-lives mean quick trades."
+private const val CORR_TIP = "How alike the two prices' daily returns are, from −1 to 1. High correlation alone doesn't make a pair; cointegration does."
+
+/** The date of common day [i] of the legs, for the chart readouts; z-score and chance end on the last day too. */
+private fun PairReport.dayAt(i: Int, n: Int = analysis.zscore.size): String {
+    val t = legs.times
+    val k = i + (t.size - n).coerceAtLeast(0)
+    return t.getOrNull(k)?.let { formatTime(it, TimeStyle.Date) } ?: ""
 }
 
 /** "+2.14", "−2.14" with a real minus. */
@@ -269,10 +304,16 @@ private fun PairAnalysis(state: PairsState, markets: MarketsState, onOpenSymbol:
     Column(modifier) {
         ScreenBar(
             "${state.legA} / ${state.legB}",
-            lead = { IconButton(onClick = { state.analysisOpen = false }) { Icon(TbIcons.Back, "Back to the pairs list", tint = colors.text) } },
+            lead = { TipIconButton(TbIcons.Back, "Back to the pairs list", "Back to the list of candidate pairs.", { state.analysisOpen = false }) },
             actions = {},
         )
-        FixedTabs(listOf("Analysis", "Legs"), tab, onSelect = { tab = it })
+        FixedTabs(
+            listOf("Analysis", "Legs"), tab, onSelect = { tab = it },
+            tips = listOf(
+                "The gap's z-score over time with the entry and stop bands, the key figures, and the chance a trade closes before the stop.",
+                "Both prices from 100 (the second times the hedge ratio) and the gap between them.",
+            ),
+        )
         val report = state.report
         when {
             // each tab keeps its own scroll position: Legs shouldn't open scrolled past its legend
@@ -298,6 +339,7 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
         Modifier.fillMaxWidth().height(200.dp),
         bands = listOf(s.entry to colors.up, -s.entry to colors.up, s.stop to colors.down, -s.stop to colors.down, 0.0 to colors.muted),
         description = "z-score of the gap, now ${signed(r.zNow, 2)}",
+        names = listOf("z"), xLabel = { r.dayAt(it) }, valueText = { signed(it, 2) },
     )
     val chance = r.chanceNow
     val inside = abs(r.zNow) <= s.exit
@@ -314,6 +356,14 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
             },
             "Correlation" to formatFixed(r.stats.correlation, 2),
         ),
+        tips = mapOf(
+            "z now" to "$Z_TIP Trades open beyond ±${formatFixed(s.entry, 0)} and stop out beyond ±${formatFixed(s.stop, 0)}.",
+            "Half-life" to HALF_LIFE_TIP,
+            "Hedge ratio" to "How many units of ${r.b}'s log price match one of ${r.a}'s (β). A trade holds β times as much of ${r.b} as of ${r.a}.",
+            "Coint. p" to P_TIP,
+            "Close before stop" to "The chance that a trade opened now closes to the exit before it hits the stop, within ${formatFixed(s.horizon, 0)} days.",
+            "Correlation" to CORR_TIP,
+        ),
     )
     Text(
         "Chance that a trade opened now closes to ±${formatFixed(s.exit, 1)} σ before ±${formatFixed(s.stop, 0)} σ within " +
@@ -329,6 +379,7 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
         Modifier.fillMaxWidth().height(110.dp),
         fixed = 0.0 to 100.0,
         description = "Chance to close before the stop over time",
+        names = listOf("Chance"), xLabel = { r.dayAt(it) }, valueText = { formatFixed(it, 0) + " %" },
     )
     SettingsRow(state)
     Text(
@@ -348,10 +399,19 @@ private fun SettingsRow(state: PairsState) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChip("Rolling", !s.kalman, onClick = { state.settings = s.copy(kalman = false) })
-        FilterChip("Kalman", s.kalman, onClick = { state.settings = s.copy(kalman = true) })
+        FilterChip(
+            "Rolling", !s.kalman, onClick = { state.settings = s.copy(kalman = false) },
+            tip = "Fits the hedge ratio and the gap's mean over a moving window of days. Simple and steady.",
+        )
+        FilterChip(
+            "Kalman", s.kalman, onClick = { state.settings = s.copy(kalman = true) },
+            tip = "A Kalman filter updates the hedge ratio every day. It follows a changing relationship faster, with more noise.",
+        )
         listOf(20, 60, 120).forEach { w ->
-            FilterChip("$w d", s.window == w, onClick = { state.settings = s.copy(window = w) })
+            FilterChip(
+                "$w d", s.window == w, onClick = { state.settings = s.copy(window = w) },
+                tip = "Measures the gap's mean and spread over the last $w days. Shorter reacts faster; longer is steadier.",
+            )
         }
     }
 }
@@ -374,6 +434,7 @@ private fun LegsTab(r: PairReport, onOpenSymbol: (String) -> Unit) {
         ),
         Modifier.fillMaxWidth().height(210.dp),
         description = "${r.a} and ${r.b} rebased to 100",
+        names = listOf(r.a, r.b), xLabel = { r.dayAt(it, a.size) }, valueText = { formatFixed(it, 1) },
     )
     Text("Gap (log a − β · log b)", Modifier.padding(start = 16.dp, top = 12.dp), color = colors.muted, style = LocalTradebotType.current.label)
     val gap = DoubleArray(a.size) { la[it] - lb[it] }
@@ -383,10 +444,11 @@ private fun LegsTab(r: PairReport, onOpenSymbol: (String) -> Unit) {
         Modifier.fillMaxWidth().height(130.dp),
         bands = listOf(0.0 to colors.muted),
         description = "The gap around its mean",
+        names = listOf("Gap"), xLabel = { r.dayAt(it, gap.size) }, valueText = { signed(it, 3) },
     )
     Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip("Chart ${r.a}", false, onClick = { onOpenSymbol(r.a) }, trailing = TbIcons.Chart)
-        FilterChip("Chart ${r.b}", false, onClick = { onOpenSymbol(r.b) }, trailing = TbIcons.Chart)
+        FilterChip("Chart ${r.a}", false, onClick = { onOpenSymbol(r.a) }, trailing = TbIcons.Chart, tip = "Opens ${r.a} on the chart.")
+        FilterChip("Chart ${r.b}", false, onClick = { onOpenSymbol(r.b) }, trailing = TbIcons.Chart, tip = "Opens ${r.b} on the chart.")
     }
 }
 
@@ -404,20 +466,20 @@ private fun Legend(items: List<Pair<String, Color>>) {
 
 /** Mockup `kpis`: label over value, two per row. */
 @Composable
-private fun Kpis(items: List<Pair<String, String>>) {
+private fun Kpis(items: List<Pair<String, String>>, tips: Map<String, String> = emptyMap()) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (label, value) ->
-                    Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(colors.surface)
+                    Tip(tips[label], Modifier.weight(1f), label) { Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface)
                             .border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(12.dp),
                     ) {
                         Text(label, color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(value, color = colors.text, style = type.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
-                    }
+                    } }
                 }
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }

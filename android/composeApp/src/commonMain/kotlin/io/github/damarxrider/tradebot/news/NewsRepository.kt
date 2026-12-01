@@ -120,7 +120,12 @@ private val NON_ALNUM = Regex("[^a-z0-9]+")
 internal fun titleKey(title: String): String = title.lowercase().replace(PUBLISHER_SUFFIX, "").replace(NON_ALNUM, "")
 
 /** The list chips of mockup variant A. */
-enum class NewsCategory(val label: String) { All("All"), Watchlist("Watchlist"), Crypto("Crypto"), Stocks("Stocks") }
+enum class NewsCategory(val label: String, val tip: String) {
+    All("All", "Every headline from your news sources."),
+    Watchlist("Watchlist", "Only headlines about symbols in your watchlists."),
+    Crypto("Crypto", "Only crypto news."),
+    Stocks("Stocks", "Only stock market news."),
+}
 
 /** The items in [category], and only those tagged [symbol] if it is set. */
 fun filterNews(

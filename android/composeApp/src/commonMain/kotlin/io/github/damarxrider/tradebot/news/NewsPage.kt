@@ -59,6 +59,8 @@ import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** How often the list refreshes itself when auto-refresh is on, and how old it may be when the page opens. */
 val NEWS_AUTO_REFRESH = 5.minutes
@@ -166,23 +168,27 @@ private fun FilterRow(
             Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            NewsCategory.entries.forEach { c -> NewsChip(c.label, c == category, onClick = { onCategory(c) }) }
+            NewsCategory.entries.forEach { c -> NewsChip(c.label, c == category, onClick = { onCategory(c) }, tip = c.tip) }
             SymbolFilterChip(symbol, symbols, onSymbol)
             MenuChip("Source", publisher, publishers, onPublisher)
-            NewsChip("Filter", searching, onClick = onSearch, modifier = Modifier.semantics { contentDescription = "Filter headlines by text" })
+            NewsChip(
+                "Filter", searching, onClick = onSearch, modifier = Modifier.semantics { contentDescription = "Filter headlines by text" },
+                tip = "Shows a text field: only headlines whose title, summary or symbols contain the text stay.",
+            )
             NewsChip(
                 "Auto-refresh",
                 autoRefresh,
                 onClick = { onAutoRefresh(!autoRefresh) },
                 modifier = Modifier.semantics { contentDescription = "Auto-refresh every ${NEWS_AUTO_REFRESH.inWholeMinutes} minutes" },
                 leading = NewsIcons.Clock,
+                tip = "Loads new headlines every ${NEWS_AUTO_REFRESH.inWholeMinutes} minutes while this page is open.",
             )
         }
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             if (loading) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
-                IconButton(onClick = onRefresh) { Icon(NewsIcons.Refresh, contentDescription = "Refresh", tint = colors.text) }
+                TipIconButton(NewsIcons.Refresh, "Refresh", "Loads the latest headlines now.", onRefresh)
             }
         }
     }
@@ -194,12 +200,13 @@ private fun MenuChip(placeholder: String, chosen: String?, options: List<String>
     var menu by rememberSaveable { mutableStateOf(false) }
     Box {
         if (chosen == null) {
-            NewsChip(placeholder, false, onClick = { menu = true }, trailing = NewsIcons.Chevron)
+            NewsChip(placeholder, false, onClick = { menu = true }, trailing = NewsIcons.Chevron, tip = "Show only one publisher's headlines.")
         } else {
             NewsChip(
                 chosen, true, onClick = { onPick(null) },
                 modifier = Modifier.semantics { contentDescription = "Only $chosen. Tap to show all." },
                 trailing = NewsIcons.Close,
+                tip = "Showing only $chosen. Tap to show every source again.",
             )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -214,7 +221,7 @@ private fun SymbolFilterChip(symbol: String?, symbols: List<String>, onSymbol: (
     var menu by rememberSaveable { mutableStateOf(false) }
     Box {
         if (symbol == null) {
-            NewsChip("Symbol", false, onClick = { menu = true }, trailing = NewsIcons.Chevron)
+            NewsChip("Symbol", false, onClick = { menu = true }, trailing = NewsIcons.Chevron, tip = "Show only headlines about one symbol.")
         } else {
             NewsChip(
                 symbol,
@@ -222,6 +229,7 @@ private fun SymbolFilterChip(symbol: String?, symbols: List<String>, onSymbol: (
                 onClick = { onSymbol(null) },
                 modifier = Modifier.semantics { contentDescription = "Only $symbol. Tap to show all symbols." },
                 trailing = NewsIcons.Close,
+                tip = "Showing only $symbol. Tap to show every symbol again.",
             )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -340,12 +348,10 @@ fun NewsReader(
     }
     Column(modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(NewsIcons.Back, contentDescription = "Back to headlines", tint = colors.text) }
+            TipIconButton(NewsIcons.Back, "Back to headlines", "Back to the list of headlines.", onBack)
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { share("${item.title}\n${item.url}") }) {
-                Icon(NewsIcons.Share, contentDescription = "Share", tint = colors.text)
-            }
-            IconButton(onClick = openArticle) { Icon(NewsIcons.External, contentDescription = "Open in browser", tint = colors.text) }
+            TipIconButton(NewsIcons.Share, "Share", "Sends the headline and its link to another app.", { share("${item.title}\n${item.url}") })
+            TipIconButton(NewsIcons.External, "Open in browser", "Opens the full article on the publisher's site.", openArticle)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)) {

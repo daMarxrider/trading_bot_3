@@ -64,6 +64,8 @@ import io.github.damarxrider.tradebot.ui.SearchField
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /**
  * Mockup "Scanner" C: sources (the watchlists, switched on or off), indicator columns as chips, filters with a
@@ -83,13 +85,16 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             "Scan setup",
-            lead = { IconButton(onClick = { state.setupOpen = false }) { Icon(TbIcons.Back, contentDescription = "Back", tint = colors.text) } },
+            lead = { TipIconButton(TbIcons.Back, "Back", "Back to the scan. Changes are kept.", { state.setupOpen = false }) },
             actions = {},
         )
         ScrollWithActions(Modifier.weight(1f), content = {
-            SubHeader("Sources")
+            SubHeader("Sources", tip = "The watchlists and indices to scan. All symbols of the switched-on ones are checked, each once.")
             var indexTab by remember { mutableStateOf(setup.activeIndices.isNotEmpty() && setup.activeLists(watchlists).isEmpty()) }
-            io.github.damarxrider.tradebot.ui.FixedTabs(listOf("Watchlists", "Indices"), if (indexTab) 1 else 0, onSelect = { indexTab = it == 1 })
+            io.github.damarxrider.tradebot.ui.FixedTabs(
+                listOf("Watchlists", "Indices"), if (indexTab) 1 else 0, onSelect = { indexTab = it == 1 },
+                tips = listOf("Your own watchlists.", "The largest members of market indices such as the S&P 500 or the DAX."),
+            )
             val rows: List<Triple<String, String, String>> = if (indexTab) {
                 io.github.damarxrider.tradebot.screener.IndexUniverses.map { u ->
                     Triple("$INDEX_PREFIX${u.id}", u.title, "${u.symbols.size} symbols" + if (u.note.isNotEmpty()) " · ${u.note}" else "")
@@ -113,16 +118,16 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
                 }
             }
 
-            SubHeader("Columns")
+            SubHeader("Columns", tip = "Indicators computed for every symbol, one column each in the table. Their crosses and threshold alerts become signals.")
             FlowRow(
                 Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 setup.columns.forEach { col ->
-                    FilterChip(col.title, selected = true, onClick = { editColumn = col }, trailing = TbIcons.Close)
+                    FilterChip(col.title, selected = true, onClick = { editColumn = col }, trailing = TbIcons.Close, tip = "${col.indicator.description}. Tap to change its inputs or remove it.")
                 }
-                FilterChip("Add", selected = false, onClick = { addingColumn = true }, trailing = TbIcons.Plus)
+                FilterChip("Add", selected = false, onClick = { addingColumn = true }, trailing = TbIcons.Plus, tip = "Adds an indicator as a column.")
             }
             Text(
                 "Tap a column to change its inputs or remove it. Crosses and other alerts of a column become signals.",
@@ -131,7 +136,7 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
                 style = type.label,
             )
 
-            SubHeader("Filters")
+            SubHeader("Filters", tip = "Only symbols that pass every switched-on filter show in the table and the signals, such as RSI 14 below 30. Tap one to edit it.")
             setup.filters.forEach { f ->
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -148,32 +153,36 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Switch(checked = f.enabled, onCheckedChange = { state.changeSetup(setup.toggleFilter(f.key)) })
+                    Tip(if (f.enabled) "On: symbols must pass this filter. Off keeps it for later." else "Off: the filter is kept but not applied.") {
+                        Switch(checked = f.enabled, onCheckedChange = { state.changeSetup(setup.toggleFilter(f.key)) })
+                    }
                 }
             }
-            OutlinedButton(
-                onClick = { addingFilter = true },
-                enabled = setup.columns.isNotEmpty(),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            Tip(
+                if (setup.columns.isEmpty()) "Add a column first: filters compare a column's value." else "Adds a filter on a column: above, below, between or outside values.",
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Icon(TbIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Add filter", style = type.tab)
+                OutlinedButton(onClick = { addingFilter = true }, enabled = setup.columns.isNotEmpty()) {
+                    Icon(TbIcons.Plus, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add filter", style = type.tab)
+                }
             }
 
-            SubHeader("Candles")
+            SubHeader("Candles", tip = "The candle size the indicators are computed on. Signals fire when a candle of this size closes.")
             FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Timeframe.entries.forEach { tf ->
-                    FilterChip(tf.label, tf == setup.timeframe, onClick = { state.changeSetup(setup.copy(timeframe = tf)) })
+                    FilterChip(tf.label, tf == setup.timeframe, onClick = { state.changeSetup(setup.copy(timeframe = tf)) }, tip = tf.tip)
                 }
             }
-            SubHeader("Interval")
+            SubHeader("Interval", tip = "How often the scan checks all symbols again. Shorter catches signals sooner and uses more data.")
             FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SCAN_INTERVALS.forEach { m ->
                     FilterChip(
                         if (m == 1) "1 minute" else "$m minutes",
                         m == setup.intervalMinutes,
                         onClick = { state.changeSetup(setup.copy(intervalMinutes = m)) },
+                        tip = "Checks every symbol again every ${if (m == 1) "minute" else "$m minutes"}.",
                     )
                 }
             }
@@ -314,7 +323,7 @@ private fun ColumnDialog(
                 if (indicator.plotOutputs.size > 1) {
                     Text("Shown in the table", style = LocalTradebotType.current.label, color = LocalTradebotColors.current.muted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        indicator.plotOutputs.forEach { o -> FilterChip(o, o == output, onClick = { output = o }) }
+                        indicator.plotOutputs.forEach { o -> FilterChip(o, o == output, onClick = { output = o }, tip = "Show the indicator's $o line in the table and use it in filters.") }
                     }
                 }
             }
@@ -362,7 +371,9 @@ private fun FilterDialog(
                 val outputs = column.indicator.plotOutputs
                 if (outputs.size > 1) Menu(output, outputs) { output = outputs[it] }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterOp.entries.forEach { o -> FilterChip(o.label, o == op, onClick = { op = o }) }
+                    FilterOp.entries.forEach { o ->
+                        FilterChip(o.label, o == op, onClick = { op = o }, tip = o.tip)
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(

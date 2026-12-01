@@ -71,6 +71,14 @@ enum class FilterOp(val label: String) {
     ;
 
     val twoBounds: Boolean get() = this == Outside || this == Between
+
+    /** The chip's tooltip (#300). */
+    val tip: String get() = when (this) {
+        Above -> "Passes when the value is above the number."
+        Below -> "Passes when the value is below the number."
+        Outside -> "Passes when the value is below the low or above the high, such as RSI outside 30 to 70."
+        Between -> "Passes when the value is between the low and the high."
+    }
 }
 
 /**

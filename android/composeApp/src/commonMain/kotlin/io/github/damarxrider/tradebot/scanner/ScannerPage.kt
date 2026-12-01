@@ -62,6 +62,8 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 private val SYMBOL_COL = 104.dp
 private val VALUE_COL = 92.dp
@@ -88,7 +90,13 @@ fun ScannerPage(state: ScannerState, markets: MarketsState, onOpenSymbol: (Strin
     var tab by rememberSaveable { mutableStateOf(0) }
     Column(modifier) {
         LiveBar(state, sources = setup.sourceCount(markets.watchlists), symbols = symbols.size)
-        FixedTabs(listOf("Signals", "Table"), tab, onSelect = { tab = it })
+        FixedTabs(
+            listOf("Signals", "Table"), tab, onSelect = { tab = it },
+            tips = listOf(
+                "Every cross, threshold and alert the scan found, newest on top, with the candle it fired on. Tap one to chart the symbol.",
+                "One row per symbol with the current value of every column. Tap a header to sort by it.",
+            ),
+        )
         when (tab) {
             0 -> SignalList(state, onOpenSymbol, Modifier.weight(1f).fillMaxWidth())
             else -> ScanTable(state, markets, onOpenSymbol, Modifier.weight(1f).fillMaxWidth())
@@ -113,19 +121,21 @@ private fun LiveBar(state: ScannerState, sources: Int, symbols: Int) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (state.running) colors.up else colors.outline))
-        Text(
-            status,
-            Modifier.weight(1f).padding(start = 10.dp),
-            color = colors.text,
-            style = type.secondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        IconButton(onClick = { state.setupOpen = true }) { Icon(TbIcons.Settings, contentDescription = "Scan setup", tint = colors.text) }
-        TextButton(
-            onClick = { if (state.running) state.running = false else if (symbols > 0) state.running = true else state.setupOpen = true },
+        Tip(
+            "Live: the scan checks every symbol again at the interval set in the setup. Skipped symbols had no data this round.",
+            Modifier.weight(1f).padding(start = 10.dp), "Status",
         ) {
-            Text(if (state.running) "Stop" else "Start", color = colors.accent, style = type.tab)
+            Text(status, color = colors.text, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        TipIconButton(TbIcons.Settings, "Scan setup", "What to scan: sources, indicator columns, filters, candle size and how often.", { state.setupOpen = true })
+        Tip(
+            if (state.running) "Stops scanning. The signals found so far stay." else "Starts scanning. It runs while this page is on screen and the app is open.",
+        ) {
+            TextButton(
+                onClick = { if (state.running) state.running = false else if (symbols > 0) state.running = true else state.setupOpen = true },
+            ) {
+                Text(if (state.running) "Stop" else "Start", color = colors.accent, style = type.tab)
+            }
         }
     }
     Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
@@ -232,10 +242,12 @@ private fun ScanTable(state: ScannerState, markets: MarketsState, onOpenSymbol: 
             )
         }
         Row(Modifier.fillMaxWidth().background(colors.bg)) {
-            HeaderCell("Symbol", SortKey.Symbol, sort, SYMBOL_COL, TextAlign.Start) { sort = sort.tap(it) }
+            HeaderCell("Symbol", SortKey.Symbol, sort, SYMBOL_COL, TextAlign.Start, tip = "Tap to sort A to Z; tap a row to chart it.") { sort = sort.tap(it) }
             Row(Modifier.weight(1f).horizontalScroll(scroll)) {
-                columns.forEach { col -> HeaderCell(col.shortTitle, SortKey.Column(col.key), sort, VALUE_COL, TextAlign.End) { sort = sort.tap(it) } }
-                HeaderCell("Chg", SortKey.Change, sort, CHANGE_COL, TextAlign.End) { sort = sort.tap(it) }
+                columns.forEach { col ->
+                    HeaderCell(col.shortTitle, SortKey.Column(col.key), sort, VALUE_COL, TextAlign.End, tip = "${col.title}: ${col.indicator.description}, on the last closed candle. Tap to sort by it.") { sort = sort.tap(it) }
+                }
+                HeaderCell("Chg", SortKey.Change, sort, CHANGE_COL, TextAlign.End, tip = "The price change from the quote: 24 hours for crypto, since the previous close for stocks. Tap to sort by it.") { sort = sort.tap(it) }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
@@ -252,7 +264,7 @@ private fun ScanTable(state: ScannerState, markets: MarketsState, onOpenSymbol: 
 }
 
 @Composable
-private fun HeaderCell(label: String, key: SortKey, sort: TableSort?, width: Dp, align: TextAlign, onTap: (SortKey) -> Unit) {
+private fun HeaderCell(label: String, key: SortKey, sort: TableSort?, width: Dp, align: TextAlign, tip: String? = null, onTap: (SortKey) -> Unit) = Tip(tip, title = label) {
     val colors = LocalTradebotColors.current
     val on = sort?.key == key
     val arrow = when {

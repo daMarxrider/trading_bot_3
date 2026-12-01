@@ -36,6 +36,8 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /*
  * The "On this chart" screen's Signal and Layouts sections (#284, #286), the desktop chart's Signal choice and its
@@ -43,7 +45,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
  */
 
 @Composable
-private fun Row2(title: String, subtitle: String, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
+private fun Row2(title: String, subtitle: String, onClick: () -> Unit, tip: String? = null, trailing: @Composable () -> Unit = {}) = Tip(tip, Modifier.fillMaxWidth(), title) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -60,14 +62,17 @@ private fun Row2(title: String, subtitle: String, onClick: () -> Unit, trailing:
 internal fun SignalSection(state: StudiesState) {
     val colors = LocalTradebotColors.current
     var choosing by remember { mutableStateOf(false) }
-    SubHeader("Signal")
+    SubHeader(
+        "Signal",
+        tip = "A strategy whose buys (▲) and sells (▼) are marked on the chart, like the desktop's signal. One per chart; the legend shows what it says at the crosshair.",
+    )
     val signal = state.signal
     Row2(
         signal?.title ?: "None",
         if (signal == null) "Choose a strategy: the chart marks its buys ▲ and sells ▼" else "Marks the strategy's buys ▲ and sells ▼ · tap to change",
         onClick = { choosing = true },
     ) {
-        if (signal != null) IconButton(onClick = { state.chooseSignal(null) }) { Icon(TbIcons.Close, contentDescription = "Remove the signal", tint = colors.muted) }
+        if (signal != null) TipIconButton(TbIcons.Close, "Remove the signal", "Takes the buy and sell marks off the chart.", { state.chooseSignal(null) }, tint = colors.muted)
     }
     if (choosing) SignalDialog(signal, onDismiss = { choosing = false }) { state.chooseSignal(it); choosing = false }
 }
@@ -93,7 +98,7 @@ private fun SignalDialog(current: SignalSpec?, onDismiss: () -> Unit, onChoose: 
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (s == null) {
                     signalStrategies().forEach { st ->
-                        Row2(st.displayName, st.description.ifEmpty { st.id }, onClick = { strategy = st })
+                        Row2(st.displayName, st.description.ifEmpty { st.id }, onClick = { strategy = st }, tip = io.github.damarxrider.tradebot.glossary.Glossary.explain(st.id))
                     }
                 } else {
                     s.params.forEach { spec ->
@@ -135,7 +140,15 @@ internal fun LayoutsSection(state: StudiesState, chart: ChartSettings?, onMessag
     val colors = LocalTradebotColors.current
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
-    SubHeader("Layouts", action = { TextButton(onClick = { naming = true }) { Text("Save current", color = colors.accent) } })
+    SubHeader(
+        "Layouts",
+        tip = "Saved sets of indicators, signal and line style. Tap one to put it on this chart; they stay when you switch symbols.",
+        action = {
+            Tip("Saves this chart's indicators, signal and line style under a name.") {
+                TextButton(onClick = { naming = true }) { Text("Save current", color = colors.accent) }
+            }
+        },
+    )
     if (state.layouts.isEmpty()) {
         Text(
             "Save the indicators, the signal and the line style as a layout to put them on the chart again in one tap.",
@@ -151,7 +164,7 @@ internal fun LayoutsSection(state: StudiesState, chart: ChartSettings?, onMessag
             }
             onMessage("Layout “$name” applied" + if (skipped.isEmpty()) "" else " (skipped, not in this version: ${skipped.joinToString()})")
         }) {
-            IconButton(onClick = { deleting = name }) { Icon(TbIcons.Trash, contentDescription = "Delete $name", tint = colors.muted) }
+            TipIconButton(TbIcons.Trash, "Delete $name", "Deletes this layout. Asks first; the chart keeps what it shows now.", { deleting = name }, tint = colors.muted)
         }
     }
     if (naming) {

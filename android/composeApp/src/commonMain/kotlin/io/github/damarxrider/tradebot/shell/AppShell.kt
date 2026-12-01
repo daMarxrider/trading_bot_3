@@ -58,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.TbIcons
 
@@ -134,8 +136,8 @@ fun AppShell(
                 NavRail(
                     selection.group, onSelect = { selection = selection.selectGroup(it) },
                     actions = if (compactHeight) ({
-                        IconButton(onClick = onAlerts) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.muted) }
-                        IconButton(onClick = onSettings) { Icon(TbIcons.Settings, contentDescription = "Settings", tint = colors.muted) }
+                        TipIconButton(TbIcons.Bell, "Alerts", ALERTS_TIP, onAlerts, tint = colors.muted)
+                        TipIconButton(TbIcons.Settings, "Settings", SETTINGS_TIP, onSettings, tint = colors.muted)
                     }) else null,
                 )
                 content(
@@ -146,6 +148,9 @@ fun AppShell(
         }
     }
 }
+
+private const val ALERTS_TIP = "Price, indicator and signal alerts. They are checked about every 15 minutes in the background and live while the app is open."
+private const val SETTINGS_TIP = "Theme, API keys, news sources, data cache, notifications, the glossary and app updates."
 
 /** Mockup `.tab`: 64 dp, title 22 sp, mode chip, then 48 dp icon buttons. */
 @Composable
@@ -181,15 +186,19 @@ private fun TopAppBar(
                 overflow = TextOverflow.Ellipsis,
             )
             ModeChip(label)
-            IconButton(onClick = onAlerts) { Icon(TbIcons.Bell, contentDescription = "Alerts", tint = colors.text) }
-            IconButton(onClick = onSettings) { Icon(TbIcons.Settings, contentDescription = "Settings", tint = colors.text) }
+            TipIconButton(TbIcons.Bell, "Alerts", ALERTS_TIP, onAlerts)
+            TipIconButton(TbIcons.Settings, "Settings", SETTINGS_TIP, onSettings)
         }
     }
 }
 
 /** Mockup `.mode`: 11 sp semibold, 1 dp border, surface-hi fill, 6 dp corners. */
 @Composable
-private fun ModeChip(label: String) {
+private fun ModeChip(label: String) = Tip(
+    "No bot places orders from this phone; bots run on the desktop app. Orders you place yourself in the order " +
+        "ticket each ask for your fingerprint, face or screen lock.",
+    title = "Research mode",
+) {
     val colors = LocalTradebotColors.current
     val shape = RoundedCornerShape(6.dp)
     Text(
@@ -213,7 +222,7 @@ private fun PageTabs(pages: List<Page>, selected: Page, onSelect: (Page) -> Unit
         ) {
             pages.forEach { page ->
                 val on = page == selected
-                Box(
+                Tip(page.tip, title = page.label) { Box(
                     Modifier.height(48.dp)
                         .selectable(selected = on, role = Role.Tab, onClick = { onSelect(page) })
                         .drawBehind {
@@ -226,7 +235,7 @@ private fun PageTabs(pages: List<Page>, selected: Page, onSelect: (Page) -> Unit
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(page.label, color = if (on) colors.accent else colors.muted, style = type.tab, maxLines = 1)
-                }
+                } }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
@@ -272,10 +281,10 @@ private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit, actions: (@
 }
 
 @Composable
-private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> Unit, modifier: Modifier) {
+private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> Unit, modifier: Modifier) = Tip(group.tip, modifier, group.label) {
     val colors = LocalTradebotColors.current
     Column(
-        modifier.selectable(selected = on, role = Role.Tab, onClick = onClick),
+        Modifier.fillMaxSize().selectable(selected = on, role = Role.Tab, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {

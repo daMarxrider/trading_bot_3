@@ -55,6 +55,8 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.launch
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /**
  * The order ticket: exchange, pair, side, market or limit, amount. Review shows the rounded order; the first real
@@ -89,7 +91,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
-            ScreenBar("New order", lead = { IconButton(onClick = close) { Icon(TbIcons.Close, "Close", tint = colors.text) } }, actions = {})
+            ScreenBar("New order", lead = { TipIconButton(TbIcons.Close, "Close", "Closes the ticket. Nothing is ordered.", close) }, actions = {})
             val placed = state.placed
             if (placed != null) {
                 Column(Modifier.weight(1f).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -106,16 +108,25 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
             }
             ScrollWithActions(Modifier.weight(1f), content = {
                 val brokers = state.let { settingsBrokers(it) }
-                SubHeader("Exchange")
-                ChipRow(brokers.map { it.title }, brokers.indexOf(state.broker).coerceAtLeast(0)) { state.broker = brokers[it] }
-                SubHeader("Pair")
+                SubHeader("Exchange", tip = "The exchanges whose API keys you added in Settings. The order goes to the one picked here.")
+                ChipRow(brokers.map { it.title }, brokers.indexOf(state.broker).coerceAtLeast(0), tips = brokers.map { "Order on ${it.title}." }) { state.broker = brokers[it] }
+                SubHeader("Pair", tip = "What to trade, such as BTC/USDT: buy or sell the first currency, paid in the second. Tap to pick another.")
                 Row(Modifier.fillMaxWidth().clickable { markets.openSearch(SearchTarget.Pick("Order for") { state.symbol = it.symbol }) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(state.symbol, Modifier.weight(1f), color = colors.text, style = type.title)
                     state.lastPrice?.let { Text("last ${formatPrice(it)}", color = colors.muted, style = type.secondary) }
                     Icon(TbIcons.ChevronDown, null, Modifier.padding(start = 8.dp).size(20.dp), tint = colors.muted)
                 }
-                ChipRow(listOf("Buy", "Sell"), if (state.side == "buy") 0 else 1) { state.side = if (it == 0) "buy" else "sell" }
-                ChipRow(listOf("Market", "Limit"), if (state.type == "market") 0 else 1) { state.type = if (it == 0) "market" else "limit" }
+                ChipRow(
+                    listOf("Buy", "Sell"), if (state.side == "buy") 0 else 1,
+                    tips = listOf("Buy the first currency of the pair with the second.", "Sell the first currency of the pair for the second."),
+                ) { state.side = if (it == 0) "buy" else "sell" }
+                ChipRow(
+                    listOf("Market", "Limit"), if (state.type == "market") 0 else 1,
+                    tips = listOf(
+                        "Fills right away at the best price on offer. Fast, but in a thin market the price can be worse than the last one.",
+                        "Fills only at your price or better. It may wait, or never fill.",
+                    ),
+                ) { state.type = if (it == 0) "market" else "limit" }
                 val r = state.rules
                 OutlinedTextField(
                     state.amountText, { state.amountText = it; state.error = null }, label = { Text("Amount" + (r?.let { " (${it.base})" } ?: "")) },
@@ -138,11 +149,13 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
                 state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
                 Text("Every order is confirmed with your fingerprint, face or screen lock. Not financial advice.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             }) {
-            Button(
-                enabled = !state.placing && state.rules != null,
-                onClick = { state.check()?.let { review = it } },
-                modifier = Modifier.fillMaxWidth().padding(16.dp).height(48.dp),
-            ) { Text(if (state.placing) "Placing…" else "Review order") }
+            Tip("Shows the order rounded to the exchange's steps before anything is sent. Placing it then asks for your fingerprint, face or screen lock.", Modifier.fillMaxWidth().padding(16.dp)) {
+                Button(
+                    enabled = !state.placing && state.rules != null,
+                    onClick = { state.check()?.let { review = it } },
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) { Text(if (state.placing) "Placing…" else "Review order") }
+            }
             }
         }
     }

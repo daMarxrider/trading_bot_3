@@ -62,6 +62,8 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** The Scripts page state: the library and the file open in the editor. */
 class ScriptsState(val store: ScriptStore) {
@@ -113,18 +115,26 @@ fun ScriptsPage(state: ScriptsState, modifier: Modifier = Modifier) {
                 val (inds, rest) = entries.partition { it.result?.strategies.isNullOrEmpty() }
                 listOf("Indicators" to inds, "Strategies" to rest).forEach { (title, list) ->
                     if (list.isEmpty()) return@forEach
-                    SubHeader(title)
+                    SubHeader(
+                        title,
+                        tip = if (title == "Indicators") "Scripts that add indicators. Switched on, they show up in the chart's indicator list."
+                        else "Scripts that add strategies. Switched on, they show up in Backtest, Basket and as chart signals.",
+                    )
                     list.forEach { e -> ScriptRow(state, e) }
                 }
                 importMessage?.let { Text(it, Modifier.padding(16.dp), color = colors.text, style = type.secondary) }
                 Text("Kept on this phone. Import a .py file from the desktop's plugin folder, or share one back.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             }) {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = import, modifier = Modifier.weight(1f).height(48.dp)) { Text("Import .py") }
-                Button(onClick = { state.newScript() }, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Icon(TbIcons.Plus, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("New script")
+                Tip("Pick a .py file, such as one from the desktop's plugin folder. It is copied onto the phone.", Modifier.weight(1f)) {
+                    OutlinedButton(onClick = import, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Import .py") }
+                }
+                Tip("Opens the editor with a small example indicator to start from.", Modifier.weight(1f)) {
+                    Button(onClick = { state.newScript() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Icon(TbIcons.Plus, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("New script")
+                    }
                 }
             }
             }
@@ -155,7 +165,9 @@ private fun ScriptRow(state: ScriptsState, e: ScriptEntry) {
                 color = if (failed) colors.down else colors.muted, style = type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
-        Switch(checked = e.enabled, onCheckedChange = { state.store.setEnabled(e.file, it); state.changed() })
+        Tip(if (e.enabled) "On: the script runs and its indicators or strategies are offered. Off keeps the file but doesn't run it." else "Off: the file is kept but not run. Switch on to load it.") {
+            Switch(checked = e.enabled, onCheckedChange = { state.store.setEnabled(e.file, it); state.changed() })
+        }
     }
 }
 
@@ -181,13 +193,15 @@ fun ScriptEditor(state: ScriptsState) {
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.fillMaxSize()) {
-            ScreenBar(file, lead = { IconButton(onClick = close) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {
-                IconButton(onClick = { share(value.text) }) { Icon(TbIcons.Share, "Share the file", tint = colors.text) }
-                if (state.store.entries.any { it.file == file }) IconButton(onClick = { confirmDelete = true }) { Icon(TbIcons.Trash, "Delete", tint = colors.muted) }
-                TextButton(onClick = {
-                    result = state.store.save(file, value.text)
-                    state.changed()
-                }) { Text("Save") }
+            ScreenBar(file, lead = { TipIconButton(TbIcons.Back, "Back", "Back to the script library.", close) }, actions = {
+                TipIconButton(TbIcons.Share, "Share the file", "Sends the script as text to another app, for example to copy it to the desktop.", { share(value.text) })
+                if (state.store.entries.any { it.file == file }) TipIconButton(TbIcons.Trash, "Delete", "Deletes the script from the phone. Asks first.", { confirmDelete = true }, tint = colors.muted)
+                Tip("Saves the script and loads it at once. Errors show above the code with their line.") {
+                    TextButton(onClick = {
+                        result = state.store.save(file, value.text)
+                        state.changed()
+                    }) { Text("Save") }
+                }
             })
             result?.let { r ->
                 Text(

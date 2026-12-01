@@ -37,6 +37,16 @@ enum class Timeframe(
     ;
 
     val intraday: Boolean get() = millis < D1.millis
+
+    /** The chip's tooltip (#300). */
+    val tip: String get() = "Each candle covers " + when (this) {
+        M1 -> "one minute. Only the last few days are available."
+        M15 -> "15 minutes."
+        H1 -> "one hour."
+        H4 -> "four hours."
+        D1 -> "one day."
+        W1 -> "one week."
+    }
 }
 
 /** Last price and its change in percent: over 24 h for crypto, against the previous close for the rest. */
@@ -65,6 +75,17 @@ enum class SymbolCategory(val label: String) {
     Forex("Forex"),
     Indices("Indices"),
     Futures("Futures"),
+    ;
+
+    /** The search chip's tooltip (#300). */
+    val tip: String get() = when (this) {
+        Crypto -> "Crypto pairs from Binance, such as BTC/USDT."
+        Stocks -> "Company shares, from Yahoo Finance."
+        Etfs -> "Exchange-traded funds, from Yahoo Finance."
+        Forex -> "Currency pairs such as EUR/USD (Yahoo symbols ending in =X)."
+        Indices -> "Stock market indices such as the S&P 500 (^GSPC). You can chart them but not trade them."
+        Futures -> "Futures contracts such as gold (GC=F), from Yahoo Finance."
+    }
 }
 
 /** A search result or watchlist entry. [name] and [exchange] may be empty when unknown. */
