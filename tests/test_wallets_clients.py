@@ -4,7 +4,6 @@
 transfers and decoy candidates (#312). No network."""
 
 import pytest
-import wallets_fakes as wf
 
 from tradebot.wallets.clients.cardano import KoiosClient
 from tradebot.wallets.clients.esplora import EsploraClient
@@ -19,6 +18,8 @@ from tradebot.wallets.clients.solana import SolanaClient
 from tradebot.wallets.clients.tron import TronGridClient
 from tradebot.wallets.core import Chain, UnavailableError, b58check, b58check_encode
 from tradebot.wallets.runner import Pacing, Runner, Transport
+
+from . import wallets_fakes as wf
 
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 SPAM = "0x1111111111111111111111111111111111111111"

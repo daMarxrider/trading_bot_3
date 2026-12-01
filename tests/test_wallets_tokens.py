@@ -4,7 +4,6 @@
 
 import pandas as pd
 import pytest
-import wallets_fakes as wf
 
 from tradebot.wallets.core import Chain, Holding, Transfer
 from tradebot.wallets.runner import Pacing, Transport
@@ -16,6 +15,8 @@ from tradebot.wallets.service import (
     wallet_fills,
 )
 from tradebot.wallets.tokens import TokenLists, split
+
+from . import wallets_fakes as wf
 
 USDC = "0xA0b86991c6218b36c1d19d4a2e9Eb0cE3606eB48"
 SPAM = "0x1111111111111111111111111111111111111111"

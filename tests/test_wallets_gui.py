@@ -7,7 +7,8 @@ import random
 
 import pandas as pd
 import pytest
-import wallets_fakes as wf
+
+from . import wallets_fakes as wf
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")

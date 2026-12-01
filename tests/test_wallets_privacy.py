@@ -8,7 +8,6 @@ import itertools
 import random
 
 import pytest
-import wallets_fakes as wf
 
 from tradebot.wallets.clients.esplora import EsploraClient
 from tradebot.wallets.clients.evm import BlockscoutClient
@@ -18,6 +17,8 @@ from tradebot.wallets.runner import Explorers, Pacing, Runner, Transport
 from tradebot.wallets.service import WalletService
 from tradebot.wallets.store import WalletStore
 from tradebot.wallets.tokens import TokenLists
+
+from . import wallets_fakes as wf
 
 ME = wf.USER_ETH.lower()
 DECOYS = [f"0x{i:040x}" for i in range(1, 6)]
