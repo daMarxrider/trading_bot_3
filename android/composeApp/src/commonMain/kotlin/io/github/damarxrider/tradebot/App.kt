@@ -105,6 +105,17 @@ fun App(
     // first: saved studies, alerts and strategies may use the scripts' indicators
     val scripts = remember(store) { ScriptsState(ScriptStore(store).also { it.loadAll() }) }
     val settings = remember(store) { AppSettings(store).also { NewsService.repository.sources = it.newsSources } }
+    // #268: one check for a newer release per start of the app (not per rotation or resume)
+    val updates = remember(store) { io.github.damarxrider.tradebot.update.UpdateState(store) }
+    val updateInstaller = io.github.damarxrider.tradebot.update.rememberUpdateInstaller()
+    val appVersion = rememberAppVersion()
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val session = io.github.damarxrider.tradebot.update.UpdateSession
+        if (!session.checked && updates.enabled && updateInstaller?.automatic == true && appVersion.isNotEmpty()) {
+            session.checked = true
+            updates.offer = io.github.damarxrider.tradebot.update.checkForUpdate(http, appVersion)
+        }
+    }
     val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
     val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
     val studies = remember(store) { StudiesState(store) }
@@ -260,14 +271,17 @@ fun App(
             OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(
                 settings,
-                remember(brokerKeys, http, delivery, markets) {
+                remember(brokerKeys, http, delivery, markets, updates, updateInstaller) {
                     SettingsDeps(
                         brokerKeys, http, delivery,
                         clearMemoryCache = { (markets.market as? CachedMarketData)?.clear() },
                         now = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+                        updates = updates,
+                        installer = updateInstaller,
                     )
                 },
             )
+            io.github.damarxrider.tradebot.update.UpdateDialogs(updates, updateInstaller, appVersion)
         }
     }
 }
