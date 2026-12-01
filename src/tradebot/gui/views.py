@@ -768,11 +768,16 @@ class PortfolioView(QWidget):
         pf, bench, engine = self._pf, self.benchmark.text().strip(), self.engine
         period = self.perf_period.currentData() or "all"
         factory = self._journal_factory or Journal
+        brokers = [n for n, cb in self.checks.items() if cb.isChecked()]
         self.status.emit("analysing the portfolio …")
 
         def work():
+            from tradebot.config import load_config
+            from tradebot.portfolio_account import load_account, price_rules
+
+            account = load_account(brokers, engine)  # the export's trades, transfers and cash (#309)
             j = factory()
-            fills = j.fills("real")
+            fills = account.fills if account else j.fills("real")
             j.close()
             first = min((pd.Timestamp(f["time"]) for f in fills), default=None)
             since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=365)
@@ -782,8 +787,11 @@ class PortfolioView(QWidget):
             def raw_close(sym):
                 return engine.get_ohlc(sym, "1d", start=since)["close"]
 
-            fills, close = self._with_wallets(list(fills), raw_close)
-            return analyse(close, pf, fills, bench, targets, period=period)
+            fills, close = self._with_wallets(list(fills), raw_close)  # #312
+            by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
+            return analyse(close, pf, fills, bench, targets, period=period, moves=account.moves or None,
+                           cash=account.cash if account else None,
+                           rules=price_rules(engine, account.names, by_coin) if account else None)
 
         run_async(work, self.show_analytics, lambda e: self.status.emit(f"analysis failed: {e}"))
 
@@ -833,8 +841,19 @@ class PortfolioView(QWidget):
                     f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
                     f"{pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), benchmark "
                     f"{pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
+            if s.get("cash") is not None:
+                text += f"<br>Cash {s['cash']:,.2f} is part of the value; paid in counts deposits less withdrawals."
             if s.get("shadow") is not None:
                 text += "<br>" + _shadow_line(s, bench_name, t)
+            from html import escape
+
+            from tradebot.portfolio_quality import notes_for
+
+            notes = notes_for(s, out.get("price_notes", {}), out.get("quality", []))
+            if notes:  # muted, so a data problem is seen but doesn't shout (#309)
+                shown = notes[:5] + ([f"and {len(notes) - 5} more: tradebot portfolio-analytics lists them"]
+                                     if len(notes) > 5 else [])
+                text += f'<br><span style="color:{t.muted}">' + "<br>".join(escape(n) for n in shown) + "</span>"
             self.perf_summary.setText(text)
         else:
             self.perf_summary.setText("No journal fills with price data: the history needs orders recorded in the journal.")
@@ -852,8 +871,11 @@ class PortfolioView(QWidget):
         self.status.emit(f"loading portfolio from {', '.join(names)} …")
 
         def work():
+            from tradebot.portfolio_account import cash_of
+
             positions = [p for n in names for p in create_broker(n, data=self.engine).get_positions()]
             pf = build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
+            pf.cash = cash_of(names, self.engine)  # sales kept as cash count (#309)
             return self._add_wallets(pf)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
@@ -886,7 +908,7 @@ class PortfolioView(QWidget):
         self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
         self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
-        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k)))  # #285
+        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")

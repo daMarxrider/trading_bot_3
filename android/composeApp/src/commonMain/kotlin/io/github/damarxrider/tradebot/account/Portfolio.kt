@@ -17,6 +17,9 @@ enum class AssetClass(val key: String, val label: String) { Crypto("crypto", "Cr
 /** What a holding is, for the allocation and the lists (#285, desktop `portfolio.KINDS`): key -> label. */
 val KINDS = linkedMapOf("stock" to "Stocks", "etf" to "ETFs and funds", "crypto" to "Crypto")
 
+/** The name of the cash line in the holdings and the allocation (#309). */
+const val CASH = "Cash"
+
 // fund-only issuers; Amundi, Invesco, WisdomTree, Franklin are listed companies too (their funds say ETF or UCITS)
 private val FUND_WORDS = Regex(
     """\b(ETF|ETC|ETN|ETP|UCITS)\b|\((Acc|Dist)\)|\b(iShares|Vanguard|Xtrackers|SPDR|Lyxor|CoinShares|HANetf|Scalable MSCI)\b""",
@@ -67,8 +70,9 @@ data class Holding(
     val annualIncome: Double get() = quantity * dividends.forwardAnnual
 }
 
-class PortfolioSummary(val holdings: List<Holding>) {
-    val totalValue: Double get() = holdings.sumOf { it.value }
+class PortfolioSummary(val holdings: List<Holding>, val cash: Double = 0.0) {
+    /** The holdings and the [cash] on the account: money from sold securities and deposits, from the transaction export (#309). */
+    val totalValue: Double get() = holdings.sumOf { it.value } + cash
     val annualIncome: Double get() = holdings.sumOf { it.annualIncome }
     val currentYield: Double get() = if (totalValue != 0.0) annualIncome / totalValue else 0.0
     val annualYield: Double get() = if (totalValue != 0.0) holdings.sumOf { it.quantity * it.dividends.trailingAnnual } / totalValue else 0.0
@@ -84,8 +88,9 @@ class PortfolioSummary(val holdings: List<Holding>) {
 
     /** Weights by holding or by asset class, largest first (desktop `allocation`). */
     fun allocation(byClass: Boolean = false): List<Pair<String, Double>> {
-        val groups = if (byClass) holdings.groupBy { it.kind }.mapValues { (_, hs) -> hs.sumOf { it.value } } // #285
+        val groups = if (byClass) holdings.groupBy { it.kind }.mapValues { (_, hs) -> hs.sumOf { it.value } }.toMutableMap() // #285
         else LinkedHashMap<String, Double>().also { m -> holdings.forEach { m[it.symbol] = (m[it.symbol] ?: 0.0) + it.value } }
+        if (cash > 0) groups[if (byClass) "cash" else CASH] = cash
         val total = groups.values.sum()
         return if (total != 0.0) groups.map { it.key to it.value / total }.sortedByDescending { it.second } else groups.toList()
     }

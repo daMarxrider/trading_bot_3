@@ -2240,6 +2240,10 @@ def portfolio_analytics(
         help="Compare from this period's first day (1m, 3m, ytd, 1y or all), the value then "
              "counting as the first deposit",
         autocompletion=complete.choices(*((p, "") for p in PERIODS)))] = "all",
+    etps_by_coin: Annotated[Optional[bool], typer.Option(
+        "--etps-by-coin/--own-prices",
+        help="Price physical crypto ETPs by the coin times the derived entitlement (default: the "
+             "[portfolio] etps_by_coin setting, off)")] = None,
 ):
     """Portfolio over time (time- and money-weighted return vs a benchmark, from the journal, and
     against the same deposits invested in the benchmark), correlation matrix, risk shares and
@@ -2257,9 +2261,18 @@ def portfolio_analytics(
         raise typer.BadParameter("1m, 3m, ytd, 1y or all", param_hint="--period")
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
+    from tradebot.config import load_config
+    from tradebot.portfolio_account import load_account, price_rules
+
+    account = load_account(broker, engine)  # the export's trades, transfers and cash (#309)
+    for failed in account.failed:
+        console.print(f"[bold red]can't read the transactions of {escape(failed)}[/]")
     journal = Journal()
-    fills = journal.fills(mode)
+    fills = account.fills if account else journal.fills(mode)
     journal.close()
+    if etps_by_coin is None:
+        etps_by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
+    rules = price_rules(engine, account.names, etps_by_coin) if account else None
     first = min((pd.Timestamp(f["time"]) for f in fills), default=None)
     first = first.tz_localize("UTC") if first is not None and first.tzinfo is None else first
     since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
@@ -2267,7 +2280,8 @@ def portfolio_analytics(
     with console.status("pricing holdings and loading history ..."):
         pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
         out = analyse(lambda s: engine.get_ohlc(s, "1d", start=start)["close"], pf, fills, benchmark, targets,
-                      tolerance / 100, period=period)
+                      tolerance / 100, period=period, moves=account.moves or None,
+                      cash=account.cash if account else None, rules=rules)
     _print_analytics(out, plot, benchmark)
 
 
@@ -2297,6 +2311,14 @@ def _print_analytics(out: dict, plot: bool, benchmark: str) -> None:
     else:
         console.print("[yellow]No journal fills with price data: the performance history needs orders recorded "
                       "in the journal (tradebot journal).[/]")
+    if perf and perf["summary"].get("cash") is not None:
+        console.print(f"cash [bold]{perf['summary']['cash']:,.2f}[/] of the value (paid in = deposits less "
+                      "withdrawals; sales kept as cash are not withdrawals)")
+    from tradebot.portfolio_quality import notes_for
+
+    if perf and perf["summary"]:
+        for line in notes_for(perf["summary"], out.get("price_notes", {}), out.get("quality", [])):
+            console.print(f"[dim]{escape(line)}[/]")
     if out["correlation"] is not None:
         corr = out["correlation"]
         t = Table(title="correlation of daily returns")

@@ -94,7 +94,7 @@ def test_the_dividends_tab_shows_income_received_and_upcoming(app, tmp_path, mon
         d.by.button(1).click()
         labels, bars = d.chart.bars()
         assert labels == ["2023", "2024"]
-        assert bars[1][1] == pytest.approx(34 + 34 + 10 + 1234.5 - 185.18), "2024's net"
+        assert bars[1][1] == pytest.approx(40 + 40 + 10 + 1234.5), "2024's net: the amounts booked"
         assert "per year" in d.received_note.text()
     finally:
         v.deleteLater()
@@ -145,7 +145,7 @@ def test_history_counts_the_shares_held_on_each_ex_date_and_names_unknown_securi
         assert list(df.index) == sorted(df.index, reverse=True), "newest year first"
         # the trades leave 100 ACME shares (50 + 50 + 100 - 100); the ex-date 80 days ago pays 0.5
         assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(50.0)
-        assert df.at["2024", "received gross"] == pytest.approx(40 + 40 + 10 + 1234.5)
+        assert df.at["2024", "received gross"] == pytest.approx(40 + 40 + 10 + 1234.5 + 6 + 6 + 185.18)
         assert "Other Co" in h.note.text(), "a security without a ticker is named"
     finally:
         v.deleteLater()

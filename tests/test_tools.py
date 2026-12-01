@@ -189,7 +189,7 @@ def test_gear_button_is_at_the_bottom_of_the_sidebar(app, config_file, tmp_path,
 
 # -- categories and broker API keys ---------------------------------------------------------------------
 def test_categories_on_the_left_switch_pages(dialog):
-    assert dialog.page_names == ["Appearance", "Integrations", "News sources", "Notifications", "Data & cache"]
+    assert dialog.page_names == ["Appearance", "Integrations", "News sources", "Notifications", "Data & cache", "Updates"]
     assert dialog.nav_group.buttons()[4].text().endswith("Data && cache")  # shown as "&", not a shortcut
     assert dialog.nav_group.checkedButton() is dialog.nav_group.buttons()[0]  # opens on Appearance
     first = dialog.pages.currentWidget()

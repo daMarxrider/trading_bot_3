@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from tradebot.brokers import scalable_csv as scsv
 from tradebot.brokers.scalable_csv import ScalableRow
@@ -172,4 +172,146 @@ def total_return(positions: Iterable[tuple[float, float]], realisations: Iterabl
                        dividends_net)
 
 
-__all__ = ["Ledger", "Realisation", "RebuiltHolding", "TotalReturn", "total_return"]
+# -- the account as dated events (#309): quantities, trade prices and the cash account ---------------------------
+
+@dataclass(frozen=True)
+class LedgerEvent:
+    """One dated change of the account, as the performance page needs it (``CsvImport.kt``
+    ``LedgerEvent`` is the port).
+
+    ``kind``: ``buy`` and ``sell`` (``shares`` signed, ``price`` and ``fee`` of the trade), ``move``
+    (shares in or out with no cash: a corporate action), ``deposit`` and ``withdrawal`` (external
+    money, ``external``), ``income`` (distributions, interest) and ``cost`` (fees, taxes). ``cash``
+    is the change of the cash balance."""
+
+    time: datetime
+    kind: str
+    cash: float = 0.0
+    external: bool = False
+    isin: str = ""
+    name: str = ""
+    shares: float = 0.0
+    price: float | None = None
+    fee: float = 0.0
+
+
+def _value(r: ScalableRow, shares: float) -> float:
+    """What a security row is worth: its booked amount, else shares x price (0 when neither)."""
+    if r.amount:
+        return abs(r.amount)
+    return abs(r.price * shares) if r.price else 0.0
+
+
+def _custody(rows: list[ScalableRow]) -> dict[int, float]:
+    """The part of every custody transfer (not corporate actions) that is cancelled by the opposite
+    transfer of the same ISIN: out one day and back in the next leaves the position as it was.
+    ``line`` -> the shares matched. Outgoing lines wait in a queue (oldest first) for the
+    incoming ones."""
+    matched: dict[int, float] = defaultdict(float)
+    queue: dict[str, list[list]] = defaultdict(list)
+    for r in sorted(rows, key=lambda r: (r.time, 0 if _outgoing(r) else 1, -r.line)):
+        e = scsv.effect_of(r)
+        if _corporate(r) or e not in (scsv.TRANSFER_IN, scsv.TRANSFER_OUT) or not r.shares:
+            continue
+        q = abs(r.shares)
+        if e == scsv.TRANSFER_OUT:
+            queue[r.isin].append([r.line, q])
+            continue
+        for waiting in queue[r.isin]:
+            take = min(q, waiting[1])
+            waiting[1] -= take
+            q -= take
+            matched[waiting[0]] += take
+            matched[r.line] += take
+            if q <= 1e-9:
+                break
+    return matched
+
+
+def _security_events(r: ScalableRow, e: str, cancelled: float) -> list[LedgerEvent]:
+    shares = abs(r.shares or 0.0)
+    fee, tax = abs(r.fee or 0.0), r.tax or 0.0  # a negative tax is a refund
+    if e in (scsv.BUY, scsv.SELL):
+        sign = 1 if e == scsv.BUY else -1
+        paid = _value(r, shares)
+        price = r.price if r.price else (paid / shares if shares else None)
+        cash = -sign * paid - fee - tax
+        kind = "buy" if sign > 0 else "sell"
+        return [LedgerEvent(r.time, kind, cash, False, r.isin, r.description, sign * shares,
+                            price, fee)]
+    sign = 1 if e == scsv.TRANSFER_IN else -1
+    rest = shares - cancelled
+    if rest <= 1e-9:
+        return []
+    price = r.price or None
+    if _corporate(r) or not _value(r, shares):
+        return [LedgerEvent(r.time, "move", 0.0, False, r.isin, r.description, sign * rest, price)]
+    # a custody transfer without its counterpart is the position coming in or going out of the
+    # account: money in kind, so a flow (a deposit and a buy at its booked value, or the reverse)
+    worth = _value(r, shares) * rest / shares
+    kind = "buy" if sign > 0 else "sell"
+    trade = LedgerEvent(r.time, kind, -sign * worth, False, r.isin, r.description, sign * rest,
+                        price or worth / rest)
+    flow = LedgerEvent(r.time, "deposit" if sign > 0 else "withdrawal", sign * worth, True)
+    return [flow, trade]
+
+
+def _cash_event(r: ScalableRow) -> LedgerEvent | None:
+    """A cash row. ``amount`` is signed; a deposit or withdrawal is external money; interest pays
+    its tax out of the amount, a distribution's ``amount`` is already what was paid out (a
+    reinvestment buys exactly that), which is how the end balance meets the broker's."""
+    t = r.type.strip().lower()
+    amount = r.amount or 0.0
+    if t == "deposit":
+        return LedgerEvent(r.time, "deposit", abs(amount), True, name=r.description)
+    if t == "withdrawal":
+        return LedgerEvent(r.time, "withdrawal", -abs(amount), True, name=r.description)
+    if t in ("distribution", "dividend"):
+        return LedgerEvent(r.time, "income", abs(amount), False, r.isin, r.description)
+    if t == "interest":
+        net = abs(amount) - (r.tax or 0.0)
+        return LedgerEvent(r.time, "income", net, False, name=r.description)
+    if t in ("taxes", "tax", "fee", "fees"):
+        return LedgerEvent(r.time, "cost", amount, False, r.isin, r.description)
+    return None
+
+
+def ledger_events(rows: Iterable[ScalableRow]) -> list[LedgerEvent]:
+    """The executed rows of an export as dated events, oldest first: trades with their cash, the
+    cash account's other rows, and the quantity moves of corporate actions and unpaired custody
+    transfers."""
+    executed = [r for r in rows if r.executed]
+    cancelled = _custody(executed)
+    out: list[LedgerEvent] = []
+    for r in executed:
+        e = scsv.effect_of(r)
+        if e == scsv.UNKNOWN:
+            continue
+        if e == scsv.NONE:
+            if (ev := _cash_event(r)) is not None and ev.cash:
+                out.append(ev)
+        elif r.shares:
+            out += _security_events(r, e, cancelled.get(r.line, 0.0))
+    return sorted(out, key=lambda ev: ev.time)
+
+
+def account_inputs(events: Iterable[LedgerEvent], tickers: dict[str, str] | None = None
+                   ) -> tuple[list[dict], list[dict], list[dict]]:
+    """``(fills, moves, cash)`` for :func:`tradebot.portfolio_analytics.performance`: the symbol
+    of a security is its ticker, else its ISIN (priced at its trade prices)."""
+    tickers = tickers or {}
+    fills, moves, cash = [], [], []
+    for ev in events:
+        sym = tickers.get(ev.isin) or ev.isin
+        if ev.kind in ("buy", "sell") and ev.price:
+            fills.append({"time": ev.time, "symbol": sym, "side": ev.kind, "amount": abs(ev.shares),
+                          "price": ev.price, "fee": ev.fee})
+        elif ev.kind in ("buy", "sell", "move"):
+            moves.append({"time": ev.time, "symbol": sym, "amount": ev.shares})
+        if ev.cash:
+            cash.append({"time": ev.time, "amount": ev.cash, "external": ev.external})
+    return fills, moves, cash
+
+
+__all__ = ["Ledger", "LedgerEvent", "Realisation", "RebuiltHolding", "TotalReturn",
+           "account_inputs", "ledger_events", "total_return"]

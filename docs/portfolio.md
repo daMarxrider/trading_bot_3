@@ -57,7 +57,7 @@ its 5, 10 or 15-year average. The details are below.
 | Table | What it shows |
 |---|---|
 | Dividend income | Per holding: current yield, trailing yield, yield on cost, expected income per year, the next ex-dividend date and the payment expected then (shares × the amount per share) |
-| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net |
+| Dividends received | What the broker paid, by `--by year` (default), `month` or `holding`: the number of payments, gross, tax and net. The export's `amount` of a distribution is the net paid out (tax is taken before it, and a reinvestment buys exactly that amount); gross is `amount` + tax, so the cash balance and this table count the same money |
 | Upcoming | The ex-dividend dates of the next `--days` days (default 90), with the payment date when it's announced |
 
 Received needs the broker's transactions. For Scalable Capital, export them in the web broker (Transactions,
@@ -107,6 +107,28 @@ correlation, risk and rebalancing but not in the performance curve. A buy counts
 money taken out. Crypto holdings are named `BTC/USDT`, stocks by ticker, in the targets too. Rebalancing is a
 suggestion only: nothing is ordered.
 
+### From Scalable's transaction export (#309)
+
+With `transactions_csv` set under `[brokers.scalable]` (or the export imported on the phone), the performance is
+rebuilt from the whole account instead of the journal:
+
+- **Cash is part of the value.** Money from a sale that stays on the account, deposits, distributions and interest
+  count, less fees and taxes, so selling into cash leaves the value unchanged and the end balance matches the
+  broker's cash. The holdings table and the allocation show a **Cash** line.
+- **Only deposits and withdrawals are flows.** *Paid in* is deposits less withdrawals; the time-weighted return, the
+  money-weighted return, the profit and the same money in the benchmark all use them.
+- **Custody transfers and corporate actions** change the quantities without cash: a transfer out and back in leaves
+  the position as it was, a share-class conversion or spin-off moves shares at no cost.
+- **Every price is checked.** A position without a usable close on a day (a thin listing with one day of chart, a
+  security Yahoo does not know) is valued at its last trade price, never at zero, and named under the performance;
+  prices are converted to euros with the day's rate; a stale last close, a gap, a history that starts after the first
+  trade or a fill far from that day's close are listed too. The ISIN lookup picks the listing by its price history, not
+  by having a quote.
+- **Price crypto ETPs by the coin itself** (Settings, `[portfolio] etps_by_coin = true`, `--etps-by-coin`; off by
+  default) values a physically backed crypto product at the coin's price times the coin per share, derived from both
+  prices as a trailing median that follows the fee's slow decay, for the days the product itself does not trade. A
+  product that does not name exactly one coin keeps its own price, and the page says so.
+
 ```sh
 tradebot portfolio-analytics --broker scalable --benchmark URTH
 tradebot portfolio-analytics --target "AAPL=50,MSFT=30,BTC/USDT=20" --tolerance 1
@@ -116,3 +138,6 @@ tradebot portfolio-analytics --target "AAPL=50,MSFT=30,BTC/USDT=20" --tolerance 
 fills to use (default `real`: live and paper); `--period 1y` (or `1m`, `3m`, `ytd`, `all`) compares from that period's
 first day. Prices are compared as quoted, without currency conversion: for a portfolio in euros, a euro listing of the
 benchmark (`SXR8.DE` for the S&P 500, `EUNL.DE` for MSCI World) compares like for like.
+
+
+A provider's history can be rewritten behind a capital measure (a rights issue, a reduction) without a split on record, so the old closes sit a constant factor off the prices you traded at. Where the fills before and after a big step in the closes disagree by that step, the closes before it are scaled to your fills (the latest prices are the reference) and the page says so.
