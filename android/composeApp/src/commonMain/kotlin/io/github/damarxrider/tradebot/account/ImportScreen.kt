@@ -55,6 +55,7 @@ import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** A CSV to import (#269): shared to the app from another one (Scalable's export) or picked in Portfolio. */
 class ImportState(
@@ -224,11 +225,11 @@ fun ImportScreen(state: ImportState) {
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = READABLE_WIDTH).fillMaxSize()) {
             ScreenBar("Import CSV", lead = { IconButton(onClick = { state.close() }) { Icon(TbIcons.Close, "Close", tint = colors.text) } }, actions = {})
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            ScrollWithActions(Modifier.weight(1f), content = form@{
                 Text(state.kind.label, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.text, style = type.title)
                 state.done?.let {
                     Text(it, Modifier.padding(16.dp), color = colors.text, style = type.body)
-                    return@Column
+                    return@form
                 }
                 when (state.kind) {
                     CsvKind.ScalableTransactions -> ScalablePart(state)
@@ -245,7 +246,7 @@ fun ImportScreen(state: ImportState) {
                     )
                 }
                 state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
-            }
+            }) {
             Button(
                 enabled = !busy && !state.resolving && state.kind != CsvKind.Unknown,
                 onClick = {
@@ -264,6 +265,7 @@ fun ImportScreen(state: ImportState) {
                         else -> "Import into the Journal"
                     },
                 )
+            }
             }
         }
     }

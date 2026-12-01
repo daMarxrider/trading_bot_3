@@ -63,6 +63,7 @@ import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SearchField
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /**
  * Mockup "Scanner" C: sources (the watchlists, switched on or off), indicator columns as chips, filters with a
@@ -85,7 +86,7 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
             lead = { IconButton(onClick = { state.setupOpen = false }) { Icon(TbIcons.Back, contentDescription = "Back", tint = colors.text) } },
             actions = {},
         )
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             SubHeader("Sources")
             var indexTab by remember { mutableStateOf(setup.activeIndices.isNotEmpty() && setup.activeLists(watchlists).isEmpty()) }
             io.github.damarxrider.tradebot.ui.FixedTabs(listOf("Watchlists", "Indices"), if (indexTab) 1 else 0, onSelect = { indexTab = it == 1 })
@@ -182,7 +183,7 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
                 color = colors.muted,
                 style = type.label,
             )
-        }
+        }) {
         val problem = setup.problem(watchlists)
         if (problem != null) {
             Text(problem, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.secondary)
@@ -198,6 +199,7 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
             Icon(TbIcons.Scanner, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text(if (state.running) "Back to the scan" else "Start scanning", style = type.tab)
+        }
         }
     }
 

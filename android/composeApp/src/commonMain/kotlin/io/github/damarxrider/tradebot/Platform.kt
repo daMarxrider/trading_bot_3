@@ -68,3 +68,10 @@ expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)
 expect fun formatTime(epochMillis: Long, style: TimeStyle): String
 
 enum class TimeStyle { Clock, Day, DayClock, Date, Month }
+
+/**
+ * Hides the status and navigation bars while [hidden] (the full-screen landscape chart, mockup "chart" B); a swipe from
+ * the edge shows them for a moment. They come back when it leaves the composition.
+ */
+@Composable
+expect fun SystemBars(hidden: Boolean)

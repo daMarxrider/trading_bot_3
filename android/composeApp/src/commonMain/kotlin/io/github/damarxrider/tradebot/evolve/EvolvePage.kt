@@ -47,6 +47,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** The Evolve page: setup, the running search with its best rule so far, then the result. */
 @Composable
@@ -71,7 +72,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             Text(
                 "Evolve invents whole strategies: entry and exit rules grown from indicators (or from raw candles and maths) by " +
                     "genetic programming, chosen on unseen validation data and scored once on a test part nothing has seen.",
@@ -127,7 +128,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
             )
             state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             Text("Runs on the phone; Best can take a long time. You get a notification when it's done.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-        }
+        }) {
         Button(
             onClick = {
                 if (!delivery.allowed) delivery.requestPermission { }
@@ -138,6 +139,7 @@ private fun Setup(state: EvolveState, markets: MarketsState, delivery: AlertDeli
             Icon(TbIcons.Dna, null, Modifier.size(20.dp))
             Spacer(Modifier.width(8.dp))
             Text("Evolve", style = type.tab)
+        }
         }
     }
 }
@@ -164,7 +166,7 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
     val type = LocalTradebotType.current
     var saving by remember { mutableStateOf(false) }
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             SubHeader("The rule")
             Text("Entry: ${r.program.entry}", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.body.copy(fontFamily = FontFamily.Monospace))
             Text("Exit: ${r.program.exit}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.text, style = type.body.copy(fontFamily = FontFamily.Monospace))
@@ -213,10 +215,11 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
             }
             r.warnings().forEach { Text("Warning: $it", Modifier.padding(horizontal = 16.dp, vertical = 2.dp), color = colors.warn, style = type.secondary) }
             Text("Past results do not predict future returns.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-        }
+        }) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { state.newRun() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("New run") }
             Button(onClick = { saving = true }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Save as strategy") }
+        }
         }
     }
     if (saving) {

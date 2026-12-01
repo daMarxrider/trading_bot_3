@@ -70,6 +70,7 @@ import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** The Backtest page: mockup A's setup form, then B's report (with C's Monte Carlo as a tab). */
 @Composable
@@ -98,7 +99,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
     val costs = state.costs()
     val (tradeErrors, trade) = state.tradeChecked()
     Column(modifier) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).imePadding()) {
+        ScrollWithActions(Modifier.weight(1f), Modifier.imePadding(), content = {
             val choices = state.strategyChoices
             Field("Strategy", state.strategy.displayName, choices.map { id -> if (id == "combo") "Combo (your rules)" else Strategies[id].displayName }) {
                 state.chooseStrategyId(choices[it])
@@ -156,7 +157,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
                 style = type.label,
             )
             state.error?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.secondary) }
-        }
+        }) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.report != null) {
                 OutlinedButton(onClick = { state.reportOpen = true }, modifier = Modifier.height(48.dp)) { Text("Report") }
@@ -173,6 +174,7 @@ private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Mod
                 Spacer(Modifier.width(8.dp))
                 Text("Run backtest", style = type.tab)
             }
+        }
         }
     }
 }
@@ -464,7 +466,7 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
             lead = { IconButton(onClick = { job?.cancel(); state.optimizeOpen = false }) { Icon(TbIcons.Back, "Back to the setup", tint = colors.text) } },
             actions = {},
         )
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        ScrollWithActions(Modifier.weight(1f), content = {
             Text(
                 "${state.symbol} · ${state.timeframe.label} · ${state.range.label}. Searched on the first 70 % of the candles, " +
                     "tested on the last 30 % it never saw.",
@@ -505,7 +507,7 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
             state.multiResult?.let { MultiCard(it, state.objective) }
             state.walkResult?.let { WalkForwardCard(state, it) }
             state.metaResult?.let { MetaCard(state, it) }
-        }
+        }) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.optimizing) {
                 OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.weight(1f).height(48.dp)) { Text("Stop") }
@@ -521,6 +523,7 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
                     Text("Search again", style = type.tab)
                 }
             }
+        }
         }
     }
 }

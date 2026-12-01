@@ -161,3 +161,20 @@ private val formatters = TimeStyle.entries.associateWith { style ->
 
 actual fun formatTime(epochMillis: Long, style: TimeStyle): String =
     formatters.getValue(style).format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
+
+@Composable
+actual fun SystemBars(hidden: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.DisposableEffect(view, hidden) {
+        var context = view.context
+        while (context is android.content.ContextWrapper && context !is android.app.Activity) context = context.baseContext
+        val window = (context as? android.app.Activity)?.window
+        val controller = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        val bars = androidx.core.view.WindowInsetsCompat.Type.systemBars()
+        if (controller != null) {
+            controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (hidden) controller.hide(bars) else controller.show(bars)
+        }
+        onDispose { controller?.show(bars) }
+    }
+}

@@ -61,6 +61,7 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.ScrollWithActions
 
 /** The Scripts page state: the library and the file open in the editor. */
 class ScriptsState(val store: ScriptStore) {
@@ -100,7 +101,7 @@ fun ScriptsPage(state: ScriptsState, modifier: Modifier = Modifier) {
     }
     state.revision.let { _ ->
         Column(modifier) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            ScrollWithActions(Modifier.weight(1f), content = {
                 val entries = state.store.entries
                 if (entries.isEmpty()) {
                     Text(
@@ -117,7 +118,7 @@ fun ScriptsPage(state: ScriptsState, modifier: Modifier = Modifier) {
                 }
                 importMessage?.let { Text(it, Modifier.padding(16.dp), color = colors.text, style = type.secondary) }
                 Text("Kept on this phone. Import a .py file from the desktop's plugin folder, or share one back.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
-            }
+            }) {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = import, modifier = Modifier.weight(1f).height(48.dp)) { Text("Import .py") }
                 Button(onClick = { state.newScript() }, modifier = Modifier.weight(1f).height(48.dp)) {
@@ -125,6 +126,7 @@ fun ScriptsPage(state: ScriptsState, modifier: Modifier = Modifier) {
                     Spacer(Modifier.width(6.dp))
                     Text("New script")
                 }
+            }
             }
         }
     }
