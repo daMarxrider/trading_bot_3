@@ -1,7 +1,7 @@
 # Portfolio
 
 The **💼 Portfolio** page shows what you hold at one or more brokers in three tabs: **Holdings** (total equity, gain,
-allocation donuts by holding and by asset class, the holdings table), **Dividends** (income, dividends received and
+allocation donuts by holding and by type: stocks, ETFs and funds, crypto; the holdings table), **Dividends** (income, dividends received and
 the upcoming ex-dates) and **Analytics**. The terminal twins are `tradebot portfolio`, `tradebot dividends` and
 `tradebot portfolio-analytics`.
 
@@ -20,6 +20,7 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 | Figure | Meaning |
 |---|---|
 | Total equity | Value of all holdings |
+| Type | Stock, ETF or fund, or crypto: Yahoo's quote type, else the name (Acc/Dist, UCITS, ETF/ETC/ETN, a fund issuer such as iShares or Vanguard). The allocation by type and the holdings table use it |
 | Cost basis, unrealised gain | What the holdings with an average cost cost you, and what they're worth more (▲) or less (▼) now |
 | Total return since purchase | What the portfolio has made since the first purchase, as Scalable Capital's "since purchase" counts it: the unrealised gain (open), what sales realised after fees (sold), and the dividends after tax. Needs the dated transactions (`transactions_csv`); transfers and corporate actions move cost without realising anything |
 | Current dividend yield | Forward annual dividend divided by the price |

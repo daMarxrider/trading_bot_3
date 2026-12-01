@@ -232,7 +232,7 @@ private fun Allocation(state: PortfolioState) {
         // the five largest get a colour each, the rest share one slice
         val top = all.take(5)
         val rest = all.drop(5).sumOf { it.second }
-        val slices = top.mapIndexed { i, (k, w) -> Triple(if (state.byClass) AssetClass.entries.firstOrNull { it.key == k }?.label ?: k else k, w, colors.series[i % colors.series.size]) } +
+        val slices = top.mapIndexed { i, (k, w) -> Triple(if (state.byClass) KINDS[k] ?: k else k, w, colors.series[i % colors.series.size]) } +
             (if (rest > 0) listOf(Triple("Other", rest, colors.border)) else emptyList())
         Box(Modifier.fillMaxWidth().height(240.dp).padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(220.dp)) {

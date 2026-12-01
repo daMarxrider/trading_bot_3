@@ -58,6 +58,7 @@ from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, watchlists
 from tradebot.brokers import BROKERS, create_broker
+from tradebot.portfolio import KINDS
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
 from tradebot.gui.common import (
@@ -778,14 +779,14 @@ class PortfolioView(QWidget):
         self.status.emit("portfolio analysis done")
 
     def load(self):
-        from tradebot.portfolio import build_portfolio
+        from tradebot.portfolio import build_portfolio, yf_describe
 
         names = [n for n, cb in self.checks.items() if cb.isChecked()]
         self.status.emit(f"loading portfolio from {', '.join(names)} …")
 
         def work():
             positions = [p for n in names for p in create_broker(n, data=self.engine).get_positions()]
-            return build_portfolio(positions, self.engine.latest_price)
+            return build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
 
@@ -801,7 +802,7 @@ class PortfolioView(QWidget):
         self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
         self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
-        self.by_class.set_weights(pf.allocation("asset_class"))
+        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k)))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")

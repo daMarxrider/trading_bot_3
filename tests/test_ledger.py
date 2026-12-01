@@ -82,7 +82,7 @@ def test_the_portfolio_command_prints_the_total_return(tmp_path, monkeypatch):
     real = portfolio.build_portfolio
     monkeypatch.setattr(data, "MarketDataEngine", Engine)
     monkeypatch.setattr(portfolio, "build_portfolio",
-                        lambda pos, price: real(pos, price, lambda s: DividendInfo()))
+                        lambda pos, price, **kw: real(pos, price, lambda s: DividendInfo()))
     out = CliRunner().invoke(app, ["portfolio"], terminal_width=200)
     assert out.exit_code == 0, out.output
     realised = Ledger(parse_scalable(EXPORT)).realised
