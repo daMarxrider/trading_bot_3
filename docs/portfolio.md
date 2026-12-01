@@ -107,6 +107,28 @@ correlation, risk and rebalancing but not in the performance curve. A buy counts
 money taken out. Crypto holdings are named `BTC/USDT`, stocks by ticker, in the targets too. Rebalancing is a
 suggestion only: nothing is ordered.
 
+### From Scalable's transaction export (#309)
+
+With `transactions_csv` set under `[brokers.scalable]` (or the export imported on the phone), the performance is
+rebuilt from the whole account instead of the journal:
+
+- **Cash is part of the value.** Money from a sale that stays on the account, deposits, distributions and interest
+  count, less fees and taxes, so selling into cash leaves the value unchanged and the end balance matches the
+  broker's cash. The holdings table and the allocation show a **Cash** line.
+- **Only deposits and withdrawals are flows.** *Paid in* is deposits less withdrawals; the time-weighted return, the
+  money-weighted return, the profit and the same money in the benchmark all use them.
+- **Custody transfers and corporate actions** change the quantities without cash: a transfer out and back in leaves
+  the position as it was, a share-class conversion or spin-off moves shares at no cost.
+- **Every price is checked.** A position without a usable close on a day (a thin listing with one day of chart, a
+  security Yahoo does not know) is valued at its last trade price, never at zero, and named under the performance;
+  prices are converted to euros with the day's rate; a stale last close, a gap, a history that starts after the first
+  trade or a fill far from that day's close are listed too. The ISIN lookup picks the listing by its price history, not
+  by having a quote.
+- **Price crypto ETPs by the coin itself** (Settings, `[portfolio] etps_by_coin = true`, `--etps-by-coin`; off by
+  default) values a physically backed crypto product at the coin's price times the coin per share, derived from both
+  prices as a trailing median that follows the fee's slow decay, for the days the product itself does not trade. A
+  product that does not name exactly one coin keeps its own price, and the page says so.
+
 ```sh
 tradebot portfolio-analytics --broker scalable --benchmark URTH
 tradebot portfolio-analytics --target "AAPL=50,MSFT=30,BTC/USDT=20" --tolerance 1

@@ -24,7 +24,7 @@ STABLECOINS = {"USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD"}
 #: what a holding is, for the allocation and the tables (#285): key -> label
 #: the name of the cash line in the holdings and the allocation
 CASH = "Cash"
-KINDS = {"stock": "Stocks", "etf": "ETFs and funds", "crypto": "Crypto", "cash": "Cash"}
+KINDS = {"stock": "Stocks", "etf": "ETFs and funds", "crypto": "Crypto"}
 _FUND_WORDS = re.compile(
     # fund-only issuers; Amundi, Invesco, WisdomTree, Franklin are listed companies too (their funds
     # say ETF or UCITS anyway)
@@ -128,7 +128,7 @@ class PortfolioSummary:
 
     def to_frame(self) -> pd.DataFrame:
         alloc = self.allocation()
-        cash = [{"symbol": CASH, "type": KINDS["cash"], "quantity": self.cash, "price": 1.0,
+        cash = [{"symbol": CASH, "type": CASH, "quantity": self.cash, "price": 1.0,
                  "value": self.cash, "weight": alloc.get(CASH, 0.0), "avg_cost": None,
                  "current_yield": 0.0, "annual_yield": 0.0, "yield_on_cost": None,
                  "annual_income": 0.0}] if self.cash > 0 else []

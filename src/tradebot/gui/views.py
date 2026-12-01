@@ -865,7 +865,7 @@ class PortfolioView(QWidget):
         self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
         self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
-        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k)))  # #285
+        self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         self.status.emit(f"portfolio: {len(pf.holdings)} holdings")

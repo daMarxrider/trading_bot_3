@@ -15,7 +15,7 @@ val STABLECOINS = setOf("USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD")
 enum class AssetClass(val key: String, val label: String) { Crypto("crypto", "Crypto"), Stock("stock", "Stocks") }
 
 /** What a holding is, for the allocation and the lists (#285, desktop `portfolio.KINDS`): key -> label. */
-val KINDS = linkedMapOf("stock" to "Stocks", "etf" to "ETFs and funds", "crypto" to "Crypto", "cash" to "Cash")
+val KINDS = linkedMapOf("stock" to "Stocks", "etf" to "ETFs and funds", "crypto" to "Crypto")
 
 /** The name of the cash line in the holdings and the allocation (#309). */
 const val CASH = "Cash"

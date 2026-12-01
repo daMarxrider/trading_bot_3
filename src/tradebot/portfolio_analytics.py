@@ -75,9 +75,16 @@ def quantities(fills: list[dict], index: pd.DatetimeIndex, moves: list[dict] | N
     return pd.DataFrame(cols, index=index)
 
 
+def _bar_day(ts) -> pd.Timestamp:
+    """The calendar day of a daily bar. yfinance stamps a bar with its exchange's local midnight, which in
+    UTC is the evening before for Europe and Asia (a Monday bar at 23:00 UTC on Sunday): the nearest UTC
+    midnight is the bar's day, for every exchange from UTC-12 to UTC+12 (#309)."""
+    return (_utc(ts) + pd.Timedelta(hours=12)).normalize()
+
+
 def _daily(close: pd.Series) -> pd.Series:
     s = close.copy()
-    s.index = pd.DatetimeIndex([_day(t) for t in s.index])
+    s.index = pd.DatetimeIndex([_bar_day(t) for t in s.index])
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 
