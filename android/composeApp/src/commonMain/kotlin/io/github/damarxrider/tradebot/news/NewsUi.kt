@@ -80,12 +80,13 @@ internal fun NewsChip(
     modifier: Modifier = Modifier,
     leading: ImageVector? = null,
     trailing: ImageVector? = null,
-) {
+    tip: String? = null,
+) = io.github.damarxrider.tradebot.ui.Tip(tip, modifier) {
     val colors = LocalTradebotColors.current
     val shape = RoundedCornerShape(8.dp)
     val content = if (selected) colors.onAccentContainer else colors.text
     Row(
-        modifier.height(32.dp).clip(shape)
+        Modifier.height(32.dp).clip(shape)
             .then(if (selected) Modifier.background(colors.accentContainer) else Modifier.border(1.dp, colors.outline, shape))
             .toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
             .padding(horizontal = 12.dp),

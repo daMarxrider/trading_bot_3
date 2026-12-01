@@ -66,12 +66,13 @@ fun FilterChip(
     modifier: Modifier = Modifier,
     bold: Boolean = false,
     trailing: ImageVector? = null,
-) {
+    tip: String? = null,
+) = Tip(tip, modifier) {
     val colors = LocalTradebotColors.current
     val shape = RoundedCornerShape(8.dp)
     val content = if (selected) colors.onAccentContainer else colors.text
     Row(
-        modifier.height(32.dp).clip(shape)
+        Modifier.height(32.dp).clip(shape)
             .then(if (selected) Modifier.background(colors.accentContainer) else Modifier.border(1.dp, colors.outline, shape))
             .selectable(selected = selected, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -131,13 +132,15 @@ fun SearchField(
 
 /** Mockup `.sub`: a 14 sp section header, accent or muted, with an optional action on the right. */
 @Composable
-fun SubHeader(text: String, muted: Boolean = false, action: (@Composable () -> Unit)? = null) {
+fun SubHeader(text: String, muted: Boolean = false, tip: String? = null, action: (@Composable () -> Unit)? = null) {
     val colors = LocalTradebotColors.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp, top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, Modifier.weight(1f), color = if (muted) colors.muted else colors.accent, style = LocalTradebotType.current.tab)
+        Tip(tip, Modifier.weight(1f), title = text) {
+            Text(text, color = if (muted) colors.muted else colors.accent, style = LocalTradebotType.current.tab)
+        }
         action?.invoke()
     }
 }
@@ -234,7 +237,7 @@ fun rememberPriceFlash(price: Double?): Color {
  * its label, the selected one scrolled into view; otherwise as [FixedTabs].
  */
 @Composable
-fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, tips: List<String?> = emptyList()) {
     val colors = LocalTradebotColors.current
     val scroll = androidx.compose.foundation.rememberScrollState()
     val starts = remember(labels) { IntArray(labels.size) }
@@ -243,9 +246,8 @@ fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
         Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 8.dp)) {
             labels.forEachIndexed { i, label ->
                 val on = i == selected
-                Box(
+                Tip(tips.getOrNull(i), Modifier.onGloballyPositioned { starts[i] = it.positionInParent().x.toInt() }, label) { Box(
                     Modifier.height(48.dp).widthIn(min = 72.dp)
-                        .onGloballyPositioned { starts[i] = it.positionInParent().x.toInt() }
                         .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
                         .drawBehind {
                             if (on) {
@@ -257,7 +259,7 @@ fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(label, color = if (on) colors.accent else colors.muted, style = LocalTradebotType.current.tab, maxLines = 1)
-                }
+                } }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
@@ -266,14 +268,14 @@ fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
 
 /** Mockup `.tabs.fixed`: equal-width tabs, 48 dp, accent with a 3 dp underline when selected. */
 @Composable
-fun FixedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun FixedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, tips: List<String?> = emptyList()) {
     val colors = LocalTradebotColors.current
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
             labels.forEachIndexed { i, label ->
                 val on = i == selected
-                Box(
-                    Modifier.weight(1f).height(48.dp)
+                Tip(tips.getOrNull(i), Modifier.weight(1f), label) { Box(
+                    Modifier.fillMaxWidth().height(48.dp)
                         .selectable(selected = on, role = Role.Tab, onClick = { onSelect(i) })
                         .drawBehind {
                             if (on) {
@@ -284,9 +286,23 @@ fun FixedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modi
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(label, color = if (on) colors.accent else colors.muted, style = LocalTradebotType.current.tab, maxLines = 1)
-                }
+                } }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
     }
+}
+
+/** An [IconButton] whose [tip] shows on long-press or hover; [description] is what screen readers say. */
+@Composable
+fun TipIconButton(
+    icon: ImageVector,
+    description: String,
+    tip: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = LocalTradebotColors.current.text,
+) = Tip(tip, modifier, description) {
+    IconButton(onClick = onClick, enabled = enabled) { Icon(icon, contentDescription = description, tint = tint) }
 }

@@ -78,6 +78,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 import kotlin.time.Clock
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** How often the open app checks the due alerts (each alert has its own interval on top). */
 private const val FOREGROUND_TICK_MS = 60_000L
@@ -166,7 +168,7 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(
                 "Alerts",
-                lead = { IconButton(onClick = { state.open = false }) { Icon(TbIcons.Back, "Back", tint = colors.text) } },
+                lead = { TipIconButton(TbIcons.Back, "Back", "Back to the app. Alerts keep running.", { state.open = false }) },
                 actions = {},
             )
             if (!delivery.allowed && state.list.any { it.enabled }) {
@@ -175,7 +177,7 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Notifications are off, so alerts can't reach you.", Modifier.weight(1f), color = colors.text, style = type.secondary)
-                    TextButton(onClick = { delivery.requestPermission {} }) { Text("Allow") }
+                    Tip("Asks Android to let tradebot post notifications.") { TextButton(onClick = { delivery.requestPermission {} }) { Text("Allow") } }
                 }
             }
             if (state.list.isEmpty()) {
@@ -204,18 +206,21 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
                             Text(sub, color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             a.error?.let { Text(it, color = colors.warn, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
-                        Switch(checked = a.enabled, onCheckedChange = { state.toggle(a, delivery) })
+                        Tip(if (a.enabled) "On: the alert is checked. Off keeps it for later." else "Off: kept but not checked. Switch on to watch again.") {
+                            Switch(checked = a.enabled, onCheckedChange = { state.toggle(a, delivery) })
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(88.dp)) }
             }
         }
-        ExtendedFloatingActionButton(
-            onClick = { state.newAlert(markets.symbol.symbol, markets.quotes[markets.symbol.symbol]?.price) },
-            icon = { Icon(TbIcons.Plus, null) },
-            text = { Text("New alert") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
+        Tip("Creates an alert for the charted symbol, starting at its current price.", Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            ExtendedFloatingActionButton(
+                onClick = { state.newAlert(markets.symbol.symbol, markets.quotes[markets.symbol.symbol]?.price) },
+                icon = { Icon(TbIcons.Plus, null) },
+                text = { Text("New alert") },
+            )
+        }
     }
     state.editing?.let { AlertSheet(state, markets, delivery, it) }
 }
@@ -255,12 +260,12 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
             Text(if (isNew) "New alert" else "Edit alert", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
             if (a.kind == AlertKind.Scan) {
                 // the desktop's scan alert (#286): a watchlist's symbols, or symbols added one by one
-                SubHeader("Symbols")
+                SubHeader("Symbols", tip = "The symbols this scan alert checks: a whole watchlist, or symbols added one by one.")
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     markets.watchlists.lists.forEach { list ->
-                        FilterChip("List: ${list.name}", a.symbols.isNotEmpty() && a.symbols == list.symbols, onClick = { a = a.copy(symbols = list.symbols) })
+                        FilterChip("List: ${list.name}", a.symbols.isNotEmpty() && a.symbols == list.symbols, onClick = { a = a.copy(symbols = list.symbols) }, tip = "Checks the ${list.symbols.size} symbols of ${list.name}.")
                     }
-                    FilterChip("Add a symbol", false, onClick = {
+                    FilterChip("Add a symbol", false, tip = "Search for one more symbol to check.", onClick = {
                         markets.openSearch(SearchTarget.Pick("Add to the scan") { info -> a = a.copy(symbols = (a.symbols + info.symbol).distinct()) })
                     })
                 }
@@ -269,19 +274,19 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = colors.muted, style = type.secondary, maxLines = 3,
                 )
             } else {
-                SubHeader("Symbol")
+                SubHeader("Symbol", tip = "The symbol to watch. Tap the field to search.")
                 OutlinedButton(
                     onClick = { markets.openSearch(SearchTarget.Pick("Alert on symbol") { info -> a = a.copy(symbol = info.symbol) }) },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 ) { Text(a.symbol.ifBlank { "Pick a symbol" }, Modifier.weight(1f)); Icon(TbIcons.Search, null, Modifier.size(18.dp)) }
             }
-            SubHeader("When")
+            SubHeader("When", tip = "What triggers the alert.")
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip("Price", a.kind == AlertKind.Price, onClick = { a = a.copy(kind = AlertKind.Price) })
-                FilterChip("Indicator", a.kind == AlertKind.Indicator, onClick = {
+                FilterChip("Price", a.kind == AlertKind.Price, onClick = { a = a.copy(kind = AlertKind.Price) }, tip = "Fires when the price crosses a level you set.")
+                FilterChip("Indicator", a.kind == AlertKind.Indicator, tip = "Fires on an indicator: a value above or below a level, or one of its signals such as a cross.", onClick = {
                     a = a.copy(kind = AlertKind.Indicator, indicatorId = a.indicatorId.ifBlank { "rsi" })
                 })
-                FilterChip("Scan", a.kind == AlertKind.Scan, onClick = {
+                FilterChip("Scan", a.kind == AlertKind.Scan, tip = "Checks an indicator condition on many symbols and reports the ones that newly meet it.", onClick = {
                     val first = markets.watchlists.lists.firstOrNull()?.symbols.orEmpty()
                     a = a.copy(kind = AlertKind.Scan, indicatorId = a.indicatorId.ifBlank { "rsi" }, symbols = a.symbols.ifEmpty { first })
                 })
@@ -289,7 +294,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
             when (a.kind) {
                 AlertKind.Price -> {
                     FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PriceOp.entries.forEach { op -> FilterChip(op.words, a.op == op, onClick = { a = a.copy(op = op) }) }
+                        PriceOp.entries.forEach { op -> FilterChip(op.words, a.op == op, onClick = { a = a.copy(op = op) }, tip = "Fires when the price ${op.words} the level.") }
                     }
                     OutlinedTextField(
                         priceText, { priceText = it.take(20) }, label = { Text("Price") }, singleLine = true,
@@ -306,13 +311,18 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
                     Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.secondary,
                 )
             }
-            SubHeader("Candles and checks")
+            SubHeader("Candles and checks", tip = "The candle size the condition is computed on, and how often it is checked.")
             FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Timeframe.entries.forEach { tf -> FilterChip(tf.label, a.timeframe == tf, onClick = { a = a.copy(timeframe = tf) }) }
+                Timeframe.entries.forEach { tf -> FilterChip(tf.label, a.timeframe == tf, onClick = { a = a.copy(timeframe = tf) }, tip = tf.tip) }
             }
             FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1, 5, 15, 60).forEach { m -> FilterChip(if (m == 60) "hourly" else "every $m min", a.every == m, onClick = { a = a.copy(every = m) }) }
-                FilterChip("at each close", a.every == null, onClick = { a = a.copy(every = null) })
+                listOf(1, 5, 15, 60).forEach { m ->
+                    FilterChip(
+                        if (m == 60) "hourly" else "every $m min", a.every == m, onClick = { a = a.copy(every = m) },
+                        tip = "Checks ${if (m == 60) "every hour" else "every $m minutes"} while the app is open; in the background about every 15 minutes.",
+                    )
+                }
+                FilterChip("at each close", a.every == null, onClick = { a = a.copy(every = null) }, tip = "Checks once per candle, after it closes.")
             }
             if (a.kind != AlertKind.Scan) Row(
                 Modifier.fillMaxWidth().selectable(selected = a.repeat, role = Role.Switch, onClick = { a = a.copy(repeat = !a.repeat) })
@@ -333,7 +343,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
             )
             bad?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = type.secondary) }
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isNew) TextButton(onClick = { state.delete(initial, delivery) }) { Text("Delete", color = colors.down) }
+                if (!isNew) Tip("Deletes this alert.") { TextButton(onClick = { state.delete(initial, delivery) }) { Text("Delete", color = colors.down) } }
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = {
@@ -375,15 +385,15 @@ private fun IndicatorCondition(
     val outputs = ind.plotOutputs
     val filter = a.filter ?: ScanFilter(0, 0, outputs.first(), FilterOp.Outside, 30.0, 70.0)
     FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip("Value", a.signal == null, onClick = { onChange(a.copy(signal = null, filter = filter)) })
+        FilterChip("Value", a.signal == null, onClick = { onChange(a.copy(signal = null, filter = filter)) }, tip = "Fires when the indicator's value is above, below, between or outside the numbers you set.")
         ind.alerts.forEach { (name, description) ->
-            FilterChip(description.take(40), a.signal == name, onClick = { onChange(a.copy(signal = name, filter = null)) })
+            FilterChip(description.take(40), a.signal == name, onClick = { onChange(a.copy(signal = name, filter = null)) }, tip = "Fires when this happens: $description.")
         }
     }
     if (a.signal == null) {
         FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (outputs.size > 1) outputs.forEach { o -> FilterChip(o, filter.output == o, onClick = { onChange(a.copy(filter = filter.copy(output = o))) }) }
-            FilterOp.entries.forEach { op -> FilterChip(op.label, filter.op == op, onClick = { onChange(a.copy(filter = filter.copy(op = op))) }) }
+            if (outputs.size > 1) outputs.forEach { o -> FilterChip(o, filter.output == o, onClick = { onChange(a.copy(filter = filter.copy(output = o))) }, tip = "Compare the indicator's $o line.") }
+            FilterOp.entries.forEach { op -> FilterChip(op.label, filter.op == op, onClick = { onChange(a.copy(filter = filter.copy(op = op))) }, tip = op.tip) }
         }
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(

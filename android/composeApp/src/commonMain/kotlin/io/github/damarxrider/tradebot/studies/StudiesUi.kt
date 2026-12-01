@@ -84,6 +84,8 @@ import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlin.math.roundToInt
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** The sheet's chips: All, the registry's categories, and the saved loadouts ("Mine"). */
 sealed interface StudyFilter {
@@ -129,11 +131,14 @@ fun StudySheet(state: StudiesState) {
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip("All", selected = filter == StudyFilter.All, onClick = { filter = StudyFilter.All })
+                FilterChip("All", selected = filter == StudyFilter.All, onClick = { filter = StudyFilter.All }, tip = "Every indicator, A to Z.")
                 Category.entries.filter { c -> chartIndicators.any { it.category == c } }.forEach { c ->
-                    FilterChip(c.label, selected = filter == StudyFilter.In(c), onClick = { filter = StudyFilter.In(c) })
+                    FilterChip(c.label, selected = filter == StudyFilter.In(c), onClick = { filter = StudyFilter.In(c) }, tip = c.tip)
                 }
-                FilterChip("Mine", selected = filter == StudyFilter.Mine, onClick = { filter = StudyFilter.Mine })
+                FilterChip(
+                    "Mine", selected = filter == StudyFilter.Mine, onClick = { filter = StudyFilter.Mine },
+                    tip = "Your saved loadouts: an indicator with the settings and colour you saved from its form.",
+                )
             }
             LazyColumn(Modifier.weight(1f).keepSheetInPlace()) {
                 if (filter == StudyFilter.Mine) {
@@ -149,9 +154,10 @@ fun StudySheet(state: StudiesState) {
                             added = false,
                             onAdd = { state.edit { it.add(l.indicatorId, l.params, l.color) } },
                             trailing = {
-                                IconButton(onClick = { state.deleteLoadout(l.name) }) {
-                                    Icon(TbIcons.Trash, contentDescription = "Delete loadout ${l.name}", tint = colors.muted)
-                                }
+                                TipIconButton(
+                                    TbIcons.Trash, "Delete loadout ${l.name}", "Deletes this saved loadout. Charts that use it keep their indicator.",
+                                    { state.deleteLoadout(l.name) }, tint = colors.muted,
+                                )
                             },
                         )
                     }
@@ -165,9 +171,11 @@ fun StudySheet(state: StudiesState) {
                             added = ind.id in onChart,
                             onAdd = { state.edit { it.add(ind.id) } },
                             trailing = {
-                                IconButton(onClick = { state.openForm(FormTarget(ind.id, color = state.active.freeColor())) }) {
-                                    Icon(TbIcons.Settings, contentDescription = "${ind.displayName} settings", tint = colors.muted)
-                                }
+                                TipIconButton(
+                                    TbIcons.Settings, "${ind.displayName} settings",
+                                    "Set the inputs, colour and line style before adding it, with a live preview. Tapping the row adds it with the defaults.",
+                                    { state.openForm(FormTarget(ind.id, color = state.active.freeColor())) }, tint = colors.muted,
+                                )
                             },
                         )
                     }
@@ -179,7 +187,9 @@ fun StudySheet(state: StudiesState) {
 
 /** Mockup `.li`: plus (or a check once it is on the chart), title and subtitle, the action on the right. */
 @Composable
-private fun StudyRow(title: String, subtitle: String, added: Boolean, onAdd: () -> Unit, trailing: @Composable () -> Unit) {
+private fun StudyRow(title: String, subtitle: String, added: Boolean, onAdd: () -> Unit, trailing: @Composable () -> Unit) = Tip(
+    "$subtitle. Tap to add it to the chart.", Modifier.fillMaxWidth(), title,
+) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Row(
@@ -251,17 +261,19 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             indicator.displayName,
-            lead = { IconButton(onClick = { state.closeForm() }) { Icon(TbIcons.Close, contentDescription = "Close", tint = colors.text) } },
+            lead = { TipIconButton(TbIcons.Close, "Close", "Closes the form without changing the chart.", { state.closeForm() }) },
             actions = {
-                TextButton(onClick = { naming = true }, enabled = form.params != null) {
-                    Text("Save", color = if (form.params != null) colors.accent else colors.muted, style = type.tab)
+                Tip("Saves these settings as a loadout under a name. It shows up under Mine in the indicator list, for any chart.") {
+                    TextButton(onClick = { naming = true }, enabled = form.params != null) {
+                        Text("Save", color = if (form.params != null) colors.accent else colors.muted, style = type.tab)
+                    }
                 }
             },
         )
         val inputs = @Composable { m: Modifier ->
             Column(m.verticalScroll(rememberScrollState()).imePadding()) {
                 Text(indicator.description, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.muted, style = type.secondary)
-                SubHeader("Inputs")
+                SubHeader("Inputs", tip = "The indicator's settings, such as how many candles an average covers. The preview above follows as you type.")
                 if (indicator.params.isEmpty()) {
                     Text("This indicator has no inputs.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
                 }
@@ -280,7 +292,7 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                     )
                 }
-                SubHeader("Style")
+                SubHeader("Style", tip = "Colour, line width and dash of the indicator's lines. Changes only the look, not the values.")
                 ColourPicker(color, onPick = { color = it })
                 // the desktop's style dialog (#52): width and dash; here for all of the study's lines
                 val widths = listOf(1.0f to "Thin", DEFAULT_WIDTH to "Normal", 2.2f to "Thick", 3.2f to "Heavy")
@@ -428,9 +440,9 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, ch
     Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             "On this chart",
-            lead = { IconButton(onClick = { state.listOpen = false }) { Icon(TbIcons.Back, contentDescription = "Back", tint = colors.text) } },
+            lead = { TipIconButton(TbIcons.Back, "Back", "Back to the chart.", { state.listOpen = false }) },
             actions = {
-                IconButton(onClick = { state.sheetOpen = true }) { Icon(TbIcons.Plus, contentDescription = "Add indicator", tint = colors.text) }
+                TipIconButton(TbIcons.Plus, "Add indicator", "Opens the indicator list to add another one.", { state.sheetOpen = true })
             },
         )
         val studies = state.active.studies
@@ -438,7 +450,7 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, ch
             if (studies.isEmpty()) {
                 SheetNote("No indicators on the chart. Tap + to add one; they stay when you switch symbol.")
             } else {
-                SubHeader("Indicators")
+                SubHeader("Indicators", tip = "What this chart shows. Tap one to change its settings. Long-press and drag to reorder: overlays draw in this order and panes stack in it. The eye hides one and keeps its settings.")
                 ReorderableStudies(state, studies)
             }
             SignalSection(state)
@@ -542,6 +554,7 @@ private fun ActiveStudyRow(
             Text(title, color = if (study.visible) colors.text else colors.muted, style = type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        // no tooltips in this row: long-press drags it (reorder)
         IconButton(onClick = onToggle) {
             Icon(
                 if (study.visible) TbIcons.Eye else TbIcons.EyeOff,
@@ -564,7 +577,7 @@ private fun DrawingsRow(drawings: DrawingsState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     var confirm by remember { mutableStateOf(false) }
-    SubHeader("Drawings")
+    SubHeader("Drawings", tip = "Lines, zones and notes drawn on this symbol. They show on every timeframe.")
     Row(
         Modifier.fillMaxWidth().heightIn(min = ROW_HEIGHT).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -575,7 +588,9 @@ private fun DrawingsRow(drawings: DrawingsState) {
             Text(drawings.summary(), color = colors.text, style = type.title)
             Text("Saved with this symbol", color = colors.muted, style = type.secondary)
         }
-        TextButton(onClick = { confirm = true }) { Text("Clear", color = colors.accent, style = type.tab) }
+        Tip("Deletes every drawing of this symbol, on all timeframes. Asks first.") {
+            TextButton(onClick = { confirm = true }) { Text("Clear", color = colors.accent, style = type.tab) }
+        }
     }
     if (confirm) {
         ClearDrawingsDialog(drawings.key, drawings.items.size, onConfirm = { drawings.clear(); confirm = false }, onDismiss = { confirm = false })

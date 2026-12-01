@@ -30,6 +30,8 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.glossary.Glossary
 
 /**
  * The custom combo's rules (the desktop lab's entry / exit / fills fields): typed rules are checked as they are
@@ -44,7 +46,11 @@ internal fun ComboRules(state: BacktestState) {
     var saving by remember { mutableStateOf(false) }
     var entry by remember { mutableStateOf(state.comboEntry) }
     var exit by remember { mutableStateOf(state.comboExit) }
-    SubHeader("Rules")
+    SubHeader(
+        "Rules",
+        tip = "Entry: when to buy. Exit: when to sell; empty sells when the entry stops holding. Join strategies and indicator conditions with " +
+            "& (and), | (or) and ! (not), or vote(a, b) >= 0.5; add risk exits such as stop_pct(5), take_profit(10), trail_pct(8) or max_hold(30).",
+    )
     Column(Modifier.padding(horizontal = 16.dp)) {
         OutlinedTextField(
             value = entry,
@@ -61,8 +67,8 @@ internal fun ComboRules(state: BacktestState) {
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         )
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip("Fill at the close", state.comboFills == "close", onClick = { state.setComboRules(entry, exit, "close") })
-            FilterChip("Fill inside candles", state.comboFills == "intrabar", onClick = { state.setComboRules(entry, exit, "intrabar") })
+            FilterChip("Fill at the close", state.comboFills == "close", onClick = { state.setComboRules(entry, exit, "close") }, tip = Glossary.explain("fills_close"))
+            FilterChip("Fill inside candles", state.comboFills == "intrabar", onClick = { state.setComboRules(entry, exit, "intrabar") }, tip = Glossary.explain("fills_intrabar"))
         }
         state.comboError?.let { Text(it, Modifier.padding(top = 6.dp), color = colors.warn, style = type.secondary) }
         Text(
@@ -72,8 +78,10 @@ internal fun ComboRules(state: BacktestState) {
             style = type.label,
         )
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { builder = true }) { Text("Builder") }
-            OutlinedButton(onClick = { saving = true }, enabled = state.comboError == null) { Text("Save as…") }
+            Tip("Builds a rule by tapping: pick members, how they join, and risk exits.") { OutlinedButton(onClick = { builder = true }) { Text("Builder") } }
+            Tip("Saves these rules as a strategy of its own, listed under Strategy here and in Basket.") {
+                OutlinedButton(onClick = { saving = true }, enabled = state.comboError == null) { Text("Save as…") }
+            }
         }
     }
     if (builder) {
@@ -88,6 +96,10 @@ internal fun ComboRules(state: BacktestState) {
     }
 }
 
+/** What a member does: the glossary's explanation, else the strategy's or the indicator's description. */
+private fun memberTip(id: String): String? =
+    Glossary.explain(id) ?: Strategies.find(id)?.description?.replace("`", "") ?: io.github.damarxrider.tradebot.indicators.Indicators.find(id)?.description
+
 /** A saved combo's rules, read-only, with Delete. */
 @Composable
 internal fun SavedComboRow(state: BacktestState, combo: Combo) {
@@ -98,7 +110,7 @@ internal fun SavedComboRow(state: BacktestState, combo: Combo) {
         Text("Entry: ${combo.entry}", color = colors.text, style = type.label.copy(fontFamily = FontFamily.Monospace))
         if (combo.exit.isNotEmpty()) Text("Exit: ${combo.exit}", color = colors.text, style = type.label.copy(fontFamily = FontFamily.Monospace))
         if (combo.fills != "close") Text("Fills inside candles", color = colors.muted, style = type.label)
-        TextButton(onClick = { confirm = true }) { Text("Delete saved combo", color = colors.warn) }
+        Tip("Deletes this saved combo strategy. Asks first.") { TextButton(onClick = { confirm = true }) { Text("Delete saved combo", color = colors.warn) } }
     }
     if (confirm) {
         AlertDialog(
@@ -164,12 +176,20 @@ private fun ComboBuilderDialog(onEntry: (String) -> Unit, onExit: (String) -> Un
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Members", style = type.title)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    members.forEach { m -> FilterChip(m, m in picked, onClick = { picked = if (m in picked) picked - m else picked + m }) }
+                    members.forEach { m -> FilterChip(m, m in picked, onClick = { picked = if (m in picked) picked - m else picked + m }, tip = memberTip(m)) }
                 }
                 Text("Join", Modifier.padding(top = 10.dp), style = type.title)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("and" to "All", "or" to "Any", "vote" to "Vote", "weighted" to "Weighted").forEach { (k, label) ->
-                        FilterChip(label, logic == k, onClick = { logic = k })
+                        FilterChip(
+                            label, logic == k, onClick = { logic = k },
+                            tip = when (k) {
+                                "and" -> "Holds when every member holds."
+                                "or" -> "Holds when at least one member holds."
+                                "vote" -> "Holds when at least the given share of the members holds, such as half of them."
+                                else -> "Like Vote, but each member counts with its weight."
+                            },
+                        )
                     }
                 }
                 if (logic == "vote" || logic == "weighted") {
@@ -184,7 +204,15 @@ private fun ComboBuilderDialog(onEntry: (String) -> Unit, onExit: (String) -> Un
                 Text("Risk exits (exit rule)", Modifier.padding(top = 10.dp), style = type.title)
                 listOf("stop_pct" to "Stop %", "take_profit" to "Take profit %", "trail_pct" to "Trailing %", "max_hold" to "Max candles").forEach { (k, label) ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(label, k in risks, onClick = { risks = if (k in risks) risks - k else risks + k })
+                        FilterChip(
+                            label, k in risks, onClick = { risks = if (k in risks) risks - k else risks + k },
+                            tip = when (k) {
+                                "stop_pct" -> "Sells when the price falls this many percent below the entry."
+                                "take_profit" -> "Sells when the price rises this many percent above the entry."
+                                "trail_pct" -> "Sells when the price falls this many percent below its highest close since the entry."
+                                else -> "Sells after this many candles, whatever the price."
+                            },
+                        )
                         if (k in risks) {
                             OutlinedTextField(
                                 value = riskValues.value.getValue(k),
@@ -215,7 +243,7 @@ private fun ComboBuilderDialog(onEntry: (String) -> Unit, onExit: (String) -> Un
 internal fun PoolMembers(state: BacktestState) {
     val type = LocalTradebotType.current
     val colors = LocalTradebotColors.current
-    SubHeader("Pool")
+    SubHeader("Pool", tip = Glossary.explain("pool"))
     Text(
         "Strategies vote, indicators filter entries. Optimize switches members on and off and tunes them; a plain backtest uses all.",
         Modifier.padding(horizontal = 16.dp),
@@ -226,7 +254,7 @@ internal fun PoolMembers(state: BacktestState) {
     FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         all.forEach { m ->
             val on = m in state.poolMembers
-            FilterChip(m, on, onClick = {
+            FilterChip(m, on, tip = memberTip(m), onClick = {
                 val next = if (on) state.poolMembers - m else all.filter { it in state.poolMembers || it == m }
                 if (next.any { RULES[it] == null || Strategies.find(it) != null }) state.setPool(next)
             })

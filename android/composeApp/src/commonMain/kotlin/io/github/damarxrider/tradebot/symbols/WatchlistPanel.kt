@@ -65,6 +65,8 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.rememberPriceFlash
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 private val ROW_HEIGHT = 64.dp
 private const val REMOVE_SHARE = 0.4f
@@ -83,8 +85,13 @@ fun WatchlistPanel(state: MarketsState) {
     Column(Modifier.fillMaxSize()) {
         ListTabs(state, current)
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp)) {
-            Text("Symbol", Modifier.weight(1f), color = colors.muted, style = type.label)
-            Text("Last · 24h", color = colors.muted, style = type.label)
+            Tip(
+                "Tap a row to chart it. Long-press and drag to reorder; drag it left to remove it. Long-press a list's tab to rename or delete the list.",
+                Modifier.weight(1f), "Symbol",
+            ) { Text("Symbol", color = colors.muted, style = type.label) }
+            Tip("The last price and its change: over the last 24 hours for crypto, since the previous close for stocks.", title = "Last · 24h") {
+                Text("Last · 24h", color = colors.muted, style = type.label)
+            }
         }
         state.quoteError?.let {
             Text("Prices not updated: $it", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.label, maxLines = 2)
@@ -99,10 +106,12 @@ fun WatchlistPanel(state: MarketsState) {
                     style = type.secondary,
                 )
             }
-            TextButton(onClick = { state.openSearch(SearchTarget.Watchlist(current)) }, Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-                Icon(TbIcons.Plus, contentDescription = null, tint = colors.accent)
-                Spacer(Modifier.size(8.dp))
-                Text("Add symbol", color = colors.accent, style = type.tab)
+            Tip("Search crypto, stocks, ETFs, forex and more, and add the symbol to ${lists[current].name}.", Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
+                TextButton(onClick = { state.openSearch(SearchTarget.Watchlist(current)) }) {
+                    Icon(TbIcons.Plus, contentDescription = null, tint = colors.accent)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Add symbol", color = colors.accent, style = type.tab)
+                }
             }
         }
     }
@@ -146,7 +155,7 @@ private fun ListTabs(state: MarketsState, current: Int) {
                 }
             }
         }
-        IconButton(onClick = { creating = true }) { Icon(TbIcons.Plus, contentDescription = "New watchlist", tint = colors.muted) }
+        TipIconButton(TbIcons.Plus, "New watchlist", "Creates a new, empty watchlist.", { creating = true }, tint = colors.muted)
     }
     if (creating) NewListDialog(onDismiss = { creating = false }, onCreate = { name ->
         state.editWatchlists { it.addList(name) }

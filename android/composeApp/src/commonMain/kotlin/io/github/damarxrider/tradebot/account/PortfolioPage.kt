@@ -63,6 +63,8 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatFixed
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /** "+7,298" / "−1,204": a part of the total return, whole units, always signed. */
 internal fun signed0(v: Double): String = (if (v < 0) "−" else "+") + money(kotlin.math.round(kotlin.math.abs(v))).substringBefore('.')
@@ -89,7 +91,15 @@ fun PortfolioPage(
     val scope = rememberCoroutineScope()
     LaunchedEffect(state) { if (state.summary == null) state.load() }
     Column(modifier) {
-        ScrollTabs(listOf("Holdings", "Allocation", "Performance", "Dividends"), tab, onSelect = { tab = it })
+        ScrollTabs(
+            listOf("Holdings", "Allocation", "Performance", "Dividends"), tab, onSelect = { tab = it },
+            tips = listOf(
+                "What you own at every broker, with today's value, gains and the brokers' sync status.",
+                "How your money is split, by holding or by asset class.",
+                "How the portfolio did against a benchmark over a period, its risk shares, and a rebalancing plan.",
+                "Dividends received, coming up and expected, their history and growth.",
+            ),
+        )
         when (tab) {
             0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load() } }
             1 -> Allocation(state)
@@ -114,17 +124,24 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 val day = PortfolioSummary(shown).dayChange
                 val total = shown.sumOf { it.value }
                 if (total > 0 && day != 0.0) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ChangeText(day / (total - day) * 100, decimals = 2, style = type.secondary)
-                        Text("  today · ${money(day)}", color = colors.muted, style = type.label)
+                    Tip("How much the holdings' value changed today, from the quotes' change since the previous close.", title = "Today") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ChangeText(day / (total - day) * 100, decimals = 2, style = type.secondary)
+                            Text("  today · ${money(day)}", color = colors.muted, style = type.label)
+                        }
                     }
                 }
                 // as Scalable's "since purchase" counts it (#282); for all brokers, as the export covers them
                 val tr = state.totalReturn
                 if (tr != null && state.brokerFilter == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Since purchase  ", color = colors.muted, style = type.label)
-                        ChangeText(tr.total, decimals = 2, suffix = "", style = type.secondary)
+                    Tip(
+                        "Total return since you bought: open gains, plus gains already taken by selling, plus dividends after tax. Counted as Scalable Capital counts it.",
+                        title = "Since purchase",
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Since purchase  ", color = colors.muted, style = type.label)
+                            ChangeText(tr.total, decimals = 2, suffix = "", style = type.secondary)
+                        }
                     }
                     Text(
                         "${signed0(tr.unrealised)} open · ${signed0(tr.realised)} sold · ${signed0(tr.dividends)} dividends",
@@ -133,12 +150,15 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 }
             }
             if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-            else IconButton(onClick = reload) { Icon(TbIcons.Refresh, "Refresh", tint = colors.text) }
+            else TipIconButton(TbIcons.Refresh, "Refresh", "Loads the balances from every broker again and updates the prices.", reload)
         }
         val brokerIds = s?.holdings?.map { it.broker }?.distinct().orEmpty()
         if (brokerIds.size > 1) {
             val labels = listOf<String?>(null) + brokerIds
-            ChipRow(labels.map { b -> b?.let { brokerTitle(it) } ?: "All" }, labels.indexOf(state.brokerFilter).coerceAtLeast(0)) { state.brokerFilter = labels[it] }
+            ChipRow(
+                labels.map { b -> b?.let { brokerTitle(it) } ?: "All" }, labels.indexOf(state.brokerFilter).coerceAtLeast(0),
+                tips = labels.map { b -> b?.let { "Only the holdings at ${brokerTitle(it)}." } ?: "Holdings at every broker together." },
+            ) { state.brokerFilter = labels[it] }
         }
         if (s != null && s.holdings.isEmpty() && !state.loading) {
             Text(
@@ -167,7 +187,9 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
         }
         if (state.keys.connected.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-                OutlinedButton(onClick = { orders.start() }) { Text("New order") }
+                Tip("Buy or sell on a connected exchange. Every order asks for your fingerprint, face or screen lock first.") {
+                    OutlinedButton(onClick = { orders.start() }) { Text("New order") }
+                }
             }
         }
         BrokersSection(state, reload)
@@ -181,7 +203,7 @@ internal fun brokerTitle(id: String): String =
 private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    SubHeader("Brokers")
+    SubHeader("Brokers", tip = "Where the holdings come from: exchanges through their API keys (Settings), brokers without an API through a holdings file you import.")
     state.sync.forEach { b ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
             Text(b.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
@@ -209,8 +231,11 @@ private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {
                 Text(b.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
                 Text(if (has) "Holdings file imported" else "No trading API: import a holdings file", color = colors.muted, style = type.secondary)
             }
-            if (has) TextButton(onClick = { state.removeHoldings(b); reload() }) { Text("Remove", color = colors.down) }
-            TextButton(onClick = open) { Text(if (has) "Replace" else "Import") }
+            if (has) Tip("Forgets the imported ${b.title} holdings.") { TextButton(onClick = { state.removeHoldings(b); reload() }) { Text("Remove", color = colors.down) } }
+            Tip(
+                "Pick a CSV file from ${b.title}: a holdings export, or Scalable Capital's transaction export, which also fills the journal and dividends." +
+                    if (has) " Replaces the file imported before." else "",
+            ) { TextButton(onClick = open) { Text(if (has) "Replace" else "Import") } }
         }
         message?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.label) }
     }
@@ -227,7 +252,10 @@ private fun Allocation(state: PortfolioState) {
     val type = LocalTradebotType.current
     val s = state.summary ?: return
     Column(Modifier.verticalScroll(rememberScrollState())) {
-        ChipRow(listOf("By holding", "By asset class"), if (state.byClass) 1 else 0) { state.byClass = it == 1 }
+        ChipRow(
+            listOf("By holding", "By asset class"), if (state.byClass) 1 else 0,
+            tips = listOf("Each holding's share of the total. The five largest get a slice each; the rest share one.", "Shares by kind: stocks, ETFs, crypto, cash and so on."),
+        ) { state.byClass = it == 1 }
         val all = s.allocation(state.byClass)
         // the five largest get a colour each, the rest share one slice
         val top = all.take(5)
@@ -272,7 +300,18 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
     }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val labels = Period.entries.map { it.label } + "vs ${state.benchmark}"
-        ChipRow(labels, state.period.ordinal) { i ->
+        ChipRow(
+            labels, state.period.ordinal,
+            tips = Period.entries.map {
+                when (it) {
+                    Period.M1 -> "The last month."
+                    Period.M3 -> "The last three months."
+                    Period.Ytd -> "Since 1 January."
+                    Period.Y1 -> "The last 12 months."
+                    Period.All -> "Since your first trade."
+                }
+            } + "Pick the benchmark to compare with, such as an index ETF. Now ${state.benchmark}.",
+        ) { i ->
             if (i < Period.entries.size) state.period = Period.entries[i]
             else markets.openSearch(SearchTarget.Pick("Benchmark") { state.chooseBenchmark(it.symbol) })
         }
@@ -293,16 +332,29 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             // #276: Value compares the money with every deposit invested in the benchmark on its day
             var valueView by remember { mutableStateOf(false) }
             val restarted = remember(p, state.period) { state.performanceFor(state.period) }
-            ChipRow(listOf("Return", "Value"), if (valueView) 1 else 0) { valueView = it == 1 }
+            ChipRow(
+                listOf("Return", "Value"), if (valueView) 1 else 0,
+                tips = listOf(
+                    "Time-weighted return in percent, so deposits and withdrawals don't count as gains. Compares your picks with the benchmark.",
+                    "The portfolio's value in money against what the same deposits, each invested in ${state.benchmark} on its day, would be worth now.",
+                ),
+            ) { valueView = it == 1 }
             if (valueView && restarted != null && restarted.shadow.isNotEmpty()) {
                 Legend(listOf("Portfolio" to colors.series[3], "Same money in ${state.benchmark}" to colors.muted))
                 LineChart(
                     listOf(restarted.history.total to colors.series[3], restarted.shadow to colors.muted),
                     Modifier.fillMaxWidth().height(190.dp), description = "Portfolio value against the same money in ${state.benchmark}", dashed = setOf(1),
+                    names = listOf("Portfolio", state.benchmark), valueText = ::money,
                 )
             } else {
                 Legend(listOf("Portfolio (time-weighted)" to colors.series[3], state.benchmark to colors.muted))
-                LineChart(listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp), description = "Portfolio return against ${state.benchmark}", dashed = setOf(1))
+                LineChart(
+                    listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp),
+                    description = "Portfolio return against ${state.benchmark}", dashed = setOf(1),
+                    names = listOf("Portfolio", state.benchmark),
+                    xLabel = { k -> days.getOrNull(i0 + k)?.toString() ?: "" },
+                    valueText = { (if (it >= 0) "+" else "−") + formatFixed(kotlin.math.abs(it), 1) + " %" },
+                )
             }
             val pr = mine.last() / 100
             val br = theirs.lastOrNull { !it.isNaN() }?.div(100)
@@ -322,6 +374,17 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                         "Ahead, a year" to { s.aheadPp?.let { ChangeText(it * 100, decimals = 1, suffix = " pp", style = type.title.copy(fontWeight = FontWeight.SemiBold)) } ?: Big("—") },
                     )
                 },
+                tips = mapOf(
+                    "Portfolio ${state.period.label}" to "The portfolio's time-weighted return over the period: deposits and withdrawals don't count.",
+                    "Benchmark ${state.period.label}" to "What ${state.benchmark} returned over the same period.",
+                    "Difference" to "Your return minus the benchmark's, in percentage points (pp).",
+                    "Money-weighted, a year" to "Your yearly return on the money while it was invested (XIRR). Unlike time-weighted, it rewards buying before rises.",
+                    "Invested" to "The money put in, minus the money taken out.",
+                    "Profit" to "Today's value minus the money invested.",
+                    "Same money in ${state.benchmark}" to "What your deposits would be worth now had each gone into ${state.benchmark} on its day.",
+                    "Ahead of it" to "Your value minus that of the same money in ${state.benchmark}.",
+                    "Ahead, a year" to "How much more per year your money earned than it would have in ${state.benchmark}, in percentage points.",
+                ),
             )
             Text(
                 "Rebuilt from the journal's fills: the quantity held each day at that day's close. Time-weighted return leaves out when money went in; money-weighted rewards good timing. " +
@@ -332,7 +395,14 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
         state.risk?.let { risk ->
             SubHeader("Risk share")
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                listOf("" to 1.4f, "Weight" to 1f, "Volatility" to 1f, "Risk" to 1f).forEach { (h, w) -> Text(h, Modifier.weight(w), color = colors.muted, style = type.label) }
+                val tips = mapOf(
+                    "Weight" to "The holding's share of the portfolio's value.",
+                    "Volatility" to "How much the holding's price swings, as a yearly standard deviation of its daily returns.",
+                    "Risk" to "The holding's share of the portfolio's swings. Shown in warning colour when it is more than 1.5 times its weight.",
+                )
+                listOf("" to 1.4f, "Weight" to 1f, "Volatility" to 1f, "Risk" to 1f).forEach { (h, w) ->
+                    Tip(tips[h], Modifier.weight(w), h) { Text(h, color = colors.muted, style = type.label) }
+                }
             }
             risk.sortedByDescending { it.weight }.forEach { r ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -344,7 +414,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             }
             Text("The part of the portfolio's swings each holding causes; a risk share far above its weight marks a volatile or highly correlated holding.", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.label)
         }
-        SubHeader("Rebalance to targets")
+        SubHeader("Rebalance to targets", tip = "Type the share you want of each holding; the plan lists what to buy and sell to get there.")
         var text by remember(state.targets) { mutableStateOf(state.targets) }
         var err by remember { mutableStateOf<String?>(null) }
         OutlinedTextField(
@@ -353,7 +423,9 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { err = state.setTargets(text) }) { Text("Plan") }
+            Tip("Works out the trades that bring the holdings to the targets. Nothing is ordered.") {
+                TextButton(onClick = { err = state.setTargets(text) }) { Text("Plan") }
+            }
         }
         state.rebalancePlan(0.01)?.forEach { r ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -79,6 +79,8 @@ import io.github.damarxrider.tradebot.ui.Triangle
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 const val SOURCE_URL = "https://github.com/daMarxrider/trading_bot_3"
 
@@ -114,7 +116,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
     }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
-            ScreenBar(title, lead = { IconButton(onClick = back) { Icon(TbIcons.Back, "Back", tint = colors.text) } }, actions = {})
+            ScreenBar(title, lead = { TipIconButton(TbIcons.Back, "Back", "Back. Changes here are saved as you make them.", back) }, actions = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 when (screen) {
                     SettingsPage.Main -> MainList(settings, deps)
@@ -228,8 +230,11 @@ private fun ThemeScreen(settings: AppSettings) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         listOf(ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors).forEach { (choice, palette) ->
             val on = shown == choice
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+            Tip(
+                if (choice == ThemeChoice.Graphite) "Dark grey, easy on the eyes at night." else "Light and warm, for daylight.",
+                Modifier.weight(1f), if (choice == ThemeChoice.Graphite) "Graphite" else "Paper",
+            ) { Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .border(if (on) 2.dp else 1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(14.dp))
                     .clickable { settings.chooseTheme(choice) }.padding(8.dp),
             ) {
@@ -238,7 +243,7 @@ private fun ThemeScreen(settings: AppSettings) {
                     if (on) Icon(TbIcons.Check, null, Modifier.size(18.dp).padding(end = 4.dp), tint = colors.accent)
                     Text(if (choice == ThemeChoice.Graphite) "Graphite" else "Paper", color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
                 }
-            }
+            } }
         }
     }
     SwitchRow("Follow system", "Graphite at night, Paper by day", follow) { settings.chooseTheme(if (it) ThemeChoice.System else shown) }
@@ -326,9 +331,11 @@ private fun KeyForm(kind: BrokerKind, deps: SettingsDeps, changed: () -> Unit) {
     status?.let { (text, ok) -> Note(text, if (ok) colors.text else colors.warn) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         if (saved != null) {
-            TextButton(onClick = { deps.keys.remove(kind); status = null; changed() }) { Text("Remove", color = colors.down) }
+            Tip("Deletes the saved keys for ${kind.title} from this phone. The keys stay valid at ${kind.title} until you delete them there.") {
+                TextButton(onClick = { deps.keys.remove(kind); status = null; changed() }) { Text("Remove", color = colors.down) }
+            }
         }
-        Button(
+        Tip("Saves the keys in the Android Keystore and checks them with ${kind.title} by reading your balance.") { Button(
             enabled = !busy,
             onClick = {
                 val merged = kind.fields.associate { f -> f.key to values.getValue(f.key).ifEmpty { saved?.get(f.key).orEmpty() } }
@@ -361,7 +368,7 @@ private fun KeyForm(kind: BrokerKind, deps: SettingsDeps, changed: () -> Unit) {
                     }
                 }
             },
-        ) { Text(if (busy) "Checking…" else "Save") }
+        ) { Text(if (busy) "Checking…" else "Save") } }
     }
 }
 
@@ -391,8 +398,10 @@ private fun NewsScreen(settings: AppSettings) {
     if (settings.customFeeds.isEmpty()) Note("None yet. Add one below.")
     settings.customFeeds.forEach { src ->
         Row(null, src.name, errors[src.name]?.let { "Failed at the last refresh: ${it.take(120)}" } ?: src.url) {
-            Switch(checked = src.id in settings.enabledSources, onCheckedChange = { settings.setEnabled(src.id, it); apply() })
-            IconButton(onClick = { settings.removeCustom(src.id); apply() }) { Icon(TbIcons.Trash, "Remove ${src.name}", tint = colors.muted) }
+            Tip("On: the News page fetches this feed.") {
+                Switch(checked = src.id in settings.enabledSources, onCheckedChange = { settings.setEnabled(src.id, it); apply() })
+            }
+            TipIconButton(TbIcons.Trash, "Remove ${src.name}", "Deletes this feed from the list.", { settings.removeCustom(src.id); apply() }, tint = colors.muted)
         }
     }
     SubHeader("Add your own feed")
@@ -404,7 +413,7 @@ private fun NewsScreen(settings: AppSettings) {
     OutlinedTextField(url, { url = it.trim() }, label = { Text("Address") }, placeholder = { Text("https://example.com/feed.xml") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
     result?.let { (text, ok) -> Note(text, if (ok) colors.text else colors.warn) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.End) {
-        Button(
+        Tip("Fetches the feed once to check it is RSS or Atom, then adds it switched on.") { Button(
             enabled = !checking && url.isNotEmpty(),
             onClick = {
                 if (!url.startsWith("http://") && !url.startsWith("https://")) {
@@ -436,7 +445,7 @@ private fun NewsScreen(settings: AppSettings) {
                     }
                 }
             },
-        ) { Text(if (checking) "Checking…" else "Add feed") }
+        ) { Text(if (checking) "Checking…" else "Add feed") } }
     }
 }
 
@@ -453,12 +462,12 @@ private fun CacheScreen(settings: AppSettings, deps: SettingsDeps) {
     }
     if (done) Note("Cleared. It is fetched again when needed.")
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-        OutlinedButton(onClick = {
+        Tip("Deletes the stored fundamentals, earnings dates and economic calendar, and the prices kept in memory. They are fetched again when needed.") { OutlinedButton(onClick = {
             settings.clearCache()
             scope.launch { deps.clearMemoryCache() }
             revision++
             done = true
-        }) { Text("Clear cached data") }
+        }) { Text("Clear cached data") } }
     }
     Note("Clearing never touches your settings, watchlists, alerts, drawings, strategies or keys.")
 }
@@ -467,13 +476,15 @@ private fun CacheScreen(settings: AppSettings, deps: SettingsDeps) {
 private fun NotificationsScreen(delivery: AlertDelivery) {
     var allowed by remember { mutableStateOf(delivery.allowed) }
     Row(null, "Notifications", if (allowed) "Allowed" else "Off: alerts and finished runs can't reach you") {
-        if (!allowed) TextButton(onClick = { delivery.requestPermission { allowed = it } }) { Text("Allow") }
+        if (!allowed) Tip("Asks Android to let tradebot post notifications.") { TextButton(onClick = { delivery.requestPermission { allowed = it } }) { Text("Allow") } }
     }
     Row(null, "Price and indicator alerts", "When an alert you set fires; checked about every 15 minutes, also with the app closed")
     Row(null, "Evolve runs", "When a search you started has finished")
     Note("Sound, vibration and which of these may interrupt are set per channel in the system settings.")
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-        OutlinedButton(onClick = { delivery.openSettings() }) { Text("Open system settings") }
+        Tip("Opens Android's notification settings for tradebot: sound, vibration and each channel.") {
+            OutlinedButton(onClick = { delivery.openSettings() }) { Text("Open system settings") }
+        }
     }
 }
 
@@ -484,7 +495,9 @@ private fun LiveTradingScreen(settings: AppSettings) {
     Row(null, "Risk notice", settings.riskAccepted?.let { "Accepted ${formatTime(it, TimeStyle.DayClock)}" } ?: "Not accepted yet")
     if (settings.riskAccepted != null) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-            OutlinedButton(onClick = { settings.revokeRisk() }) { Text("Withdraw acceptance", color = colors.down) }
+            Tip("Takes back your acceptance of the risk notice, so it shows again before the next real order.") {
+                OutlinedButton(onClick = { settings.revokeRisk() }) { Text("Withdraw acceptance", color = colors.down) }
+            }
         }
         Note("The notice is shown again before the next real order.")
     }

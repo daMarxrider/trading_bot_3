@@ -5,20 +5,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.damarxrider.tradebot.ui.TbIcons
 
 /** A page of the app; the order inside each group is the tab order (mockup screens.js MT / ST / AT). */
-enum class Page(val label: String, val icon: ImageVector) {
-    Chart("Chart", TbIcons.Chart),
-    Screener("Screener", TbIcons.Screener),
-    Scanner("Scanner", TbIcons.Scanner),
-    Pairs("Pairs", TbIcons.Pairs),
-    News("News", TbIcons.News),
-    Calendar("Calendar", TbIcons.Calendar),
-    Backtest("Backtest", TbIcons.Flask),
-    Evolve("Evolve", TbIcons.Dna),
-    Basket("Basket", TbIcons.Basket),
-    Scripts("Scripts", TbIcons.Code),
-    Bots("Bots", TbIcons.Bot),
-    Portfolio("Portfolio", TbIcons.Wallet),
-    Journal("Journal", TbIcons.Journal),
+enum class Page(val label: String, val icon: ImageVector, val tip: String) {
+    Chart("Chart", TbIcons.Chart, "Candles of one symbol, with indicators, signals and drawings. The chip at the top switches the symbol; pull up the sheet below for its quote, news and key figures."),
+    Screener("Screener", TbIcons.Screener, "Filters a whole index or watchlist by conditions such as RSI below 30 or volume above average, and lists the symbols that pass. Tap a result to chart it."),
+    Scanner("Scanner", TbIcons.Scanner, "Watches your watchlists while this page is open and lists every signal or threshold that fires, newest first. The Table tab shows the current values side by side."),
+    Pairs("Pairs", TbIcons.Pairs, "Finds two symbols whose prices move together (cointegrated), and shows how far their gap has drifted from normal. A wide gap is a chance to bet on it closing again."),
+    News("News", TbIcons.News, "Headlines for your watchlists and the markets, from the sources set in Settings > News."),
+    Calendar("Calendar", TbIcons.Calendar, "Economic releases (rate decisions, inflation, jobs data) by impact, plus the dividend and earnings dates of the stocks you hold or watch."),
+    Backtest("Backtest", TbIcons.Flask, "Replays a strategy on past prices to see what it would have earned, and can search for its best settings."),
+    Evolve("Evolve", TbIcons.Dna, "Writes trading rules from scratch: random rules are combined and changed over many generations, and the ones that trade best survive."),
+    Basket("Basket", TbIcons.Basket, "Runs one strategy on several symbols at once with a shared account, and checks how alike their returns are."),
+    Scripts("Scripts", TbIcons.Code, "Your own indicators and strategies, written in Python. Switched-on scripts show up in the chart's indicator list and in Backtest."),
+    Bots("Bots", TbIcons.Bot, "Bots run only on the desktop app. The phone does not start or create them."),
+    Portfolio("Portfolio", TbIcons.Wallet, "Your holdings across brokers: value, gains, allocation and dividends. Import a broker's CSV export or connect an API key in Settings."),
+    Journal("Journal", TbIcons.Journal, "Every fill with its result, fees and holding time, notes and tags, plus a tax-year summary and exports."),
 }
 
 /** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet). */
@@ -26,6 +26,10 @@ enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Pa
     Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
     Account("Account", TbIcons.Wallet, listOf(Page.Bots, Page.Portfolio, Page.Journal)),
+    ;
+
+    /** "Pages: Chart, Screener, …", the tooltip of the group's navigation item. */
+    val tip: String get() = "Pages: " + pages.joinToString(", ") { it.label }
 }
 
 /**

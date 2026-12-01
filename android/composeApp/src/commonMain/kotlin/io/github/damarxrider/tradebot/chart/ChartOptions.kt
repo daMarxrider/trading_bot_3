@@ -43,6 +43,8 @@ import io.github.damarxrider.tradebot.ui.SubHeader
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import io.github.damarxrider.tradebot.ui.formatFixed
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 /**
  * Chart options as a bottom sheet (the desktop toolbar's type box, "vs" field, Line toggle and the log / auto-fit
@@ -69,7 +71,7 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ChartType.entries.forEach { t -> FilterChip(t.label, settings.type == t, onClick = { settings.chooseType(t) }) }
+                ChartType.entries.forEach { t -> FilterChip(t.label, settings.type == t, onClick = { settings.chooseType(t) }, tip = typeNote(t)) }
             }
             Text(
                 typeNote(settings.type),
@@ -79,7 +81,9 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
             )
             if (settings.type.needsOthers) {
                 SubHeader(if (settings.type == ChartType.Ratio) "Divide by" else "Compare with", muted = true) {
-                    TextButton(onClick = onAddVersus) { Text("Add symbol", color = colors.accent, style = type.tab) }
+                    Tip(if (settings.type == ChartType.Ratio) "Pick the symbol to divide $charted by." else "Pick a symbol to draw next to $charted, both as percent change.") {
+                        TextButton(onClick = onAddVersus) { Text("Add symbol", color = colors.accent, style = type.tab) }
+                    }
                 }
                 if (settings.versus.isEmpty()) {
                     Text(
@@ -99,9 +103,7 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
                             Text(s, color = if (unused) colors.muted else colors.text, style = type.title)
                             if (unused) Text("Ratio uses only the first symbol", color = colors.muted, style = type.label)
                         }
-                        IconButton(onClick = { settings.removeVersus(s) }) {
-                            Icon(TbIcons.Close, contentDescription = "Remove $s", tint = colors.muted)
-                        }
+                        TipIconButton(TbIcons.Close, "Remove $s", "Takes $s off this chart.", { settings.removeVersus(s) }, tint = colors.muted)
                     }
                 }
             }
@@ -128,9 +130,15 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip("Recent", settings.bars == null, onClick = { settings.chooseBars(null) })
+                FilterChip(
+                    "Recent", settings.bars == null, onClick = { settings.chooseBars(null) },
+                    tip = "One request's worth: the last 1,000 candles for crypto; for stocks 5 days of 1m up to 5 years of 1D. Loads fastest.",
+                )
                 ChartSettings.BAR_CHOICES.forEach { n ->
-                    FilterChip("${formatFixed(n.toDouble(), 0)} candles", settings.bars == n, onClick = { settings.chooseBars(n) })
+                    FilterChip(
+                        "${formatFixed(n.toDouble(), 0)} candles", settings.bars == n, onClick = { settings.chooseBars(n) },
+                        tip = "Loads the last ${formatFixed(n.toDouble(), 0)} candles. More history takes longer to load and gives long averages enough data.",
+                    )
                 }
             }
             Text(
@@ -190,8 +198,14 @@ private fun SwitchRow(title: String, note: String, checked: Boolean, onChange: (
 @Composable
 fun ScaleToggles(settings: ChartSettings, logShown: Boolean, modifier: Modifier = Modifier) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (logShown) CornerToggle("Log", settings.log, "Logarithmic price scale") { settings.chooseLog(!settings.log) }
-        CornerToggle("Auto", settings.autoFit, "Auto-fit the price axis") { settings.chooseAutoFit(!settings.autoFit) }
+        if (logShown) {
+            Tip("Logarithmic price scale: equal percent moves take equal height. Good for long histories.", title = "Log") {
+                CornerToggle("Log", settings.log, "Logarithmic price scale") { settings.chooseLog(!settings.log) }
+            }
+        }
+        Tip("Fits the price axis to the candles on screen. Off: drag the price axis to set it yourself.", title = "Auto-fit") {
+            CornerToggle("Auto", settings.autoFit, "Auto-fit the price axis") { settings.chooseAutoFit(!settings.autoFit) }
+        }
     }
 }
 

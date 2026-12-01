@@ -31,6 +31,20 @@ enum class ScreenColumn(val key: String, val label: String, val title: String, v
     VolumeRatio("volume_ratio", "Rel vol", "Volume ÷ 20-day average", ColumnFormat.Multiple),
     ;
 
+    /** What the column measures, for its header's tooltip (#300). All are from daily candles. */
+    val tip: String get() = when (this) {
+        Close -> "The last daily close."
+        Change1d -> "Change of the close against the day before."
+        Change1m -> "Change of the close over the last month (21 trading days)."
+        Change1y -> "Change of the close over the last year (252 trading days)."
+        Rsi14 -> "Relative Strength Index over 14 days, from 0 to 100. Below 30 is often read as oversold, above 70 as overbought."
+        Sma50 -> "The average close of the last 50 days. A close above it suggests an uptrend over the past months."
+        Sma200 -> "The average close of the last 200 days, the usual line between a long-term up- and downtrend."
+        AtrPct -> "Average True Range over 14 days as a percent of the close: how much the price typically moves in a day."
+        AvgVolume -> "The average number of shares or coins traded per day over the last 20 days."
+        VolumeRatio -> "Today's volume divided by the 20-day average. 2× means twice the usual trading."
+    }
+
     /** [value] as the table shows it; "—" when missing. Signed columns are drawn with `ChangeText` instead. */
     fun format(value: Double): String {
         if (!value.isFinite()) return "—"

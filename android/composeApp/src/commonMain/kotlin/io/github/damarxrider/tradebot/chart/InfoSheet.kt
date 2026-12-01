@@ -66,12 +66,18 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import io.github.damarxrider.tradebot.ui.Tip
 
 private const val BOOK_REFRESH_MS = 3_000L
 private const val BOOK_LEVELS = 20
 private const val FLING_VELOCITY = 1_200f
 
-enum class InfoTab(val label: String) { Watchlist("Watchlist"), Depth("Depth"), News("News"), Info("Info") }
+enum class InfoTab(val label: String, val tip: String) {
+    Watchlist("Watchlist", "Your watchlists with live prices. Tap a row to chart it."),
+    Depth("Depth", "The order book: the buy orders (bids) and sell orders (asks) waiting nearest the price, and the gap between them. Crypto only."),
+    News("News", "Headlines that mention this symbol."),
+    Info("Info", "Key figures such as P/E, margins and growth, and the earnings and dividend dates, from Yahoo. Stocks and ETFs only."),
+}
 
 /** Where the sheet rests: [peek] (handle and tabs), half the page, or nearly all of it. */
 internal fun sheetStops(peek: Float, max: Float): List<Float> = listOf(peek, max * 0.55f, max * 0.92f).map { it.coerceAtLeast(peek) }
@@ -136,7 +142,7 @@ fun InfoSheet(
             FixedTabs(InfoTab.entries.map { it.label }, tab, onSelect = {
                 tab = it
                 if (!open) settle(stops[1])
-            })
+            }, tips = InfoTab.entries.map { it.tip })
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (InfoTab.entries[tab]) {
@@ -213,10 +219,16 @@ private fun BookTable(book: OrderBook, base: String, stale: String?) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Bids ${formatAmount(book.bidTotal)} $base", Modifier.weight(1f), color = colors.muted, style = type.label, maxLines = 2)
+            Tip("How much $base buyers want to buy at the prices shown, added up.", Modifier.weight(1f), "Bids") {
+                Text("Bids ${formatAmount(book.bidTotal)} $base", color = colors.muted, style = type.label, maxLines = 2)
+            }
             val spread = if (book.spread.isFinite()) "${formatPrice(book.spread)} (${formatFixed(book.spreadPercent, 3)}%)" else "—"
-            Text("Spread $spread", Modifier.weight(1.2f), color = colors.muted, style = type.label, textAlign = TextAlign.Center, maxLines = 2)
-            Text("Asks ${formatAmount(book.askTotal)} $base", Modifier.weight(1f), color = colors.muted, style = type.label, textAlign = TextAlign.End, maxLines = 2)
+            Tip("The gap between the best ask and the best bid. A market order pays about half of it; a wide spread means a thin market.", Modifier.weight(1.2f), "Spread") {
+                Text("Spread $spread", Modifier.fillMaxWidth(), color = colors.muted, style = type.label, textAlign = TextAlign.Center, maxLines = 2)
+            }
+            Tip("How much $base sellers offer at the prices shown, added up.", Modifier.weight(1f), "Asks") {
+                Text("Asks ${formatAmount(book.askTotal)} $base", Modifier.fillMaxWidth(), color = colors.muted, style = type.label, textAlign = TextAlign.End, maxLines = 2)
+            }
         }
         if (stale != null) {
             Text("Not updated: $stale", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.muted, style = type.label, maxLines = 2, overflow = TextOverflow.Ellipsis)

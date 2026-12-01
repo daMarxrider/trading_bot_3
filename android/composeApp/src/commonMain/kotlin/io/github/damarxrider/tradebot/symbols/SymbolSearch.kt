@@ -51,6 +51,8 @@ import io.github.damarxrider.tradebot.ui.SymbolRow
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.keepSheetInPlace
 import kotlinx.coroutines.delay
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 private const val SEARCH_DEBOUNCE_MS = 300L
 private const val QUOTED_RESULTS = 15
@@ -118,8 +120,10 @@ fun SymbolPickerSheet(state: MarketsState) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.5f).imePadding()) {
             SearchField(query, { query = it }, placeholder = "Search symbol", modifier = Modifier.padding(horizontal = 16.dp))
             SubHeader(if (query.isBlank()) "Recent" else "Results", muted = true) {
-                TextButton(onClick = { state.openSearch(SearchTarget.Chart, query) }) {
-                    Text("See all", color = colors.accent, style = LocalTradebotType.current.tab)
+                Tip("Opens the full search with every result and filters by type: crypto, stocks, ETFs, forex, indices, futures.") {
+                    TextButton(onClick = { state.openSearch(SearchTarget.Chart, query) }) {
+                        Text("See all", color = colors.accent, style = LocalTradebotType.current.tab)
+                    }
                 }
             }
             Column(Modifier.weight(1f).keepSheetInPlace().verticalScroll(rememberScrollState())) {
@@ -160,15 +164,15 @@ fun SymbolSearchScreen(state: MarketsState, target: SearchTarget, initialQuery: 
             },
             modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
             autoFocus = true,
-            leading = { IconButton(onClick = { state.closeSearch() }) { Icon(TbIcons.Back, contentDescription = "Back", tint = colors.text) } },
+            leading = { TipIconButton(TbIcons.Back, "Back", "Closes the search without picking a symbol.", { state.closeSearch() }) },
         )
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip("All", selected = category == null, onClick = { category = null })
+            FilterChip("All", selected = category == null, onClick = { category = null }, tip = "Results of every type.")
             SymbolCategory.entries.forEach { c ->
-                FilterChip(c.label, selected = category == c, onClick = { category = c })
+                FilterChip(c.label, selected = category == c, onClick = { category = c }, tip = c.tip)
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {

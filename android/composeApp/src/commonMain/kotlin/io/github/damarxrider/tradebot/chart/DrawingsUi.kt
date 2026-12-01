@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.TbIcons
+import io.github.damarxrider.tradebot.ui.Tip
+import io.github.damarxrider.tradebot.ui.TipIconButton
 
 private fun DrawTool.icon(): ImageVector = when (this) {
     DrawTool.Trend -> TbIcons.Trend
@@ -65,9 +67,13 @@ fun DrawingRail(state: DrawingsState, modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         DrawTool.entries.forEach { t ->
-            RailButton(t.icon(), t.label, state.tool == t) { state.chooseTool(if (state.tool == t) null else t) }
+            Tip(t.tip, title = t.label) {
+                RailButton(t.icon(), t.label, state.tool == t) { state.chooseTool(if (state.tool == t) null else t) }
+            }
         }
-        RailButton(TbIcons.Magnet, "Magnet: snap to the candle's open, high, low or close", state.magnet) { state.chooseMagnet(!state.magnet) }
+        Tip("Points you place snap to the nearest candle's open, high, low or close, so lines meet the price exactly.", title = "Magnet") {
+            RailButton(TbIcons.Magnet, "Magnet: snap to the candle's open, high, low or close", state.magnet) { state.chooseMagnet(!state.magnet) }
+        }
     }
 }
 
@@ -136,10 +142,10 @@ fun SelectionBar(state: DrawingsState, modifier: Modifier = Modifier) {
             }
         }
         if (d is Drawing.Note) {
-            IconButton(onClick = { state.editNote() }) { Icon(TbIcons.Text, contentDescription = "Edit note", tint = colors.muted) }
+            TipIconButton(TbIcons.Text, "Edit note", "Change the note's text.", { state.editNote() }, tint = colors.muted)
         }
-        IconButton(onClick = { state.delete() }) { Icon(TbIcons.Trash, contentDescription = "Delete drawing", tint = colors.muted) }
-        IconButton(onClick = { state.deselect() }) { Icon(TbIcons.Check, contentDescription = "Done", tint = colors.accent) }
+        TipIconButton(TbIcons.Trash, "Delete drawing", "Removes this drawing from the chart.", { state.delete() }, tint = colors.muted)
+        TipIconButton(TbIcons.Check, "Done", "Deselects the drawing. Your changes are already saved.", { state.deselect() }, tint = colors.accent)
     }
 }
 

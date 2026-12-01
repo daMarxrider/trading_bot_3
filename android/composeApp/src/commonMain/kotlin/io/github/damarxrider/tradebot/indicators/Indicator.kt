@@ -48,6 +48,17 @@ enum class Category(val key: String, val label: String) {
     Volume("volume", "Volume"),
     Levels("levels", "Levels & patterns"),
     Market("market", "Market data"),
+    ;
+
+    /** The indicator list's chip tooltip (#300). */
+    val tip: String get() = when (this) {
+        Trend -> "Moving averages and other lines that show which way the price is heading."
+        Oscillator -> "Indicators that swing between fixed bounds, such as RSI from 0 to 100, to show when a move is stretched."
+        Volatility -> "How far the price swings: bands, ranges and ATR."
+        Volume -> "How much was traded, and whether buyers or sellers drove it."
+        Levels -> "Support and resistance, pivots and chart patterns."
+        Market -> "Data beyond the price, such as crypto funding rates, open interest and Fear & Greed."
+    }
 }
 
 /**
