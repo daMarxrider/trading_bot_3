@@ -14,6 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The Basket page (desktop #148): one strategy across several symbols from a shared account. */
+/** Candles per symbol, the desktop basket's default. */
+const val BASKET_BARS = 1_000
+
 class BasketState(private val market: MarketData, private val store: KeyValueStore, private val backtest: BacktestState) {
     var symbols by mutableStateOf(store.get(KEY_SYMBOLS)?.split(',')?.filter { it.isNotBlank() } ?: listOf("BTC/USDT", "ETH/USDT", "SOL/USDT"))
         private set
@@ -22,7 +25,7 @@ class BasketState(private val market: MarketData, private val store: KeyValueSto
     /** Null = one slot per symbol. */
     var maxPositions by mutableStateOf<Int?>(null)
     var allocation by mutableStateOf(Allocation.Equal)
-    var rebalance by mutableStateOf(Rebalance.None)
+    var rebalance by mutableStateOf(Rebalance.Month) // the desktop's default (#286)
 
     var running by mutableStateOf(false)
         private set
@@ -64,7 +67,7 @@ class BasketState(private val market: MarketData, private val store: KeyValueSto
             val problems = LinkedHashMap<String, String>()
             val loaded = symbols.associateWith { n ->
                 try {
-                    market.history(n, timeframe, 3_000).also { if (it.size < 30) problems[n] = "only ${it.size} candles" }
+                    market.history(n, timeframe, BASKET_BARS).also { if (it.size < 30) problems[n] = "only ${it.size} candles" }
                 } catch (e: MarketDataException) {
                     problems[n] = e.message ?: "couldn't load"
                     emptyList()

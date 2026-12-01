@@ -23,6 +23,10 @@ import kotlin.math.abs
 /** Daily-candle requests in flight at once during a search. */
 const val PAIRS_PARALLEL = 6
 
+/** Candles per leg, as the desktop loads them (#286): the Pairs page's 750, `pair-scan`'s 1,000. */
+const val ANALYSIS_BARS = 750
+const val SCAN_BARS = 1000
+
 /** A group of symbols to search for pairs in. */
 data class PairUniverse(val title: String, val symbols: List<String>)
 
@@ -134,7 +138,7 @@ class PairsState(private val market: MarketData) {
                     async {
                         gate.withPermit {
                             try {
-                                s to market.candles(s, Timeframe.D1)
+                                s to market.history(s, Timeframe.D1, SCAN_BARS)
                             } catch (e: MarketDataException) {
                                 s to null
                             }
@@ -176,8 +180,8 @@ class PairsState(private val market: MarketData) {
         analysisError = null
         try {
             val (ca, cb) = coroutineScope {
-                val x = async { market.candles(a, Timeframe.D1) }
-                val y = async { market.candles(b, Timeframe.D1) }
+                val x = async { market.history(a, Timeframe.D1, ANALYSIS_BARS) }
+                val y = async { market.history(b, Timeframe.D1, ANALYSIS_BARS) }
                 x.await() to y.await()
             }
             val (times, closes) = alignDaily(mapOf("a" to ca, "b" to cb))
