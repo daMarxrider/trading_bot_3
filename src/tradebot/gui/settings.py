@@ -65,6 +65,7 @@ class SettingsDialog(QDialog):
     theme_chosen = pyqtSignal(str)
     message = pyqtSignal(str)  #: e.g. a setting that couldn't be saved, for the status bar
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
+    update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
 
     def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False):
         super().__init__(parent)
@@ -93,6 +94,7 @@ class SettingsDialog(QDialog):
         self._add_page("News sources", "news", self._news_page())
         self._add_page("Notifications", "bell", self._notifications())
         self._add_page("Data & cache", "db", self._cache_page())
+        self._add_page("Updates", "info", self._updates_page())
         self.nav_group.buttons()[0].setChecked(True)
         self.nav.addStretch()
 
@@ -166,6 +168,46 @@ class SettingsDialog(QDialog):
             self.message.emit(f"GPU rendering {'on' if on else 'off'}: restart tradebot to apply")
         else:
             self.message.emit(f"GPU rendering not saved: couldn't write {config_path()}")
+
+    # -- Updates (#302) --------------------------------------------------------------------------
+    def _updates_page(self) -> QWidget:
+        from tradebot import __version__, updater
+
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 4, 0)
+        box = QGroupBox("Updates")
+        col = QVBoxLayout(box)
+        conf = load_config()
+        col.addWidget(QLabel(f"tradebot {__version__}", objectName="Muted"))
+        self.update_check_box = QCheckBox("Look for a new version when tradebot starts")
+        self.update_check_box.setChecked(bool(conf.get("update_check", True)))
+        self.update_check_box.toggled.connect(lambda on: self._save_flag("update_check", on))
+        col.addWidget(self.update_check_box)
+        self.update_auto_box = QCheckBox("Download new versions and install them at the next start")
+        self.update_auto_box.setChecked(bool(conf.get("update_auto", False)))
+        self.update_auto_box.toggled.connect(lambda on: self._save_flag("update_auto", on))
+        col.addWidget(self.update_auto_box)
+        can = updater.can_self_update()
+        self.update_auto_box.setEnabled(can)
+        col.addWidget(QLabel(
+            "The download is checked against the release's SHA-256 file before it replaces anything."
+            if can else
+            "Automatic install works for the Linux binary from GitHub Releases. This installation only gets a "
+            "notice, with a link to the release.", objectName="Muted", wordWrap=True))
+        check = QPushButton("Check now")
+        check.clicked.connect(self.update_check_requested.emit)
+        row = QHBoxLayout()
+        row.addWidget(check)
+        row.addStretch()
+        col.addLayout(row)
+        lay.addWidget(box)
+        lay.addStretch()
+        return page
+
+    def _save_flag(self, key: str, on: bool):
+        if not save_config_value(key, on):
+            self.message.emit(f"not saved: couldn't write {config_path()}")
 
     # -- Integrations ----------------------------------------------------------------------------
     def _integrations(self) -> QWidget:
