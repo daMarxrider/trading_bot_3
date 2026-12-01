@@ -33,24 +33,32 @@ GAPS_USED = 4
 
 @dataclass(frozen=True)
 class Distribution:
-    """One cash distribution booked by the broker."""
+    """One cash distribution booked by the broker. ``paid`` is the booked ``amount``: what reached the
+    account, tax already taken out (tax/(amount+tax) is 26.4% on German, 18.5% on Irish funds, in
+    one export, and a reinvestment buys exactly ``amount``). The cash ledger
+    (:func:`tradebot.ledger._cash_event`) counts the same figure, so the two agree to the cent."""
 
     day: date
     isin: str
     name: str
-    gross: float
+    paid: float
     tax: float
     fee: float
     currency: str
 
     @property
     def net(self) -> float:
-        return self.gross - self.tax - self.fee
+        return self.paid
+
+    @property
+    def gross(self) -> float:
+        """Before the tax and fee that were taken out."""
+        return self.paid + self.tax + self.fee
 
 
 def distributions(rows: Iterable[ScalableRow]) -> list[Distribution]:
-    """The executed distributions of an export, oldest first. ``amount`` is the gross; tax and
-    fee are taken as positive costs whatever their sign in the file."""
+    """The executed distributions of an export, oldest first. ``amount`` is the net paid out (see
+    :class:`Distribution`); tax and fee are taken as positive costs whatever their sign in the file."""
     out = [Distribution(r.time.date(), r.isin, r.description, abs(r.amount or 0.0),
                         abs(r.tax or 0.0), abs(r.fee or 0.0), r.currency)
            for r in rows if r.executed and r.is_distribution and r.amount]
