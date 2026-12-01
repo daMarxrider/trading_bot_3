@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -34,6 +36,7 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,12 +62,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.PlatformBackHandler
+import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.indicators.PairSearch
 import io.github.damarxrider.tradebot.studies.ScreenBar
 import io.github.damarxrider.tradebot.symbols.MarketsState
@@ -267,14 +273,14 @@ private fun CandidateRow(c: PairSearch.Candidate, onClick: () -> Unit) {
 
 private const val Z_TIP = "How many standard deviations the gap between the two prices is from its normal level. Far from 0 means the gap is unusually wide."
 private const val P_TIP = "The cointegration test's p-value: the chance of a link this strong between two unrelated prices. Lower is better; below 0.05 is the usual bar."
-private const val HALF_LIFE_TIP = "How many days the gap typically takes to close halfway. Short half-lives mean quick trades."
+private const val HALF_LIFE_TIP = "How many candles the gap typically takes to close halfway. Short half-lives mean quick trades."
 private const val CORR_TIP = "How alike the two prices' daily returns are, from −1 to 1. High correlation alone doesn't make a pair; cointegration does."
 
 /** The date of common day [i] of the legs, for the chart readouts; z-score and chance end on the last day too. */
 private fun PairReport.dayAt(i: Int, n: Int = analysis.zscore.size): String {
     val t = legs.times
     val k = i + (t.size - n).coerceAtLeast(0)
-    return t.getOrNull(k)?.let { formatTime(it, TimeStyle.Date) } ?: ""
+    return t.getOrNull(k)?.let { formatTime(it, if (settings.timeframe.intraday) TimeStyle.DayClock else TimeStyle.Date) } ?: ""
 }
 
 /** "+2.14", "−2.14" with a real minus. */
@@ -346,7 +352,7 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
     Kpis(
         listOf(
             "z now" to signed(r.zNow, 2),
-            "Half-life" to if (r.halfLifeNow.isNaN()) "—" else formatFixed(r.halfLifeNow, 1) + " d",
+            "Half-life" to if (r.halfLifeNow.isNaN()) "—" else formatFixed(r.halfLifeNow, 1) + " ${s.unitShort}",
             "Hedge ratio" to formatFixed(r.betaNow, 2),
             "Coint. p" to (r.cointegration?.let { formatP(it.p) } ?: "—"),
             "Close before stop" to when {
@@ -361,13 +367,13 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
             "Half-life" to HALF_LIFE_TIP,
             "Hedge ratio" to "How many units of ${r.b}'s log price match one of ${r.a}'s (β). A trade holds β times as much of ${r.b} as of ${r.a}.",
             "Coint. p" to P_TIP,
-            "Close before stop" to "The chance that a trade opened now closes to the exit before it hits the stop, within ${formatFixed(s.horizon, 0)} days.",
+            "Close before stop" to "The chance that a trade opened now closes to the exit before it hits the stop, within ${formatFixed(s.horizon, 0)} ${s.unit}.",
             "Correlation" to CORR_TIP,
         ),
     )
     Text(
         "Chance that a trade opened now closes to ±${formatFixed(s.exit, 1)} σ before ±${formatFixed(s.stop, 0)} σ within " +
-            "${formatFixed(s.horizon, 0)} days, from how fast the gap reverted over the last ${2 * s.window} days. " +
+            "${formatFixed(s.horizon, 0)} ${s.unit}, from how fast the gap reverted over the last ${2 * s.window} ${s.unit}. " +
             "It comes from the fitted process; it is not a forecast.",
         Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         color = colors.muted,
@@ -383,14 +389,17 @@ private fun AnalysisTab(state: PairsState, r: PairReport) {
     )
     SettingsRow(state)
     Text(
-        "${r.legs.times.size} common days · method ${if (s.kalman) "Kalman" else "rolling ${s.window}"}",
+        "${r.legs.times.size} common ${s.unit} · ${s.timeframe.label} · method ${if (s.kalman) "Kalman" else "rolling ${s.window}"}",
         Modifier.padding(16.dp),
         color = colors.muted,
         style = type.label,
     )
 }
 
-/** The method and the window: the two settings that change the picture most. The rest keep the desktop defaults. */
+/**
+ * What to load (the timeframe and the number of candles, as the desktop's two fields) and how to read it (the method
+ * and the window). The rest keep the desktop defaults.
+ */
 @Composable
 private fun SettingsRow(state: PairsState) {
     val s = state.settings
@@ -399,21 +408,46 @@ private fun SettingsRow(state: PairsState) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Timeframe.entries.forEach { tf ->
+            FilterChip(tf.label, s.timeframe == tf, onClick = { state.settings = s.copy(timeframe = tf) }, tip = tf.tip)
+        }
+    }
+    BarsField(s.bars) { state.settings = state.settings.copy(bars = it) }
+    FlowRow(
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         FilterChip(
             "Rolling", !s.kalman, onClick = { state.settings = s.copy(kalman = false) },
-            tip = "Fits the hedge ratio and the gap's mean over a moving window of days. Simple and steady.",
+            tip = "Fits the hedge ratio and the gap's mean over a moving window of candles. Simple and steady.",
         )
         FilterChip(
             "Kalman", s.kalman, onClick = { state.settings = s.copy(kalman = true) },
-            tip = "A Kalman filter updates the hedge ratio every day. It follows a changing relationship faster, with more noise.",
+            tip = "A Kalman filter updates the hedge ratio on every candle. It follows a changing relationship faster, with more noise.",
         )
         listOf(20, 60, 120).forEach { w ->
             FilterChip(
-                "$w d", s.window == w, onClick = { state.settings = s.copy(window = w) },
-                tip = "Measures the gap's mean and spread over the last $w days. Shorter reacts faster; longer is steadier.",
+                "$w ${s.unitShort}", s.window == w, onClick = { state.settings = s.copy(window = w) },
+                tip = "Measures the gap's mean and spread over the last $w ${s.unit}. Shorter reacts faster; longer is steadier.",
             )
         }
     }
+}
+
+/** The candles per leg. The analysis reloads once the keyboard's Done is pressed with a number in the desktop's range. */
+@Composable
+private fun BarsField(bars: Int, onCommit: (Int) -> Unit) {
+    var text by rememberSaveable(bars) { mutableStateOf(bars.toString()) }
+    val typed = text.toIntOrNull()
+    OutlinedTextField(
+        text, { text = it.filter(Char::isDigit).take(5) }, label = { Text("Candles per symbol") }, singleLine = true,
+        supportingText = { Text("${BARS_RANGE.first} to ${BARS_RANGE.last}; fewer when a symbol has less history") },
+        isError = typed == null || typed !in BARS_RANGE,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { if (typed != null && typed in BARS_RANGE) onCommit(typed) }),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+    )
 }
 
 /** Mockup C: both legs from 100 (B times the hedge ratio), then the gap beneath. */
