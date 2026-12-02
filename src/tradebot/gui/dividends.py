@@ -7,7 +7,6 @@ payments, and income and received per holding. The figures come from :mod:`trade
 from __future__ import annotations
 
 from datetime import date
-from html import escape
 
 import pandas as pd
 import pyqtgraph as pg
@@ -29,6 +28,7 @@ from PyQt6.QtWidgets import (
 from tradebot import dividends as dv
 from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_mark
 from tradebot.gui.dividend_history import GrowthPage, HistoryPage
+from tradebot.gui.symbol_cell import SymbolLabel, install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
 
 DASH, TIMES = chr(0x2013), chr(0xD7)  #: en dash for a missing figure; the "x" of "0.51 USD x 25"
@@ -204,8 +204,7 @@ class UpcomingList(QScrollArea):
                                        objectName="Muted", wordWrap=True))
         self.rows.addStretch()
 
-    @staticmethod
-    def _row(u: dv.Upcoming, t) -> QWidget:
+    def _row(self, u: dv.Upcoming, t) -> QWidget:
         n = u.next
         row = QWidget()
         lay = QHBoxLayout(row)
@@ -221,11 +220,16 @@ class UpcomingList(QScrollArea):
         per = f"{n.per_share:.4g} {u.currency}".strip() if n.per_share else "amount unknown"
         pay = (f"paid {n.pay_day.day} {MONTHS[n.pay_day.month - 1]}" if n.pay_day
                else "pay date not announced")
-        mid = QLabel(f"<b>{escape(u.symbol)}</b> "
-                     f"<span style='color:{t.muted}'>ex-dividend</span><br>"
-                     f"<span style='color:{t.muted};font-size:12px'>"
-                     f"{per} {TIMES} {u.shares:g} · {pay}</span>")
-        mid.setWordWrap(True)  # wraps in a narrow card instead of pushing the amount out
+        mid = QWidget()  # the symbol (name beneath it, #310), then what is paid when
+        mid_lay = QVBoxLayout(mid)
+        mid_lay.setContentsMargins(0, 0, 0, 0)
+        mid_lay.setSpacing(0)
+        mid_lay.addWidget(SymbolLabel(self.themes, u.symbol))
+        detail = QLabel(f"<span style='color:{t.muted};font-size:12px'>"
+                        f"ex-dividend · {per} {TIMES} {u.shares:g} · {pay}</span>")
+        detail.setWordWrap(True)  # wraps in a narrow card instead of pushing the amount out
+        detail.setMinimumWidth(0)
+        mid_lay.addWidget(detail)
         mid.setMinimumWidth(0)
         amount = money(u.amount, u.currency) if u.amount else DASH
         right = QLabel(f"<span style='font-size:14px;font-weight:500'>{amount}</span><br>"
@@ -343,6 +347,7 @@ class DividendsView(QWidget):
             "yield": pct, "trailing": pct, "YoC": pct, "income/yr": money2,
             "shares": "{:g}".format}, colors=self._colour)
         self.income_table = fit_columns(_table(self.income_model))
+        install_symbol_column(self.income_table, 0, self.themes, width=None)
         self.income_table.doubleClicked.connect(
             lambda idx: self.open_symbol.emit(self.income_model.df.iat[idx.row(), 0]))
         self.holding_model = DataFrameModel(formats={"tax": money2, "net": money2})

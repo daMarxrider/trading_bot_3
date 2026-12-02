@@ -18,6 +18,8 @@ from PyQt6.QtWidgets import (
 
 from tradebot import alerts
 from tradebot.gui.common import run_async
+from tradebot.gui.symbol_cell import install_symbol_column, request_names
+from tradebot.gui.theme import ThemeManager
 
 POLL_MS = 30_000
 
@@ -57,8 +59,9 @@ class AlertWatcher(QObject):
 class AlertsDialog(QDialog):
     """The stored alerts: switch on/off, remove."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, themes: ThemeManager | None = None):
         super().__init__(parent)
+        self.themes = themes or getattr(parent, "themes", None) or ThemeManager()
         self.setWindowTitle("Alerts")
         self.resize(640, 360)
         lay = QVBoxLayout(self)
@@ -66,11 +69,12 @@ class AlertsDialog(QDialog):
                            "scans with `tradebot alert`. They are checked while the app or `tradebot watch` runs.")
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Kind", "Condition", "Every", "State"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Symbol", "Kind", "Condition", "Every", "State"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        install_symbol_column(self.table, 0, self.themes)
         lay.addWidget(self.table, 1)
         row = QHBoxLayout()
         self.toggle_btn = QPushButton("Enable / disable")
@@ -88,8 +92,11 @@ class AlertsDialog(QDialog):
         self.table.setRowCount(len(self.items))
         for r, a in enumerate(self.items):
             state = "off" if not a.enabled else "armed" if a.armed else "fired (waiting)"
-            for c, text in enumerate((a.kind, a.describe(), str(a.every), state)):
+            what = a.symbols[0] if len(a.symbols) == 1 else f"{len(a.symbols)} symbols"
+            condition = a.describe().removeprefix(f"{what} ")  # the symbol has its own column (#310)
+            for c, text in enumerate((what, a.kind, condition, str(a.every), state)):
                 self.table.setItem(r, c, QTableWidgetItem(text))
+        request_names(s for a in self.items for s in a.symbols[:1])
 
     def _selected(self):
         rows = self.table.selectionModel().selectedRows()

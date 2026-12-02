@@ -56,7 +56,7 @@ def test_dialog_toggle_and_remove(app, tmp_path, monkeypatch):
         assert d.table.rowCount() == 1
         d.table.selectRow(0)
         d.toggle_selected()
-        assert alerts.load()[0].enabled is False and "off" in d.table.item(0, 3).text()
+        assert alerts.load()[0].enabled is False and "off" in d.table.item(0, 4).text()
         d.remove_selected()
         assert alerts.load() == [] and d.table.rowCount() == 0
     finally:

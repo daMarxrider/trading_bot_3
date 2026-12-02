@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.gui.common import DataFrameModel, card, run_async
+from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager
 from tradebot.journal import Journal, fifo_lots, unrealised
 
@@ -49,6 +50,7 @@ class JournalView(QWidget):
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setStretchLastSection(True)
+        install_symbol_column(self.table, COLUMNS.index("symbol"), themes)
         self.table.clicked.connect(self._selected)
         self.note = QLineEdit(placeholderText="note for the selected trade")
         self.tags = QLineEdit(placeholderText="tags, comma-separated")
