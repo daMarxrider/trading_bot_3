@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 from typing import Callable
 
 import pandas as pd
@@ -145,22 +146,20 @@ class PortfolioSummary:
         )
 
 
-def yf_dividends(symbol: str) -> DividendInfo:
-    """Dividend data from Yahoo Finance (zeros for non-payers and crypto)."""
+def cached_dividends(symbol: str) -> DividendInfo:
+    """Dividend data from the fundamentals cache (a day old at most; zeros for non-payers and crypto): the
+    events hold the payments of the last year, ``dividend_rate`` the expected ones. Raises when Yahoo
+    had nothing and nothing is cached, so :func:`build_portfolio` logs it as before (#324)."""
     if "/" in symbol:
         return DividendInfo()
-    import yfinance as yf
+    from tradebot import fundamentals
 
-    t = yf.Ticker(symbol)
-    divs = t.dividends
-    trailing = 0.0
-    if divs is not None and len(divs):
-        cutoff = pd.Timestamp.now(tz=divs.index.tz) - pd.DateOffset(years=1)
-        trailing = float(divs[divs.index > cutoff].sum())
-    try:
-        forward = float(t.info.get("dividendRate") or 0.0)
-    except Exception:  # .info is flaky; fall back to trailing
-        forward = 0.0
+    snap = fundamentals.load(symbol)
+    if snap.error and not snap.events:
+        raise RuntimeError(snap.error)
+    cutoff = date.today() - timedelta(days=365)
+    trailing = sum(e.value or 0.0 for e in snap.events if e.kind == "dividend" and e.day > cutoff)
+    forward = snap.fundamentals.dividend_rate or 0.0
     return DividendInfo(forward or trailing, trailing)
 
 
@@ -182,7 +181,7 @@ def price_symbol(position: Position) -> str:
 def build_portfolio(
     positions: list[Position],
     price: Callable[[str], float],
-    dividends: Callable[[str], DividendInfo] = yf_dividends,
+    dividends: Callable[[str], DividendInfo] = cached_dividends,
     describe: Callable[[str], tuple[str, str]] | None = None,
 ) -> PortfolioSummary:
     """``describe(symbol)`` -> (Yahoo's quote type, name) tells ETFs from stocks; without it a stock
