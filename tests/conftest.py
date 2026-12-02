@@ -11,18 +11,27 @@ def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
     parser.addoption("--contract", action="store_true",
                      help="also run the contract tests that call the real block explorers (#312)")
+    parser.addoption("--network", action="store_true",
+                     help="also run the contract tests of the real lookup sources (online)")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked ``slow`` only run with ``--slow``, ``contract`` ones with ``--contract``."""
-    for flag, why in (("--slow", "slow: run with --slow"),
-                      ("--contract", "contract: needs the network, run with --contract")):
-        if config.getoption(flag):
+    """Tests marked ``slow`` only run with ``--slow``, ``contract`` with ``--contract``, ``network`` with ``--network``."""
+    for mark, option in (("slow", "--slow"), ("contract", "--contract"), ("network", "--network")):
+        if config.getoption(option):
             continue
-        skip = pytest.mark.skip(reason=why)
+        skip = pytest.mark.skip(reason=f"{mark}: run with {option}")
         for item in items:
-            if flag[2:] in item.keywords:
+            if mark in item.keywords:
                 item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _no_wikidata_in_tests(request, monkeypatch):
+    """The ISIN lookup asks Wikidata when nothing else covers a security; tests never go online
+    (only the ``network`` contract tests do)."""
+    if "network" not in request.keywords:
+        monkeypatch.setattr("tradebot.isin.wikidata_symbols", lambda isin: [])
 
 
 def _flush_deferred_deletes(module):

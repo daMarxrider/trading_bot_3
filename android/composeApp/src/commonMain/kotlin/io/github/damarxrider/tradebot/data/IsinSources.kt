@@ -4,6 +4,7 @@ package io.github.damarxrider.tradebot.data
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -127,7 +128,68 @@ class OpenFigiClient(private val http: HttpClient, private val url: String = "ht
 
         /** Yahoo symbols of an ISIN's euro listings, best venue first. */
         fun euroCandidates(listings: List<Pair<String, String>>): List<String> =
-            EURO_VENUES.flatMap { (code, suffix) -> listings.filter { it.first == code }.map { it.second + suffix } }.distinct()
+            EURO_VENUES.flatMap { (code, suffix) -> listings.filter { it.first == code }.map { yahooTicker(it.second) + suffix } }.distinct()
+
+        /** OpenFIGI codes of other venues worth a look when no euro line has the history (#314), with their Yahoo suffix (desktop `HOME_VENUES`). */
+        val HOME_VENUES = listOf(
+            "US" to "", "UN" to "", "UQ" to "", "UW" to "", "UA" to "", "UR" to "", "UP" to "",
+            "LN" to ".L", "JT" to ".T", "SW" to ".SW", "SS" to ".ST", "CT" to ".TO", "MM" to ".MX",
+        )
+
+        /** Yahoo symbols of an ISIN's listings outside the euro venues. */
+        fun homeCandidates(listings: List<Pair<String, String>>): List<String> =
+            HOME_VENUES.flatMap { (code, suffix) -> listings.filter { it.first == code }.map { yahooTicker(it.second) + suffix } }.distinct()
+    }
+}
+
+/** OpenFIGI's ticker as Yahoo spells it: `BRK/B` -> `BRK-B`, `WOLF*` -> `WOLF`. */
+fun yahooTicker(ticker: String): String = ticker.trim().trimEnd('*').replace('/', '-').replace(' ', '-')
+
+/**
+ * Wikidata (CC0 data): the tickers of an ISIN (P946) on the stock exchanges (P414) of [EXCHANGES], as Yahoo symbols. Stays silent
+ * for the time Wikidata names after an HTTP 429, as Wikimedia's policy for automated clients says.
+ */
+class WikidataClient(private val http: HttpClient, private val url: String = "https://query.wikidata.org/sparql") {
+    private var pausedUntil = 0L
+
+    suspend fun symbols(isin: String, nowMillis: Long): List<String> {
+        if (nowMillis < pausedUntil) return emptyList()
+        val query = "SELECT ?ex ?t WHERE { ?i wdt:P946 \"$isin\". ?i p:P414 ?s. ?s ps:P414 ?ex. ?s pq:P249 ?t. }"
+        val text = try {
+            val r = http.get(url) {
+                parameter("query", query)
+                parameter("format", "json")
+                header("User-Agent", "tradebot (open-source trading app)")
+                header("Accept", "application/sparql-results+json")
+            }
+            if (r.status.value == 429) {
+                pausedUntil = nowMillis + (r.headers["Retry-After"]?.toLongOrNull() ?: 60L) * 1000
+                return emptyList()
+            }
+            if (!r.status.isSuccess()) return emptyList()
+            r.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        return parse(text)
+    }
+
+    companion object {
+        /** Exchange item -> Yahoo suffix: Nasdaq, NYSE, Tokyo, London. */
+        val EXCHANGES = mapOf("Q82059" to "", "Q13677" to "", "Q217475" to ".T", "Q171240" to ".L")
+
+        fun parse(text: String): List<String> {
+            val o = runCatching { Json.parseToJsonElement(text) as JsonObject }.getOrNull() ?: return emptyList()
+            val rows = ((o["results"] as? JsonObject)?.get("bindings") as? JsonArray).orEmpty()
+            return rows.mapNotNull { b ->
+                val bo = b as? JsonObject ?: return@mapNotNull null
+                val qid = (bo["ex"] as? JsonObject)?.str("value")?.substringAfterLast('/') ?: return@mapNotNull null
+                val t = (bo["t"] as? JsonObject)?.str("value") ?: return@mapNotNull null
+                EXCHANGES[qid]?.let { yahooTicker(t) + it }
+            }.distinct()
+        }
     }
 }
 
@@ -140,17 +202,53 @@ const val COVER_DAYS = 5
 /** Venues whose history is looked at per security, best first. */
 const val MAX_CANDIDATES = 8
 
+/** Venues looked at once the euro ones don't reach back to the first trade (#314). */
+const val MAX_WIDE = 14
+
 /**
  * The listing to price a security with (desktop `isin.pick_by_history`): among the [candidates] (best venue first) with a price
  * history in [spans] (first and last epoch day), the first that covers [firstTrade] and is still current (its last day within
  * [CURRENT_DAYS] of the newest candidate's); when none covers it, the current one with the longest history. Null when no candidate has
  * any history. A thin listing with a quote but a chart of one day is not chosen over one with the years before.
  */
-fun pickByHistory(candidates: List<String>, firstTrade: Long, spans: Map<String, Pair<Long, Long>>): String? {
-    val have = candidates.take(MAX_CANDIDATES).filter { it in spans }
+fun pickByHistory(candidates: List<String>, firstTrade: Long, spans: Map<String, Pair<Long, Long>>, limit: Int = MAX_CANDIDATES): String? {
+    val have = candidates.take(limit).filter { it in spans }
     if (have.isEmpty()) return null
     val newest = have.maxOf { spans.getValue(it).second }
     val current = have.filter { spans.getValue(it).second >= newest - CURRENT_DAYS }
     return current.firstOrNull { spans.getValue(it).first <= firstTrade + COVER_DAYS }
         ?: current.minWithOrNull(compareBy({ spans.getValue(it).first }, { candidates.indexOf(it) }))
+}
+
+/** The answer of [pickFor]: the listing chosen by history (null without), the euro candidates, and the search results. */
+data class ListingPick(val pick: String?, val euro: List<String>, val searched: List<String>)
+
+private val SEARCH_EURO = listOf(".DE", ".F", ".SG", ".MU", ".DU", ".BE", ".HM", ".HA", ".MI", ".AS", ".PA", ".BR", ".MC", ".LS", ".VI", ".HE", ".IR")
+
+/**
+ * The listing for a security (desktop `isin._pick_for`, the same rules): the euro venues of the ISIN and its related ISINs
+ * ([group], itself first; [listings] are OpenFIGI's) by price history; when no listing there reaches back to [firstDay], Yahoo's
+ * [search], the home exchanges and Wikidata join the candidates. [remembered] (a pick of an earlier version) is tried first.
+ */
+suspend fun pickFor(
+    group: List<String>,
+    listings: Map<String, List<Pair<String, String>>>,
+    firstDay: Long,
+    remembered: String?,
+    span: suspend (String) -> Pair<Long, Long>?,
+    search: suspend (String) -> List<String>,
+    wikidata: suspend (String) -> List<String>,
+): ListingPick {
+    val memo = HashMap<String, Pair<Long, Long>?>()
+    suspend fun spans(cs: List<String>, limit: Int): Map<String, Pair<Long, Long>> =
+        cs.take(limit).mapNotNull { c -> memo.getOrPut(c) { span(c) }?.let { c to it } }.toMap()
+    val euro = (listOfNotNull(remembered) + group.flatMap { OpenFigiClient.euroCandidates(listings[it].orEmpty()) }).distinct()
+    val pick = pickByHistory(euro, firstDay, spans(euro, MAX_CANDIDATES))
+    val got = pick?.let { memo[it] }
+    if (got != null && got.first <= firstDay + COVER_DAYS) return ListingPick(pick, euro, emptyList())
+    val found = group.flatMap { search(it) }.sortedBy { s -> SEARCH_EURO.none { s.uppercase().endsWith(it) } } // stable: euro lines first
+    val home = group.flatMap { OpenFigiClient.homeCandidates(listings[it].orEmpty()) }
+    val wiki = group.filter { listings[it].orEmpty().isNotEmpty() }.flatMap { wikidata(it) } // only ISINs OpenFIGI knows: Wikidata is asked sparingly
+    val wide = (euro + found + home + wiki).distinct()
+    return ListingPick(pickByHistory(wide, firstDay, spans(wide, MAX_WIDE), MAX_WIDE), euro, found)
 }
