@@ -332,4 +332,7 @@ def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel
     panel.add_symbol("BTCUSD/ETHUSD")
     panel.add_symbol("BTC/USD / ETH/USD")  # the same ratio again: nothing changes
     assert watchlists()["Main"].count("BTC/USD:ETH/USD") == 1
-    assert "BTC/USD ÷ ETH/USD" in panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label.text()
+    from tradebot.names import ticker_text
+
+    label = panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label
+    assert ticker_text(label.symbol) == "BTC/USD ÷ ETH/USD"
