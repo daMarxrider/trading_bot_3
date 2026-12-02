@@ -24,16 +24,16 @@ object ClosedPositions {
             c.sumOf { it.shares } < 1e-9 && c.maxOf { it.day }.epochDay <= today.epochDay - SETTLE_DAYS
         }.keys
 
-    /** The ISIN's changes as text; any other change makes a kept result stale. */
-    fun fingerprint(changes: List<ShareChange>, isin: String): String =
-        changes.filter { it.isin == isin }.sortedWith(compareBy({ it.day }, { it.shares }))
+    /** The ISIN's ticker and changes as text; any other change makes a kept result stale (a corrected ticker too). */
+    fun fingerprint(changes: List<ShareChange>, isin: String, ticker: String): String =
+        ticker + "#" + changes.filter { it.isin == isin }.sortedWith(compareBy({ it.day }, { it.shares }))
             .joinToString(";") { "${it.day}:${it.shares}" }
 
-    fun read(store: KeyValueStore, changes: List<ShareChange>, isin: String): List<Entitlement>? {
+    fun read(store: KeyValueStore, changes: List<ShareChange>, isin: String, ticker: String): List<Entitlement>? {
         val text = store.get(KEY + isin) ?: return null
         return try {
             val lines = text.split('\n')
-            if (lines[0] != fingerprint(changes, isin)) return null
+            if (lines[0] != fingerprint(changes, isin, ticker)) return null
             val (name, symbol, currency) = lines[1].split('|')
             lines[2].split(';').filter { it.isNotEmpty() }.map {
                 val (day, shares, perShare) = it.split(',')
@@ -45,11 +45,11 @@ object ClosedPositions {
     }
 
     /** Keeps [ents], the ISIN's entitlements; nothing is kept when there are none (no data is not "no dividends"). */
-    fun write(store: KeyValueStore, changes: List<ShareChange>, isin: String, ents: List<Entitlement>) {
+    fun write(store: KeyValueStore, changes: List<ShareChange>, isin: String, ticker: String, ents: List<Entitlement>) {
         val first = ents.firstOrNull() ?: return
         store.put(
             KEY + isin,
-            fingerprint(changes, isin) + "\n" + "${first.name}|${first.symbol}|${first.currency}" + "\n" +
+            fingerprint(changes, isin, ticker) + "\n" + "${first.name}|${first.symbol}|${first.currency}" + "\n" +
                 ents.joinToString(";") { "${it.day},${it.shares},${it.perShare}" },
         )
     }

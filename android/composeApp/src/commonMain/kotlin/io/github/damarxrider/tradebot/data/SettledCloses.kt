@@ -25,19 +25,21 @@ class SettledCloses(private val store: KeyValueStore, private val now: () -> Lon
         val restated = overlap.any { (t, c) -> abs(c / byTime.getValue(t) - 1) > TOLERANCE }
         if (overlap.isEmpty() || restated) return loadAll(symbol, bars, market)
         val merged = (kept + recent.filter { it.first > kept.last().first }).takeLast(bars)
-        write(symbol, merged)
+        write(symbol, merged, kept)
         return merged
     }
 
     private suspend fun loadAll(symbol: String, bars: Int, market: MarketData): List<Pair<Long, Double>> {
         val all = market.history(symbol, Timeframe.D1, bars).map { it.time to it.close }
-        write(symbol, all)
+        write(symbol, all, emptyList())
         return all
     }
 
-    private fun write(symbol: String, closes: List<Pair<Long, Double>>) {
+    /** Writes only when a day has settled since [kept]: the whole value is rewritten, and so is the preferences file. */
+    private fun write(symbol: String, closes: List<Pair<Long, Double>>, kept: List<Pair<Long, Double>>) {
         val settled = closes.filter { it.first < now() - SETTLED_MS }
-        if (settled.isNotEmpty()) store.put(KEY + symbol, settled.joinToString(";") { "${it.first / 1000},${it.second}" })
+        val grown = settled.lastOrNull()?.first?.let { it > (kept.lastOrNull()?.first ?: Long.MIN_VALUE) } ?: false
+        if (grown) store.put(KEY + symbol, settled.joinToString(";") { "${it.first / 1000},${it.second}" })
     }
 
     private fun read(symbol: String): List<Pair<Long, Double>> = try {

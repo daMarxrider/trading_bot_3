@@ -47,6 +47,21 @@ class SettledClosesTest {
     }
 
     @Test
+    fun nothingIsWrittenWhenNoDayHasSettled() = runTest {
+        val store = object : KeyValueStore {
+            val map = mutableMapOf<String, String>()
+            var puts = 0
+            override fun get(key: String) = map[key]
+            override fun put(key: String, value: String) { puts++; map[key] = value }
+        }
+        val cache = SettledCloses(store) { now }
+        val market = Market((1..99).map { bar(it, 10.0 + it) }, now)
+        cache.load("ABC.F", 1500, market)
+        cache.load("ABC.F", 1500, market)
+        assertEquals(1, store.puts, "the second load found no newly settled day")
+    }
+
+    @Test
     fun aDayTooYoungToBeFinalIsNotKept() = runTest {
         val store = MapStore()
         val market = Market(listOf(bar(98, 1.0), bar(99, 2.0), bar(100, 3.0)), now)

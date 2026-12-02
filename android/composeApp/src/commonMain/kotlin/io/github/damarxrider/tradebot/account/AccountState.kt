@@ -107,7 +107,10 @@ class PortfolioState(
     /** The entitlements of the positions sold out long ago that were computed before and still hold (#322). */
     private fun keptClosed(): Map<String, List<Entitlement>> {
         val changes = historyChanges
-        return ClosedPositions.closed(changes, today()).mapNotNull { isin -> ClosedPositions.read(store, changes, isin)?.let { isin to it } }.toMap()
+        val tickers = tickersOf(changes.map { it.isin }.distinct())
+        return ClosedPositions.closed(changes, today()).mapNotNull { isin ->
+            tickers[isin]?.let { t -> ClosedPositions.read(store, changes, isin, t)?.let { isin to it } }
+        }.toMap()
     }
 
     /** Keeps the entitlements of every closed position that has dividend data now and wasn't kept yet. */
@@ -116,7 +119,7 @@ class PortfolioState(
         val tickers = tickersOf(changes.map { it.isin }.distinct())
         for (isin in ClosedPositions.closed(changes, today()) - alreadyKept) {
             val ents = entitlements(changes.filter { it.isin == isin }, tickers, historySnapshots, today())
-            ClosedPositions.write(store, changes, isin, ents)
+            tickers[isin]?.let { ClosedPositions.write(store, changes, isin, it, ents) }
         }
     }
 

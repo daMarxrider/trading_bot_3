@@ -33,17 +33,18 @@ class ClosedPositionsTest {
     fun keptEntitlementsComeBackAndAnyNewChangeMakesThemStale() {
         val store = MapStore()
         val ents = listOf(Entitlement(Day(2025, 6, 1), "US0001", "SLD", "Sold Inc", 10.0, 0.5, "USD"))
-        ClosedPositions.write(store, changes, "US0001", ents)
-        assertEquals(ents, ClosedPositions.read(store, changes, "US0001"))
+        ClosedPositions.write(store, changes, "US0001", "SLD", ents)
+        assertEquals(ents, ClosedPositions.read(store, changes, "US0001", "SLD"))
         val bought = changes + ShareChange(Day(2026, 1, 5), "US0001", "Sold Inc", 3.0)
-        assertNull(ClosedPositions.read(store, bought, "US0001"), "a later purchase: compute again")
-        assertNull(ClosedPositions.read(store, changes, "US0002"))
+        assertNull(ClosedPositions.read(store, bought, "US0001", "SLD"), "a later purchase: compute again")
+        assertNull(ClosedPositions.read(store, changes, "US0001", "SLD2"), "a corrected ticker: compute again")
+        assertNull(ClosedPositions.read(store, changes, "US0002", "HLD"))
     }
 
     @Test
     fun noEntitlementsAreNotKeptBecauseNoDataIsNotNoDividends() {
         val store = MapStore()
-        ClosedPositions.write(store, changes, "US0001", emptyList())
+        ClosedPositions.write(store, changes, "US0001", "SLD", emptyList())
         assertNull(store.get("ents.US0001"))
     }
 }
