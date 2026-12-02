@@ -6,7 +6,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tradebot.core.models import AssetClass, Balance, guess_asset_class, normalize_ohlc, split_pair, to_ohlc_frame
+from tradebot.core.models import (
+    AssetClass,
+    Balance,
+    canonical_symbol,
+    display_symbol,
+    guess_asset_class,
+    normalize_ohlc,
+    split_pair,
+    to_ohlc_frame,
+)
 from tradebot.core.timeframes import month_start, resample, to_timedelta
 
 
@@ -18,9 +27,29 @@ def ohlc(index, **columns):
 
 
 # -- split_pair: edge cases beyond tests/test_pairs.py ---------------------------------------------------
-@pytest.mark.parametrize("symbol", ["", ":", ":PEP", "KO:", "BTC/USDT:PEP", "KO:ETH/USDT", "A:B:C"])
+@pytest.mark.parametrize("symbol", ["", ":", ":PEP", "KO:", "A:B:C", "BTC/USDT", "ETH/BTC", "BTC/USDT:USDT", "AAPL", "BTC/TRY", "KO/"])
 def test_malformed_pairs_are_not_pairs(symbol):
     assert split_pair(symbol) is None
+
+
+@pytest.mark.parametrize("text", ["BTCUSD/ETHUSD", "BTC/USD / ETH/USD", "BTC/USD ÷ ETH/USD", "BTC/USD:ETH/USD",
+                                  " BTCUSD:ETHUSD "])
+def test_every_spelling_of_a_ratio_is_the_same_canonical_symbol(text):
+    assert split_pair(text) == ("BTC/USD", "ETH/USD")
+    assert canonical_symbol(text) == "BTC/USD:ETH/USD"
+    assert display_symbol(text) == "BTC/USD ÷ ETH/USD"
+
+
+@pytest.mark.parametrize("text, legs", [("KO:BTC/USD", ("KO", "BTC/USD")), ("BTC/USDT:PEP", ("BTC/USDT", "PEP")),
+                                        ("KO / PEP", ("KO", "PEP")), ("EURUSD=X:^GSPC", ("EURUSD=X", "^GSPC")),
+                                        ("BTC/USDT:ETH/USDT:USDT", ("BTC/USDT", "ETH/USDT:USDT"))])
+def test_ratios_of_mixed_classes_and_perpetual_legs(text, legs):
+    assert split_pair(text) == legs
+
+
+@pytest.mark.parametrize("text", ["BTC/USDT", "BTC/USDT:USDT", "ETH/BTC", "EUR/USD", "AAPL", "SAP.DE"])
+def test_ordinary_symbols_stay_as_typed(text):
+    assert canonical_symbol(text) == text and display_symbol(text) == text
 
 
 def test_a_stock_pair_with_exchange_suffixes_splits():

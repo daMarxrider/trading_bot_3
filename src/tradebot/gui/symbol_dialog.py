@@ -39,7 +39,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from tradebot.core.models import split_pair
+from tradebot.core.models import canonical_symbol, display_symbol, split_pair
 from tradebot.gui.common import last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
@@ -64,7 +64,7 @@ DEBOUNCE_MS = 250
 
 #: the Type column's text for a source kind
 KIND_LABELS = {"stock": "Stock", "ETF": "ETF", "fund": "Fund", "index": "Index", "crypto": "Crypto", "forex": "FX",
-               "future": "Future"}
+               "future": "Future", "ratio": "Ratio"}
 #: and for a symbol without a known kind (from a watchlist), by category; plain tickers could be stock or ETF
 CATEGORY_LABELS = {"crypto": "Crypto", "forex": "FX", "futures": "Future", "indices": "Index", "bonds": "Yield"}
 
@@ -75,7 +75,7 @@ HINTS_MULTI = "↑↓ move    ↵ add    / divide by…    Tab category    Esc d
 
 
 def can_divide(numerator: str, divisor: str) -> bool:
-    """Whether ``numerator:divisor`` is a spread the engine can load: two crypto pairs or two other symbols."""
+    """Whether ``numerator:divisor`` is a spread the engine can load: any two different symbols (#219)."""
     return numerator != divisor and split_pair(f"{numerator}:{divisor}") is not None
 
 
@@ -326,7 +326,7 @@ class SymbolTableModel(QAbstractTableModel):
         theme = d.theme()
         if role == Qt.ItemDataRole.DisplayRole:
             if col == SYMBOL:
-                return m.symbol
+                return display_symbol(m.symbol)
             if col == NAME:
                 return name_label(m, d.names)
             if col == TYPE:
@@ -677,7 +677,11 @@ class SymbolDialog(Palette, QDialog):
         seen = {m.symbol for m in own}
         merged = own + [m for m in remote if m.symbol not in seen]
         # stable: on a tie the user's own symbol comes first
-        return sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
+        found = sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
+        typed = canonical_symbol(q)  # BTCUSD/ETHUSD typed in full is offered as the ratio it names
+        if split_pair(q) and not any(m.symbol == typed for m in found):
+            found.insert(0, SymbolMatch(typed, kind="ratio"))
+        return found
 
     def _refresh(self):
         q = self.query.text().strip()
@@ -704,11 +708,7 @@ class SymbolDialog(Palette, QDialog):
         if self._pending and self._pending == q:
             return "Searching…"
         if q:
-            extra = ""
-            if self.numerator:
-                extra = (" A ratio needs two crypto pairs, or two symbols that aren't crypto pairs."
-                         if any(not can_divide(self.numerator, m.symbol) for m in self._pool()) else "")
-            return (f"No symbol matches “{q}”.{extra}\nTry the company or coin name, or check the spelling. "
+            return (f"No symbol matches “{q}”.\nTry the company or coin name, or check the spelling. "
                     "Offline, only your lists and recent symbols are searched.")
         if kind == "list":
             return "No recent symbols yet." if not name else f"“{name}” has no symbols yet."
