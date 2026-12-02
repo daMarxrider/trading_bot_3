@@ -190,6 +190,27 @@ def test_symbol_name_for_stocks_and_crypto_pairs():
     assert symbol_name("MSFT", offline) is None  # no name, no error
 
 
+def test_symbol_name_falls_back_to_the_chart_for_listings_the_search_leaves_out():
+    from tradebot.symbols import symbol_name
+
+    asked = []
+
+    def chart(ticker):
+        asked.append(ticker)
+        return {"XYZ.F": "Example All-World UCITS ETF"}.get(ticker)
+
+    search = lambda q: [APPLE] if q == "AAPL" else []  # noqa: E731
+    assert symbol_name("XYZ.F", search, chart) == "Example All-World UCITS ETF"
+    assert symbol_name("AAPL", search, chart) == "Apple Inc." and asked == ["XYZ.F"]  # the search answered
+    assert symbol_name("NOPE.F", search, chart) is None  # neither knows it
+
+    def offline(ticker):
+        raise ConnectionError
+
+    assert symbol_name("ABC.F", search, offline) is None  # no name, no error
+    assert symbol_name("BTC/XYZ", lambda q: [], chart) is None and "BTC/XYZ" not in asked  # pairs: no chart
+
+
 # -- ISIN, WKN and ETF share classes (#263) ---------------------------------------------
 from tradebot import symbols as symbols_mod  # noqa: E402
 from tradebot.symbols import figi_matches, is_isin, is_wkn, share_class  # noqa: E402

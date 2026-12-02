@@ -107,6 +107,14 @@ class SymbolNamesTest {
         assertNull(lookup("XXX/USDT"), "an unknown coin has no name")
     }
 
+    @Test
+    fun aTickerTheSearchLacksIsNamedByItsChart() = runTest {
+        val lookup = nameLookup({ emptyList() }, { if (it == "XNAS.F") "Example Nasdaq 100 UCITS ETF" else null })
+        assertEquals("Example Nasdaq 100 UCITS ETF", lookup("XNAS.F"))
+        assertNull(lookup("NOPE.F"))
+        assertNull(lookup("BTC/USDT"), "a pair is never asked of the chart")
+    }
+
     // -- the row model --------------------------------------------------------------------------------------------
     @Test
     fun theRowTextPutsTheNameUnderTheTickerAndDegradesToTheTickerAlone() {

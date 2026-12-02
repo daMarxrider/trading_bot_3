@@ -106,9 +106,12 @@ private val QUOTE_NAMES = mapOf(
 /**
  * The name lookup of [SymbolNames]: the search result whose symbol is exactly the ticker; a crypto pair `BTC/USDT`
  * is "Bitcoin / TetherUS" from Yahoo's "Bitcoin USD" and the quote currencies' names. Same as the desktop's
- * `symbols._lookup_name`.
+ * `symbols._lookup_name`; a ticker the search lacks is named by [chartName] (the chart's metadata).
  */
-fun nameLookup(search: suspend (String) -> List<SymbolInfo>): suspend (String) -> String? {
+fun nameLookup(
+    search: suspend (String) -> List<SymbolInfo>,
+    chartName: suspend (String) -> String? = { null },
+): suspend (String) -> String? {
     suspend fun exact(ticker: String, query: String = ticker): String? =
         search(query).firstOrNull { it.symbol.equals(ticker, ignoreCase = true) && it.name.isNotBlank() }?.name
 
@@ -118,7 +121,8 @@ fun nameLookup(search: suspend (String) -> List<SymbolInfo>): suspend (String) -
 
     return { symbol ->
         if ('/' !in symbol) {
-            exact(symbol)
+            // the search never lists many listings (Frankfurt .F ETFs): their chart's metadata names them (#320)
+            exact(symbol) ?: chartName(symbol)
         } else {
             val base = symbol.substringBefore('/')
             val quote = symbol.substringAfter('/')

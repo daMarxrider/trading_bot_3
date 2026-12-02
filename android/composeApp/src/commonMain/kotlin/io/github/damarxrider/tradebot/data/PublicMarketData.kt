@@ -76,6 +76,8 @@ class PublicMarketData(
         }
     }
 
+    override suspend fun name(symbol: String): String? = if (isCrypto(symbol)) null else yahoo.name(symbol)
+
     /** OpenFIGI's listings of an ISIN or WKN; nothing for any other query. */
     private suspend fun identifierMatches(q: String): List<SymbolInfo> {
         val client = figi ?: return emptyList()

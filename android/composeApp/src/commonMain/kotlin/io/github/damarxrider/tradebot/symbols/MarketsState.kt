@@ -31,7 +31,7 @@ sealed interface SearchTarget {
  */
 class MarketsState(val market: MarketData, private val store: KeyValueStore) {
     /** The product names under the tickers (#310), looked up through the market data's search. */
-    val names = SymbolNames(nameLookup { market.search(it) })
+    val names = SymbolNames(nameLookup({ market.search(it) }, { market.name(it) }))
 
     var watchlists by mutableStateOf(store.get(KEY_WATCHLISTS)?.let(Watchlists::fromJson) ?: Watchlists.Default)
         private set
