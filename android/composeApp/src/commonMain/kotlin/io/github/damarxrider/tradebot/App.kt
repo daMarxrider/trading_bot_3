@@ -140,6 +140,7 @@ fun App(
     val wallNow = remember { { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val journal = remember(store) { JournalState(Journal(store)) }
     val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
+    val wallets = remember(markets, store, secrets, http) { io.github.damarxrider.tradebot.wallets.WalletsState(markets.market, store, secrets, http, wallNow) }
     val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
     val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal, http) }
     LaunchedEffect(sharedCsv) {
@@ -151,6 +152,7 @@ fun App(
     SideEffect {
         backtest.fundamentals = eventSources.fundamentals
         portfolio.fundamentals = eventSources.fundamentals
+        portfolio.wallets = wallets
         portfolio.onCsv = { text, broker -> importer.open(text, broker) }
         orders.onRecorded = { journal.changed() }
         backtest.economic = eventSources.economic

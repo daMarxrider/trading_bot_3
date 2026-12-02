@@ -29,6 +29,9 @@ expect fun rememberSecretStore(): SecretStore
 /** HMAC-SHA256 of [data] with [key] (broker request signing). */
 expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
 
+/** SHA-256 of [data] (address checksums of the watched wallets). */
+expect fun sha256(data: ByteArray): ByteArray
+
 /** Confirms an action with the fingerprint, face or screen lock (every order placed from the phone). */
 interface Authenticator {
     /** Why confirming isn't possible here (no screen lock, Android too old), or null. */
