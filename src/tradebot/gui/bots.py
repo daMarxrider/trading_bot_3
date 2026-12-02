@@ -38,6 +38,7 @@ from tradebot.config import Settings
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui.common import DataFrameModel, Kpi, Panes, SymbolCompleter, TableWithEmpty, kpi_strip, up_down_mark
 from tradebot.gui.icons import bind_icon
+from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
 from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, load_bots, request_stop, save_bots
 
@@ -145,6 +146,7 @@ class BotsView(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setWordWrap(False)
+        install_symbol_column(self.table, COLUMNS.index("symbol"), themes)
         self.table.doubleClicked.connect(self.toggle_selected)
         self.bots_box = TableWithEmpty(self.table, self.model, themes, "bot", "No bots yet",
                                        "Press New bot to define one: a symbol, a strategy and a stake. Bots are saved "

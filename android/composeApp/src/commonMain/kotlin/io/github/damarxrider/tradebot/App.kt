@@ -178,7 +178,14 @@ fun App(
             onLaunchSymbolHandled()
         }
     }
+    // the names under the tickers (#310): the watchlists and recent symbols know some, the rest is looked up
+    LaunchedEffect(markets.watchlists) {
+        markets.names.learn(markets.watchlists.recent)
+        markets.names.learn(markets.watchlists.lists.flatMap { it.entries })
+    }
+    LaunchedEffect(portfolio.ledger) { portfolio.ledgerNames().forEach { (symbol, name) -> markets.names.remember(symbol, name) } }
     TradebotTheme(settings.theme, settings.materialYou) {
+      androidx.compose.runtime.CompositionLocalProvider(io.github.damarxrider.tradebot.symbols.LocalSymbolNames provides markets.names) {
         Box(Modifier.fillMaxSize()) {
             AppShell(
                 onSettings = { settings.screen = SettingsPage.Main },
@@ -283,5 +290,6 @@ fun App(
             )
             io.github.damarxrider.tradebot.update.UpdateDialogs(updates, updateInstaller, appVersion)
         }
+      }
     }
 }

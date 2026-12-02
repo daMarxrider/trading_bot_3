@@ -92,9 +92,13 @@ def _no_symbol_name_lookups(monkeypatch):
         raise ConnectionError("network disabled in tests")
 
     monkeypatch.setattr(tradebot.symbols, "yahoo_search_http", offline)
+    from tradebot.names import NAMES
+
     tradebot.symbols.symbol_name.cache_clear()
+    NAMES.clear()
     yield
     tradebot.symbols.symbol_name.cache_clear()
+    NAMES.clear()
 
 
 #: the smallest control a pointer hits reliably, and one a finger does (touch mode)

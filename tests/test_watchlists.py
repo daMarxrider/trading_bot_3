@@ -246,10 +246,17 @@ def test_prices_load_only_while_visible_cache_first(panel, monkeypatch):
 
 
 def test_names_are_shown(panel, monkeypatch):
-    monkeypatch.setattr(wl, "symbol_name", lambda s: {"AAPL": "Apple Inc."}.get(s))
+    import tradebot.symbols
+
+    from tradebot.names import NAMES
+
+    monkeypatch.setattr(tradebot.symbols, "yahoo_search_http", lambda q, *a, **k: [
+        tradebot.symbols.SymbolMatch("AAPL", "Apple Inc.", "NASDAQ", "stock")])
+    tradebot.symbols.symbol_name.cache_clear()
+    NAMES.clear()  # the rows built with the panel asked (offline) before the lookup was patched
     panel.set_visible(True)
     settle()
-    assert "Apple Inc." in panel.list.itemWidget(panel.list.item(0)).label.text()
+    assert panel.list.itemWidget(panel.list.item(0)).label.name() == "Apple Inc."
 
 
 def test_click_charts_the_symbol_and_the_charted_row_is_highlighted(themes, config_file, tmp_path):
@@ -325,4 +332,7 @@ def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel
     panel.add_symbol("BTCUSD/ETHUSD")
     panel.add_symbol("BTC/USD / ETH/USD")  # the same ratio again: nothing changes
     assert watchlists()["Main"].count("BTC/USD:ETH/USD") == 1
-    assert "BTC/USD ÷ ETH/USD" in panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label.text()
+    from tradebot.names import ticker_text
+
+    label = panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label
+    assert ticker_text(label.symbol) == "BTC/USD ÷ ETH/USD"
