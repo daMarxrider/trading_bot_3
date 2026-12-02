@@ -104,6 +104,37 @@ class PortfolioState(
     /** The history's share changes: the import's and the journal's live stock fills (#277), oldest first. */
     val historyChanges: List<ShareChange> get() = (shareChanges + journalChanges(journal.fills("live"))).sortedBy { it.day }
 
+    /** The entitlements of the positions sold out long ago that were computed before and still hold (#322). */
+    private fun keptClosed(): Map<String, List<Entitlement>> {
+        val changes = historyChanges
+        return ClosedPositions.closed(changes, today()).mapNotNull { isin -> ClosedPositions.read(store, changes, isin)?.let { isin to it } }.toMap()
+    }
+
+    /** Keeps the entitlements of every closed position that has dividend data now and wasn't kept yet. */
+    private fun keepClosed(alreadyKept: Set<String>) {
+        val changes = historyChanges
+        val tickers = tickersOf(changes.map { it.isin }.distinct())
+        for (isin in ClosedPositions.closed(changes, today()) - alreadyKept) {
+            val ents = entitlements(changes.filter { it.isin == isin }, tickers, historySnapshots, today())
+            ClosedPositions.write(store, changes, isin, ents)
+        }
+    }
+
+    /** Every dividend the shares held on its ex-date were entitled to: the kept ones of closed positions, the rest from the snapshots. */
+    fun historyEntitlements(): List<Entitlement> {
+        val changes = historyChanges
+        val kept = keptClosed()
+        val live = entitlements(changes.filter { it.isin !in kept }, tickersOf(changes.map { it.isin }.distinct()), historySnapshots, today())
+        return (live + kept.values.flatten()).sortedWith(compareBy({ it.day }, { it.symbol }))
+    }
+
+    /** Securities whose dividends can't be looked up; a closed position with kept dividends is known. */
+    fun historyUnresolved(): List<String> {
+        val changes = historyChanges
+        val kept = keptClosed().keys
+        return unresolved(changes.filter { it.isin !in kept }, tickersOf(changes.map { it.isin }.distinct()), historySnapshots)
+    }
+
     /** ISIN -> ticker, as the import found or the user typed them; a journal symbol is its own ticker. */
     fun tickersOf(isins: Collection<String>): Map<String, String> {
         val journalSymbols = journalChanges(journal.fills("live")).map { it.isin }.toSet()
@@ -255,10 +286,13 @@ class PortfolioState(
                 s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
                     .map { sym -> async { sym to f.load(sym) } }.awaitAll().toMap() // cached a day: loaded above for the dividends
             }
-            val held = tickersOf(historyChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            val kept = keptClosed()
+            // a position sold out long ago has its dividends kept: no request for its ticker (#322)
+            val held = tickersOf(historyChanges.map { it.isin }.distinct().filter { it !in kept }).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
             historySnapshots = if (f == null) emptyMap() else coroutineScope {
                 held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
             }
+            keepClosed(kept.keys)
             sync = syncs
             if (brokerFilter != null && s.holdings.none { it.broker == brokerFilter }) brokerFilter = null
         } finally {
