@@ -652,12 +652,12 @@ class PortfolioView(QWidget):
         self.wallet_check = QCheckBox("Wallets")
         self.wallet_check.setToolTip("Include the watched crypto wallets (Wallets tab)")
         self.wallet_check.setChecked(bool(self.wallets.service.store.wallets()))
-        brokers.insertWidget(brokers.count() - 2, self.wallet_check)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 16, 16, 16)
         lay.addWidget(_title("Portfolio & Dividends"))
         box = card()
         box.layout().addLayout(brokers)
+        box.layout().addWidget(self.wallet_check)  # its own row: the brokers row is as wide as 1024 allows
         lay.addWidget(box)
         self.pages = QTabWidget()  # Holdings | Dividends | Analytics (#270)
         self.pages.addTab(self._holdings_page(), "Holdings")
