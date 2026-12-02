@@ -474,6 +474,17 @@ def test_the_journals_live_stock_fills_are_a_dated_source():
     assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0
 
 
+def test_an_accumulating_etf_is_told_from_missing_data():
+    def snap(name, quote_type="ETF"):
+        return Snapshot("X", Fundamentals(name=name, quote_type=quote_type))
+
+    assert dv.is_accumulating("EXA.DE", snap("Example Global Index UCITS ETF USD Accumulating"))
+    assert not dv.is_accumulating("EXD.DE", snap("Example Global Index UCITS ETF USD Distributing"))
+    assert not dv.is_accumulating("EXU.DE", snap("Example Global Index UCITS ETF")), "class unknown"
+    assert not dv.is_accumulating("ACC", snap("Acc Industries", "EQUITY")), "a stock is never Acc"
+    assert not dv.is_accumulating("EXA.DE", None)
+
+
 def test_dividends_and_the_cash_ledger_count_the_same_money_for_a_distribution():
     from tradebot.ledger import ledger_events
 
