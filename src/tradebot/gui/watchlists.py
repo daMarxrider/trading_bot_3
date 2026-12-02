@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.config import Settings, delete_watchlist, save_watchlist, watchlists
+from tradebot.core.models import canonical_symbol
 from tradebot.gui.common import SymbolCompleter, last_and_change, run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
@@ -240,7 +241,7 @@ class WatchlistPanel(QWidget):
     # -- symbols ---------------------------------------------------------------------------------------
     def add_symbol(self, symbol: str, name: str | None = None):
         """Add ``symbol`` to the list ``name`` (default: the shown one); already there: nothing changes."""
-        symbol, name = symbol.strip(), name or self.current
+        symbol, name = canonical_symbol(symbol), name or self.current
         if not symbol:
             return
         self.field.clear()

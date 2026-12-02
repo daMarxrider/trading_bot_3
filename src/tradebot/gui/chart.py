@@ -39,6 +39,7 @@ from tradebot.analysis.charttypes import heikin_ashi, percent_change, renko
 from tradebot.algorithms import ALGORITHMS, build_algorithm
 from tradebot import economic, fundamentals
 from tradebot.config import Settings
+from tradebot.core.models import canonical_symbol, display_symbol
 from tradebot.core.series import MARKET_COLUMNS, volume_of
 from tradebot.data.market import wanted_by
 from tradebot.core.timeframes import TIMEFRAMES
@@ -1046,7 +1047,7 @@ class ChartView(QWidget):
         self.open_symbol(symbol)
 
     def load(self):
-        symbol, tf, bars = self.symbol.text().strip(), self.tf.currentText(), int(self.bars.currentText())
+        symbol, tf, bars = canonical_symbol(self.symbol.text()), self.tf.currentText(), int(self.bars.currentText())
         if not symbol:
             return
         start, end = self.dates.range()
@@ -1105,7 +1106,7 @@ class ChartView(QWidget):
         self._loaded_symbol = symbol
         note, self._pending_note = note + self._pending_note, ""
         tf = self.tf.currentText()
-        self._title = f"{symbol} · {tf}"  # the ticker until the full name arrives
+        self._title = f"{display_symbol(symbol)} · {tf}"  # the ticker until the full name arrives
         self._hover = None
         self.news.set_symbol(symbol)
         self.watchlists.set_symbol(symbol)
@@ -1116,7 +1117,11 @@ class ChartView(QWidget):
         self._fetch_info()
         self._fetch_econ()
         run_async(lambda: symbol_name(symbol), lambda name: self._named(symbol, tf, name))
-        self.status.emit(f"{symbol}: {len(df)} candles {df.index[0]:%Y-%m-%d} → {df.index[-1]:%Y-%m-%d %H:%M}{note}")
+        lost = df.attrs.get("aligned", {}).get("lost", 0)
+        if lost:
+            note += f" · {lost} candles dropped to line up both legs"
+        self.status.emit(f"{display_symbol(symbol)}: {len(df)} candles "
+                         f"{df.index[0]:%Y-%m-%d} → {df.index[-1]:%Y-%m-%d %H:%M}{note}")
         self.redraw(autorange=not refresh)
         self.live.follow()
 
@@ -1164,7 +1169,7 @@ class ChartView(QWidget):
 
     def _named(self, symbol, tf, name):
         """Full instrument name for the price pane's title, if the chart still shows that symbol."""
-        if name and self._title == f"{symbol} · {tf}":
+        if name and self._title == f"{display_symbol(symbol)} · {tf}":
             self._title = f"{name} · {tf}"
             self._show_values()
             self.news.set_symbol(symbol, name)

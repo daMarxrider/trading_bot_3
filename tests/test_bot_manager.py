@@ -83,6 +83,9 @@ def test_spec_validation():
         BotSpec("a", "ETH/USDT", "sma_cross", risk={"max_loss": 1})
     with pytest.raises(ValueError, match="name"):
         BotSpec(" ", "ETH/USDT", "sma_cross")
+    for ratio in ("BTCUSD/ETHUSD", "KO:PEP"):  # nobody can buy a ratio (#219)
+        with pytest.raises(ValueError, match="ratio"):
+            BotSpec("a", ratio, "sma_cross")
 
 
 def test_bot_set_round_trips_through_the_file(tmp_path):
@@ -488,3 +491,10 @@ def test_a_value_toml_cant_hold_is_refused_and_the_saved_bots_stay(tmp_path):
 def test_a_bot_needs_a_symbol_and_a_strategy(symbol, algorithm):
     with pytest.raises(ValueError, match="bot 'b1' needs a symbol and an algorithm"):
         BotSpec("b1", symbol, algorithm)
+
+
+def test_a_trading_bot_refuses_a_ratio(tmp_path):
+    from tradebot.live import TradingBot
+
+    with pytest.raises(ValueError, match="nobody can buy a ratio"):
+        TradingBot(object(), object(), "BTC/USD:ETH/USD")

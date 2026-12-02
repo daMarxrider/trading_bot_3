@@ -359,6 +359,8 @@ class DividendsView(QWidget):
         return income, per_holding
 
     def _colour(self, col, value):
+        if col in ("next ex-date", "expected") and value in ACCUMULATING:
+            return qcolor(self.themes.current.muted)
         if col == "next ex-date" and isinstance(value, str) and value.endswith("~"):
             return qcolor(self.themes.current.muted)
         return None
@@ -401,7 +403,8 @@ class DividendsView(QWidget):
         nexts = {u.symbol: u for u in dv.upcoming(held, snaps, today, days=366)}
         self.upcoming.set_items([u for u in nexts.values() if (u.next.ex_day - today).days <= 90])
         by_income = sorted(stocks, key=lambda h: -h.annual_income)
-        rows = [income_row(h, nexts.get(h.symbol)) for h in by_income]
+        rows = [income_row(h, nexts.get(h.symbol), dv.is_accumulating(h.symbol, snaps.get(h.symbol)))
+                for h in by_income]
         self.income_model.set_frame(pd.DataFrame(rows))
         self.holding_model.set_frame(pd.DataFrame(
             [{"holding": r.key, "payments": r.count, "tax": r.tax, "net": r.net}
@@ -422,10 +425,15 @@ class DividendsView(QWidget):
             received.set(DASH, f"<span style='color:{t.muted}'>no transactions file</span>")
 
 
-def income_row(h, u: dv.Upcoming | None) -> dict:
+ACCUMULATING = ("accumulating", "no payouts")  #: an Acc fund's cells, instead of dashes that look like missing data
+
+
+def income_row(h, u: dv.Upcoming | None, accumulating: bool = False) -> dict:
     """A row of the income table: a holding's yields and income, and its next dividend."""
     nxt = f"{u.next.ex_day:%Y-%m-%d}" + (" ~" if u.next.estimated else "") if u else DASH
     expected = f"{u.amount:,.2f} {u.currency}".strip() if u and u.amount else DASH
+    if accumulating and u is None:
+        nxt, expected = ACCUMULATING
     return {"holding": h.symbol, "shares": h.quantity, "yield": h.current_yield,
             "trailing": h.annual_yield, "YoC": h.yield_on_cost,
             "income/yr": h.annual_income, "next ex-date": nxt, "expected": expected}
