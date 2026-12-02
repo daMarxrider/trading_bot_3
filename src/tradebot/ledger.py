@@ -151,6 +151,85 @@ class Ledger:
         return sum(x.gain for x in self.realisations)
 
 
+def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
+    """The ISINs that are one security across corporate actions (#314): ISIN -> the others, both
+    ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of
+    shares (an exchange, a conversion); or an ISIN comes in alone with the name of another ISIN
+    that held as many shares at the time (a new ISIN line). Splits and mergers (other numbers)
+    are left out: the shares of the two would not be the same position."""
+    executed = [r for r in rows if r.executed and r.isin and r.shares]
+    out: dict[str, list[str]] = defaultdict(list)
+
+    def link(a: str, b: str) -> None:
+        if a != b and b not in out[a]:
+            out[a].append(b)
+            out[b].append(a)
+
+    holders = _by_isin(executed)
+    by_day: dict[date, list[ScalableRow]] = defaultdict(list)
+    for r in executed:
+        if _corporate(r):
+            by_day[r.time.date()].append(r)
+    for day, day_rows in sorted(by_day.items()):
+        for a, b in _day_links(day, day_rows, holders):
+            link(a, b)
+    return dict(out)
+
+
+_LEGAL_FORMS = {"ag", "se", "sa", "nv", "plc", "inc", "corp", "ltd", "co", "kgaa"}
+
+
+def _name_key(name: str) -> str:
+    """A security's name without case, dots and its legal form: ``BAYWA AG`` and ``BayWa`` match
+    (``IsinRelations.kt`` ``nameKey`` is the port)."""
+    words = name.casefold().replace(".", " ").replace(",", " ").split()
+    while words and words[-1] in _LEGAL_FORMS:
+        words.pop()
+    return " ".join(words)
+
+
+def _same_shares(a: float, b: float) -> bool:
+    return abs(a - b) <= 1e-6 * max(abs(a), abs(b), 1.0)
+
+
+def _day_links(day: date, day_rows: list[ScalableRow],
+               holders: dict[str, list[ScalableRow]]) -> list[tuple[str, str]]:
+    """The ISIN pairs one day's corporate action rows say are one security."""
+    shares: dict[str, float] = defaultdict(float)
+    for r in day_rows:
+        shares[r.isin] += r.shares
+    gone = {i: -q for i, q in shares.items() if q < -1e-9}
+    came = {i: q for i, q in shares.items() if q > 1e-9}
+    if len(gone) == 1 and len(came) == 1:
+        (a, qa), (b, qb) = next(iter(gone.items())), next(iter(came.items()))
+        return [(a, b)] if _same_shares(qa, qb) else []
+    if gone:
+        return []
+    out = []
+    for isin, q in came.items():
+        name = _name_key(next(r.description for r in day_rows if r.isin == isin))
+        for other, other_rows in holders.items():
+            held = sum(_signed(r) for r in other_rows if r.time.date() < day)
+            if (other != isin and _name_key(other_rows[0].description) == name
+                    and _same_shares(held, q)):
+                out.append((isin, other))
+    return out
+
+
+def _signed(r: ScalableRow) -> float:
+    """The shares a row adds to the position (a sell's shares may be booked unsigned)."""
+    e = scsv.effect_of(r)
+    sign = {scsv.BUY: 1, scsv.TRANSFER_IN: 1, scsv.SELL: -1, scsv.TRANSFER_OUT: -1}.get(e, 0)
+    return sign * abs(r.shares or 0.0)
+
+
+def _by_isin(rows: list[ScalableRow]) -> dict[str, list[ScalableRow]]:
+    out: dict[str, list[ScalableRow]] = defaultdict(list)
+    for r in rows:
+        out[r.isin].append(r)
+    return out
+
+
 @dataclass(frozen=True)
 class TotalReturn:
     """Return since purchase: current gain, what sales realised, dividends after tax."""
@@ -314,4 +393,4 @@ def account_inputs(events: Iterable[LedgerEvent], tickers: dict[str, str] | None
 
 
 __all__ = ["Ledger", "LedgerEvent", "Realisation", "RebuiltHolding", "TotalReturn",
-           "account_inputs", "ledger_events", "total_return"]
+           "account_inputs", "isin_relations", "ledger_events", "total_return"]

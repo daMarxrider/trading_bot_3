@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.account
+
+import io.github.damarxrider.tradebot.data.OpenFigiClient
+import io.github.damarxrider.tradebot.data.WikidataClient
+import io.github.damarxrider.tradebot.data.pickFor
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** The ISIN lookup beyond OpenFIGI's euro lines (#314), on made-up ISINs and fake sources: the same cases as the desktop's tests/test_isin_lookup.py. */
+class IsinLookupTest {
+    private val header = "date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency\n"
+    private val a = "XX0000000001"
+    private val b = "XX0000000002"
+    private val c = "XX0000000003"
+
+    private fun line(day: String, name: String, kind: String, isin: String, shares: String) =
+        "$day;01:00:00;Executed;\"R$day$isin\";\"$name\";Security;$kind;$isin;$shares;10,00;;0,00;0,00;EUR"
+
+    private fun export(vararg lines: String) = parseScalable(header + lines.joinToString("\n") + "\n")
+
+    private fun d(y: Int, m: Int, day: Int) = io.github.damarxrider.tradebot.data.Day(y, m, day).epochDay.toLong()
+
+    @Test
+    fun anExchangeOnOneDayWithEqualSharesLinksTheTwoIsins() {
+        val rows = export(
+            line("2025-01-02", "Acme Pref", "Buy", a, "2"),
+            line("2025-03-03", "Acme Pref", "Corporate action", a, "-2"),
+            line("2025-03-03", "Acme Common", "Corporate action", b, "2"),
+        )
+        assertEquals(mapOf(a to listOf(b), b to listOf(a)), isinRelations(rows))
+    }
+
+    @Test
+    fun aSplitIsNoRelationButANewLineWithTheSameNameIs() {
+        val split = export(line("2025-03-03", "Acme", "Corporate action", a, "-2"), line("2025-03-03", "Acme", "Corporate action", b, "20"))
+        assertEquals(emptyMap(), isinRelations(split), "other numbers of shares")
+        val newLine = export(line("2025-01-02", "Acme AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
+        assertEquals(mapOf(b to listOf(a), a to listOf(b)), isinRelations(newLine))
+        val legal = export(line("2025-01-02", "Acme", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
+        assertEquals(mapOf(a to listOf(b), b to listOf(a)), isinRelations(legal), "the legal form is not part of the name")
+        val other = export(line("2025-01-02", "Beta AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
+        assertEquals(emptyMap(), isinRelations(other), "another name")
+    }
+
+    @Test
+    fun aDelistedIsinTakesItsSuccessorsListingAndHistory() = kotlinx.coroutines.test.runTest {
+        val listings = mapOf(a to listOf("GY" to "OLDP"), b to listOf("GY" to "NEWC"))
+        val spans = mapOf("OLDP.DE" to (d(2020, 1, 2) to d(2025, 3, 3)), "NEWC.DE" to (d(2010, 1, 4) to d(2025, 12, 1)))
+        val got = pickFor(relatedGroup(a, mapOf(a to listOf(b), b to listOf(a))), listings, d(2021, 5, 3), null, { spans[it] }, { emptyList() }, { emptyList() })
+        assertEquals("NEWC.DE", got.pick)
+    }
+
+    @Test
+    fun theWiderSourcesAreAskedOnlyWhenNoEuroLineReachesBack() = kotlinx.coroutines.test.runTest {
+        val now = d(2025, 12, 1)
+        val figi = mapOf(a to listOf("GY" to "ACME", "US" to "ACME", "LN" to "ACME"), b to listOf("GY" to "FULL"), c to listOf("XX" to "UNUSED"))
+        val spans = mapOf(
+            "ACME.DE" to (d(2025, 6, 1) to now), "ACME" to (d(2019, 1, 2) to now), "FULL.DE" to (d(2019, 1, 2) to now), "WIKI" to (d(2018, 1, 2) to now),
+        )
+        val asked = mutableListOf<String>()
+        suspend fun pick(isin: String) = pickFor(
+            listOf(isin), figi, d(2020, 1, 3), null, { spans[it] },
+            { asked += "search $it"; emptyList() }, { asked += "wiki $it"; if (it == c) listOf("WIKI") else emptyList() },
+        ).pick
+        assertEquals("ACME", pick(a))
+        assertEquals("FULL.DE", pick(b))
+        assertEquals("WIKI", pick(c))
+        assertTrue("search $b" !in asked, "a covering euro line ends the search")
+    }
+
+    @Test
+    fun tickersAreSpelledAsYahooDoesAndWikidataAnswersParse() {
+        assertEquals(listOf("BRK-B.DE"), OpenFigiClient.euroCandidates(listOf("GY" to "BRK/B")))
+        assertEquals(listOf("WOLF", "WOLF.L", "WOLF.MX"), OpenFigiClient.homeCandidates(listOf("MM" to "WOLF*", "GY" to "X", "US" to "WOLF", "LN" to "WOLF")))
+        fun row(qid: String, t: String) = """{"ex":{"value":"http://www.wikidata.org/entity/$qid"},"t":{"value":"$t"}}"""
+        val text = """{"results":{"bindings":[${listOf(row("Q82059", "WOLF"), row("Q13677", "WOLF"), row("Q171240", "VOD"), row("Q1", "NOPE")).joinToString(",")}]}}"""
+        assertEquals(listOf("WOLF", "VOD.L"), WikidataClient.parse(text))
+        assertEquals(emptyList(), WikidataClient.parse("{}"))
+    }
+}
