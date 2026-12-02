@@ -35,6 +35,7 @@ from pathlib import Path
 
 from tradebot import scanner
 from tradebot.config import os_config_dir
+from tradebot.core.models import canonical_symbol
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ def validate(a: Alert) -> Alert:
         raise ValueError(f"unsupported timeframe {a.timeframe!r}; use one of {' '.join(scanner.TIMEFRAMES)}")
     if not a.symbols or (a.kind != "scan" and len(a.symbols) != 1):
         raise ValueError("an alert needs one symbol" if a.kind != "scan" else "a scan alert needs symbols")
+    a.symbols = [canonical_symbol(s) for s in a.symbols]
     if a.every != "close":
         try:
             a.every = int(a.every)

@@ -124,6 +124,11 @@ class MarketDataEngine:
             if spread.empty:
                 raise DataUnavailable(f"{legs[0]} and {legs[1]} have no {timeframe} candles in common")
             spread = spread.iloc[-bars:] if start is None and bars else spread
+            common, longest = len(spread), len(a.index.union(b.index))
+            spread.attrs["aligned"] = {"legs": legs, "common": common, "lost": longest - common}
+            if longest - common:
+                log.info("%s: %d of %d candles dropped, the legs don't share these timestamps",
+                         symbol, longest - common, longest)
             spread.attrs["offline"] = bool(a.attrs.get("offline") or b.attrs.get("offline"))
             return spread
         step = to_timedelta(timeframe)
