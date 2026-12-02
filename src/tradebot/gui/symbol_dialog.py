@@ -48,9 +48,11 @@ from tradebot.symbols import (
     SymbolMatch,
     SymbolSearch,
     category,
+    class_note,
     rank,
     score,
     share_class,
+    sibling_of,
     symbol_name,
 )
 
@@ -366,6 +368,8 @@ class SymbolTableModel(QAbstractTableModel):
                 return f"Divide {m.symbol} by another symbol (/)"
             if col == STAR and m.symbol in d.watched:
                 return "In one of your watchlists"
+            if col == TYPE and (note := class_note(m, sibling_of(m, self.rows))):
+                return f"{m.label}\n{note}"
             return m.label
         return None
 
