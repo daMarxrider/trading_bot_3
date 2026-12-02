@@ -266,8 +266,10 @@ class PortfolioState(
         }
     }
 
+    private val settled = io.github.damarxrider.tradebot.data.SettledCloses(store) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+
     private suspend fun dailyCloses(symbol: String): Closes? = try {
-        market.history(symbol, Timeframe.D1, 1500).map { it.time to it.close }
+        settled.load(symbol, 1500, market)
     } catch (e: MarketDataException) {
         null
     }

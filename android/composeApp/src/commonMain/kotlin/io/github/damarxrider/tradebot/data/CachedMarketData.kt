@@ -88,6 +88,8 @@ class CachedMarketData(
         return searches.getOrLoad(key) { delegate.search(query) }
     }
 
+    override suspend fun recent(symbol: String, days: Int): List<Candle> = delegate.recent(symbol, days)
+
     override suspend fun name(symbol: String): String? = delegate.name(symbol)
 
     companion object {
