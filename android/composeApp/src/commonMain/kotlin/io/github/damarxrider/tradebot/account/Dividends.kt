@@ -36,16 +36,20 @@ fun dividendInfo(snap: Snapshot, today: Day): DividendInfo {
 const val GAPS_USED = 4
 
 /** One cash distribution booked by the broker. */
-data class Distribution(val day: Day, val isin: String, val name: String, val gross: Double, val tax: Double, val fee: Double, val currency: String) {
-    val net: Double get() = gross - tax - fee
+data class Distribution(val day: Day, val isin: String, val name: String, val paid: Double, val tax: Double, val fee: Double, val currency: String) {
+    /** What reached the account: the booked amount, tax already taken out; the cash ledger counts the same figure. */
+    val net: Double get() = paid
+
+    /** Before the tax and fee that were taken out. */
+    val gross: Double get() = paid + tax + fee
 }
 
-/** The distributions as stored: a JSON array of [day, isin, name, gross, tax, fee, currency]. */
+/** The distributions as stored: a JSON array of [day, isin, name, paid, tax, fee, currency]. */
 fun writeDistributions(list: List<Distribution>): String = buildJsonArray {
     list.forEach { d ->
         add(buildJsonArray {
             add(JsonPrimitive(d.day.toString())); add(JsonPrimitive(d.isin)); add(JsonPrimitive(d.name))
-            add(JsonPrimitive(d.gross)); add(JsonPrimitive(d.tax)); add(JsonPrimitive(d.fee)); add(JsonPrimitive(d.currency))
+            add(JsonPrimitive(d.paid)); add(JsonPrimitive(d.tax)); add(JsonPrimitive(d.fee)); add(JsonPrimitive(d.currency))
         })
     }
 }.toString()

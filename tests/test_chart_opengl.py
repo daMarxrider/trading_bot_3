@@ -77,3 +77,14 @@ def test_setting_is_saved_in_the_config(themes, tmp_path, monkeypatch):
     assert SettingsDialog(themes, "dark").gpu_box.isChecked()  # shown as saved next time
     dialog.gpu_box.setChecked(False)
     assert load_config()["gpu_rendering"] is False
+
+
+def test_etps_by_coin_setting_is_saved_in_the_config(themes, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    from tradebot.gui.settings import SettingsDialog
+
+    dialog = SettingsDialog(themes, "dark")
+    assert not dialog.etps_by_coin.isChecked()  # off by default (#309)
+    dialog.etps_by_coin.setChecked(True)
+    assert load_config()["portfolio"]["etps_by_coin"] is True
+    assert SettingsDialog(themes, "dark").etps_by_coin.isChecked()

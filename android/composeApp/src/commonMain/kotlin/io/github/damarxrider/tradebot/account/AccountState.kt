@@ -64,14 +64,19 @@ class PortfolioState(
     var perfError by mutableStateOf<String?>(null)
         private set
 
-    /** The last analysis's fills, closes and benchmark, so a period restarts without loading again. */
-    private var inputs: Triple<List<Fill>, Map<String, Closes>, Closes?>? = null
+    /** The last analysis's inputs, so a period restarts without loading again. */
+    private class Inputs(val fills: List<Fill>, val closes: Map<String, Closes>, val bench: Closes?, val moves: List<Move>, val cash: List<CashEntry>?)
+    private var inputs: Inputs? = null
+
+    /** How prices were made and what is doubtful, from the last analysis (#309): shown muted under the performance. */
+    var priceNotes by mutableStateOf<List<String>>(emptyList())
+        private set
 
     /** The performance restarted at [period]'s first day (desktop `performance(start=…)`, #276); null before analysing. */
     fun performanceFor(period: Period): Performance? {
         val p = perf ?: return null
-        val (fills, closes, bench) = inputs ?: return p
-        return performance(fills, closes, bench, periodStart(period.key, p.history.days.last())) ?: p
+        val i = inputs ?: return p
+        return performance(i.fills, i.closes, i.bench, periodStart(period.key, p.history.days.last()), i.moves, i.cash) ?: p
     }
     var risk by mutableStateOf<List<RiskShare>?>(null)
         private set
@@ -106,6 +111,18 @@ class PortfolioState(
             (store.get("isin.$i")?.takeIf { it.isNotBlank() } ?: i.takeIf { it in journalSymbols })?.let { i to it }
         }.toMap()
     }
+
+    /** The account as dated events from the transaction export (#309): trades, transfers and the cash account; kept until the next import. */
+    var ledger by mutableStateOf(readLedger(store.get(KEY_LEDGER)))
+        private set
+
+    fun saveLedger(list: List<LedgerEvent>) {
+        ledger = list
+        store.put(KEY_LEDGER, writeLedger(list))
+    }
+
+    /** The money on the account after the last booked row (never below zero: an export that starts late lacks the opening balance). */
+    val cash: Double get() = ledger.sumOf { it.cash }.coerceAtLeast(0.0)
 
     /** What sales realised, from the transaction export (#282). */
     var realisations by mutableStateOf(readRealisations(store.get(KEY_REALISED)))
@@ -164,6 +181,9 @@ class PortfolioState(
         return null
     }
 
+    /** The cash of the export belongs to Scalable Capital: it shows with all brokers and with that one (#309). */
+    val shownCash: Double get() = summary?.cash?.takeIf { brokerFilter == null || brokerFilter == ManualBroker.Scalable.id } ?: 0.0
+
     val shown: List<Holding> get() = summary?.holdings.orEmpty().filter { brokerFilter == null || it.broker == brokerFilter }.sortedByDescending { it.value }
 
     /** Every broker's positions, priced (crypto against USDT, stablecoins at 1), with stock dividends. */
@@ -220,7 +240,7 @@ class PortfolioState(
                 dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
                 describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
             )
-            summary = s
+            summary = if (cash > 0) PortfolioSummary(s.holdings, cash) else s
             missing = miss
             val f = fundamentals
             snapshots = if (f == null) emptyMap() else coroutineScope {
@@ -244,16 +264,51 @@ class PortfolioState(
         null
     }
 
-    /** Performance from the journal's fills against [benchmark], and the holdings' risk shares. */
+    /**
+     * Performance against [benchmark], and the holdings' risk shares. From the transaction export's ledger when there is one (trades,
+     * transfers and the cash account, #309), else from the journal's fills.
+     */
     suspend fun analyse() {
         perfError = null
-        val fills = journal.fills("real")
-        val symbols = (fills.map { it.symbol } + summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingSymbol(it) }).distinct()
-        val closes = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
+        val events = ledger
+        val tickers = if (events.isEmpty()) emptyMap() else tickersOf(events.map { it.isin }.filter { it.isNotEmpty() }.distinct())
+        val account = if (events.isEmpty()) null else accountInputs(events, tickers)
+        val fills = account?.fills ?: journal.fills("real")
+        val moves = account?.moves.orEmpty()
+        val symbols = (fills.map { it.symbol } + moves.map { it.symbol } + summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingSymbol(it) }).distinct()
+        val raw = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap().toMutableMap()
+        val rules = account?.let {
+            val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
+            val currencies = HashMap<String, String>()
+            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = fundamentals?.let { f -> runCatching { f.load(s).fundamentals.currency }.getOrDefault("") }.orEmpty() }
+            val rates = HashMap<String, Closes?>()
+            PriceRules(
+                currencyOf = { currencies[it].orEmpty() },
+                fx = { cur ->
+                    val unit = when (cur) { "GBp", "GBX" -> "GBP"; "ZAc" -> "ZAR"; "ILA" -> "ILS"; else -> cur.uppercase() }
+                    if (unit == BASE_CURRENCY) null else rates.getOrPut(unit) { dailyCloses("EUR$unit=X") }
+                },
+                names = names, byCoin = store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS) == "true",
+            )
+        }
+        val closes = if (rules == null) raw else {
+            val out = LinkedHashMap<String, Closes>()
+            for ((s, c) in raw.toMap()) {
+                if (s !in fills.map { it.symbol }.toSet() && s !in moves.map { it.symbol }.toSet()) { out[s] = c; continue }
+                val priced = rules.apply(s, c) { other -> raw[other] ?: dailyCloses(other)?.also { raw[other] = it } } ?: continue
+                val (aligned, note) = rebaseToFills(priced, fills.filter { it.symbol == s })
+                if (note != null) rules.notes[s] = listOfNotNull(rules.notes[s], note).joinToString("; ")
+                out[s] = aligned
+            }
+            out
+        }
         val bench = dailyCloses(benchmark)
-        perf = if (fills.isEmpty()) null else performance(fills, closes, bench)
-        inputs = Triple(fills, closes, bench)
-        if (fills.isEmpty()) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
+        perf = if (fills.isEmpty() && moves.isEmpty() && account?.cash.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, account?.cash)
+        inputs = Inputs(fills, closes, bench, moves, account?.cash)
+        priceNotes = perf?.let { p ->
+            priceNotes(p.summary, rules?.notes.orEmpty(), if (account == null) emptyList() else checkPrices(fills, closes, p.history.days.last()))
+        }.orEmpty()
+        if (perf == null) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
         val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
         risk = if (held.size >= 2) {
@@ -277,6 +332,7 @@ class PortfolioState(
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"
         const val KEY_CHANGES = "portfolio.changes.scalable"
         const val KEY_REALISED = "portfolio.realised.scalable"
+        const val KEY_LEDGER = "portfolio.ledger.scalable"
 
         /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
         fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol

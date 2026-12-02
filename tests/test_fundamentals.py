@@ -97,13 +97,28 @@ def test_crypto_and_pairs_never_fetch():
 
 
 def test_next_earnings_and_screen_values():
+    # "today" is passed in, not read from the clock: midnight must not shift the result (#267)
     snap = fund.load("ACME", counting())
-    assert snap.next_earnings() == TODAY + timedelta(days=20)
-    assert snap.next_event("dividend").day == TODAY + timedelta(days=5)
-    row = fund.screen_values(snap)
+    assert snap.next_earnings(TODAY) == TODAY + timedelta(days=20)
+    assert snap.next_event("dividend", TODAY).day == TODAY + timedelta(days=5)
+    row = fund.screen_values(snap, TODAY)
     assert row["days_to_earnings"] == 20.0 and row["pe"] == 12.5
-    empty = fund.screen_values(fund.Snapshot("X"))
+    empty = fund.screen_values(fund.Snapshot("X"), TODAY)
     assert all(np.isnan(v) for v in empty.values())
+
+
+def test_screen_values_do_not_depend_on_the_wall_clock(monkeypatch):
+    """Midnight passes after import (#267): the pinned day gives 20, the clock's day 19."""
+    snap = fund.load("ACME", counting())
+
+    class Tomorrow(date):
+        @classmethod
+        def today(cls):
+            return TODAY + timedelta(days=1)
+
+    monkeypatch.setattr(fund, "date", Tomorrow)
+    assert fund.screen_values(snap, TODAY)["days_to_earnings"] == 20.0
+    assert fund.screen_values(snap)["days_to_earnings"] == 19.0
 
 
 def test_format_value():

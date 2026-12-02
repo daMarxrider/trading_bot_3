@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 STABLECOINS = {"USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD"}
 
 #: what a holding is, for the allocation and the tables (#285): key -> label
+#: the name of the cash line in the holdings and the allocation
+CASH = "Cash"
 KINDS = {"stock": "Stocks", "etf": "ETFs and funds", "crypto": "Crypto"}
 _FUND_WORDS = re.compile(
     # fund-only issuers; Amundi, Invesco, WisdomTree, Franklin are listed companies too (their funds
@@ -87,10 +89,13 @@ class Holding:
 @dataclass
 class PortfolioSummary:
     holdings: list[Holding]
+    #: money from sold securities and deposits waiting on the account (#309), from the broker's
+    #: transaction export; part of the value and of the allocation
+    cash: float = 0.0
 
     @property
     def total_value(self) -> float:
-        return sum(h.value for h in self.holdings)
+        return sum(h.value for h in self.holdings) + self.cash
 
     @property
     def annual_income(self) -> float:
@@ -116,13 +121,19 @@ class PortfolioSummary:
         s = pd.Series({h.symbol: h.value for h in self.holdings}, dtype=float)
         if by == "asset_class":  # stocks, ETFs and funds, crypto (#285)
             s = pd.Series([h.value for h in self.holdings], index=[h.kind for h in self.holdings]).groupby(level=0).sum()
+        if self.cash > 0:
+            s = pd.concat([s, pd.Series({"cash" if by == "asset_class" else CASH: self.cash})])
         total = s.sum()
         return (s / total).sort_values(ascending=False) if total else s
 
     def to_frame(self) -> pd.DataFrame:
         alloc = self.allocation()
+        cash = [{"symbol": CASH, "type": CASH, "quantity": self.cash, "price": 1.0,
+                 "value": self.cash, "weight": alloc.get(CASH, 0.0), "avg_cost": None,
+                 "current_yield": 0.0, "annual_yield": 0.0, "yield_on_cost": None,
+                 "annual_income": 0.0}] if self.cash > 0 else []
         return pd.DataFrame(
-            [
+            cash + [
                 {
                     "symbol": h.symbol, "type": KINDS.get(h.kind, h.kind), "quantity": h.quantity, "price": h.price, "value": h.value,
                     "weight": alloc.get(h.symbol, 0.0), "avg_cost": h.avg_cost,
