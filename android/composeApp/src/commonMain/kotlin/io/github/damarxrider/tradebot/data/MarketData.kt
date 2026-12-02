@@ -30,6 +30,12 @@ interface MarketData {
 
     /** Symbols matching [query], best match first. */
     suspend fun search(query: String): List<SymbolInfo>
+
+    /**
+     * The name of a listing from its chart's metadata, `null` when unknown. Yahoo's search leaves many listings out
+     * (Frankfurt `.F` ETFs, for one), the chart knows every symbol that has prices (#320).
+     */
+    suspend fun name(symbol: String): String? = null
 }
 
 /** Order books are public for crypto exchanges only; Yahoo has none for stocks. */

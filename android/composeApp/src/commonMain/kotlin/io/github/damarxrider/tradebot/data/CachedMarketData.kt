@@ -88,6 +88,8 @@ class CachedMarketData(
         return searches.getOrLoad(key) { delegate.search(query) }
     }
 
+    override suspend fun name(symbol: String): String? = delegate.name(symbol)
+
     companion object {
         const val CANDLES_TTL_MS = 20_000L
         const val QUOTES_TTL_MS = 8_000L
