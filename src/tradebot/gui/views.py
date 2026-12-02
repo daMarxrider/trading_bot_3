@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget,
     QTabWidget,
     QTableView,
+    QToolTip,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -58,6 +59,7 @@ from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, watchlists
 from tradebot.brokers import BROKERS, create_broker
+from tradebot.names import NAMES
 from tradebot.portfolio import KINDS
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
@@ -83,6 +85,14 @@ from tradebot.gui.chart import PriceAxis, visible_y_range
 from tradebot.gui.dividends import DASH, DividendsView
 from tradebot.gui.news import fill_news_list, open_link
 from tradebot.gui.params import ParamForm
+from tradebot.gui.symbol_cell import (
+    SymbolLabel,
+    draw_symbol,
+    install_symbol_column,
+    name_feed,
+    request_names,
+    symbol_tip,
+)
 from tradebot.gui.theme import ThemeManager, qcolor
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
 from tradebot.symbols import SymbolSearch
@@ -573,23 +583,54 @@ class NewsView(QWidget):
 
 # -- portfolio --------------------------------------------------------------------------------------------
 class DonutChart(QWidget):
-    """Asset-allocation donut with legend."""
+    """Asset-allocation donut with legend. With ``names`` the legend rows are symbols: the ticker and
+    the product's name beneath it (#310). A legend taller than the widget folds its tail into "other"
+    instead of dropping the name line."""
 
-    def __init__(self, themes: ThemeManager):
+    LEGEND_ROW = 32
+
+    def __init__(self, themes: ThemeManager, names: bool = False):
         super().__init__()
-        self.themes = themes
+        self.themes, self.names, self.top = themes, names, 7
         self.weights = pd.Series(dtype=float)
-        self.setMinimumSize(280, 240)
+        self.setMinimumSize(280, 200)
         themes.changed.connect(lambda _: self.update())
+        name_feed().changed.connect(self.update)
 
     def set_weights(self, weights: pd.Series, top: int = 7):
         if len(weights) > top:
             weights = pd.concat([weights.iloc[:top], pd.Series({"other": weights.iloc[top:].sum()})])
-        self.weights = weights
+        self.top, self.weights = top, weights
+        if self.names:
+            request_names(str(k) for k in weights.index)
         self.update()
 
+    def shown(self) -> pd.Series:
+        """The weights as drawn: as many rows as fit, the rest summed into "other"."""
+        w = self.weights
+        room = max(2, (self.height() - 8) // self.LEGEND_ROW) if self.names else len(w)
+        if len(w) > room:  # the last row is the sum of the rest
+            w = pd.concat([w.iloc[:room - 1], pd.Series({"other": w.iloc[room - 1:].sum()})])
+        return w
+
+    def legend_name(self, key: str) -> str:
+        return NAMES.name(key) if self.names and key != "other" else ""
+
+    def event(self, e):
+        if e.type() == QEvent.Type.ToolTip and self.names:
+            row = int((e.pos().y() - self._legend_top()) // self.LEGEND_ROW)
+            keys = list(self.shown().index)
+            if 0 <= row < len(keys) and (name := self.legend_name(str(keys[row]))):
+                QToolTip.showText(e.globalPos(), symbol_tip(str(keys[row]), name), self)
+                return True
+        return super().event(e)
+
+    def _legend_top(self) -> float:
+        return max(4.0, (self.height() - len(self.shown()) * self.LEGEND_ROW) / 2)
+
     def paintEvent(self, event):
-        if self.weights.empty:
+        weights = self.shown()
+        if weights.empty:
             return
         t = self.themes.current
         p = QPainter(self)
@@ -598,7 +639,7 @@ class DonutChart(QWidget):
         rect = QRectF(10, (self.height() - side) / 2, side, side)
         start = 90 * 16
         colors = [QColor(c) for c in t.series * 3]
-        for i, w in enumerate(self.weights):
+        for i, w in enumerate(weights):
             span = -int(round(w * 360 * 16))
             pen = QPen(colors[i], side * 0.16)
             pen.setCapStyle(Qt.PenCapStyle.FlatCap)
@@ -606,13 +647,64 @@ class DonutChart(QWidget):
             inset = side * 0.08
             p.drawArc(rect.adjusted(inset, inset, -inset, -inset), start, span)
             start += span
-        p.setPen(qcolor(t.text))
-        x0, y = rect.right() + 24, rect.top() + 10
-        for i, (name, w) in enumerate(self.weights.items()):
-            p.fillRect(QRectF(x0, y + 3, 10, 10), colors[i])
-            p.drawText(int(x0 + 18), int(y + 13), f"{name}  {w * 100:.1f}%")
-            y += 22
+        x0, y = rect.right() + 24, self._legend_top() if self.names else rect.top() + 10
+        step = self.LEGEND_ROW if self.names else 22
+        for i, (key, w) in enumerate(weights.items()):
+            p.fillRect(QRectF(x0, y + step / 2 - 5, 10, 10), colors[i])
+            share = f"{w * 100:.1f}%"
+            share_w = p.fontMetrics().horizontalAdvance(share)
+            left, right = x0 + 18, self.width() - 8
+            p.setPen(qcolor(t.text))
+            p.drawText(QRectF(right - share_w, y, share_w, step),
+                       int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), share)
+            row = QRectF(left, y, max(right - share_w - 10 - left, 20), step)
+            if self.names:
+                draw_symbol(p, row, str(key), self.legend_name(str(key)), self.font(),
+                            QColor(t.text), QColor(t.muted))
+            else:
+                p.drawText(row, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), str(key))
+            y += step
         p.end()
+
+
+class _Legend(QWidget):
+    """The performance chart's legend (#310): a colour swatch and a row per line. The benchmark is a
+    symbol row, ticker over name; the portfolio's own line has no name to show."""
+
+    WIDTH = 210
+
+    def __init__(self, themes: ThemeManager):
+        super().__init__()
+        self.themes = themes
+        self.setFixedWidth(self.WIDTH)
+        self.rows = QVBoxLayout(self)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(2)
+        self.rows.addStretch()
+        self.hide()
+
+    def set_entries(self, entries: list[tuple[str, str]], benchmark: str):
+        """``entries``: (line name, colour); the line that is or ends with ``benchmark`` shows its name."""
+        while self.rows.count() > 1:
+            w = self.rows.takeAt(0).widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        for text, color in entries:
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            swatch = QLabel()
+            swatch.setFixedSize(10, 10)
+            swatch.setStyleSheet(f"background: {color}; border-radius: 2px;")
+            lay.addWidget(swatch)
+            is_bench = bool(benchmark) and text.endswith(benchmark)
+            label = SymbolLabel(self.themes, benchmark if is_bench else text, None if is_bench else "")
+            if is_bench and text != benchmark:
+                swatch.setToolTip(text)
+            lay.addWidget(label, 1)
+            self.rows.insertWidget(self.rows.count() - 1, row)
+        self.setVisible(bool(entries))
 
 
 TOTAL_RETURN_TIP = ("What the portfolio has made since the first purchase, as Scalable Capital's "
@@ -666,7 +758,7 @@ class PortfolioView(QWidget):
         self.kpis["total"] = Kpi("Total return since purchase", DASH)
         self.kpis["total"].value.setTextFormat(Qt.TextFormat.RichText)
         self.kpis["total"].setToolTip(TOTAL_RETURN_TIP)
-        self.donut = DonutChart(self.themes)
+        self.donut = DonutChart(self.themes, names=True)
         self.by_class = DonutChart(self.themes)
         self.model = DataFrameModel(formats={
             "weight": pct, "current_yield": pct, "annual_yield": pct, "yield_on_cost": pct,
@@ -674,6 +766,7 @@ class PortfolioView(QWidget):
             "annual_income": lambda v: f"{v:,.2f}",
         })
         table = _table(self.model)
+        install_symbol_column(table, 0, self.themes)
         table.doubleClicked.connect(lambda idx: self.open_symbol.emit(self.model.df.iat[idx.row(), 0]))
         charts = QHBoxLayout()
         charts.addWidget(card(QLabel("Allocation by holding"), self.donut), 2)
@@ -691,6 +784,9 @@ class PortfolioView(QWidget):
     def _analytics_page(self) -> QWidget:
         """Analytics (#169): performance against a benchmark, correlation, risk, rebalancing."""
         self.benchmark = QLineEdit("SPY", toolTip="Benchmark symbol, e.g. SPY, URTH (MSCI World) or BTC/USDT")
+        self.benchmark_hint = self.benchmark.toolTip()
+        self.benchmark.textChanged.connect(self._benchmark_tip)
+        name_feed().changed.connect(self._benchmark_tip)
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.analyze_btn = QPushButton("Analyze")
@@ -721,8 +817,8 @@ class PortfolioView(QWidget):
         self.perf_summary.setWordWrap(True)
         self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
-        self.perf_plot.addLegend()
         self.perf_plot.setMinimumHeight(180)
+        self.perf_legend = _Legend(self.themes)  # a row per line: the ticker, the name beneath (#310)
         self.corr_model, self.risk_model, self.reb_model = DataFrameModel(), DataFrameModel(formats={
             "weight": pct, "volatility": pct, "risk_share": pct}), DataFrameModel(formats={
             "value": lambda v: f"{v:,.2f}", "weight": pct, "target": pct, "trade_value": lambda v: f"{v:+,.2f}",
@@ -730,7 +826,10 @@ class PortfolioView(QWidget):
         perf = QWidget()
         pl = QVBoxLayout(perf)
         pl.addWidget(self.perf_summary)
-        pl.addWidget(self.perf_plot, 1)
+        plot_row = QHBoxLayout()
+        plot_row.addWidget(self.perf_plot, 1)
+        plot_row.addWidget(self.perf_legend)
+        pl.addLayout(plot_row, 1)
         self.analytics = QTabWidget()
         self.analytics.addTab(perf, "Performance")
         for title, model in (("Correlation", self.corr_model), ("Risk", self.risk_model),
@@ -742,6 +841,15 @@ class PortfolioView(QWidget):
         al.addLayout(row)
         al.addWidget(self.analytics, 1)
         return page
+
+    def _benchmark_tip(self, *_):
+        """Variant B of #310 for the benchmark chip: the name in the tooltip, not beside the ticker."""
+        symbol = self.benchmark.text().strip()
+        name = NAMES.name(symbol) if symbol else ""
+        self.benchmark.setToolTip(f"{symbol_tip(symbol, name)}\n\n{self.benchmark_hint}" if name
+                                  else self.benchmark_hint)
+        if symbol:
+            request_names([symbol])
 
     def analyze(self):
         from tradebot.portfolio_analytics import analyse, parse_targets
@@ -767,6 +875,8 @@ class PortfolioView(QWidget):
             from tradebot.portfolio_account import load_account, price_rules
 
             account = load_account(brokers, engine)  # the export's trades, transfers and cash (#309)
+            for sym, text in account.names.items():
+                NAMES.remember(sym, text)  # the export's own description beats a lookup (#310)
             j = factory()
             fills = account.fills if account else j.fills("real")
             j.close()
@@ -797,6 +907,7 @@ class PortfolioView(QWidget):
         t = self.themes.current
         self._last_analysis = out
         self.perf_plot.clear()
+        self.perf_legend.set_entries([], "")
         perf = out["performance"]
         s = perf["summary"] if perf else {}
         if s:
@@ -806,10 +917,13 @@ class PortfolioView(QWidget):
                          (f"Same money in {bench_name}", perf["shadow"], 1))
             else:
                 lines = (("Portfolio (TWR)", perf["twr"], 100), (bench_name, perf["bench"], 100))
+            entries = []
             for (name, ser, scale), color in zip(lines, t.series):
                 if len(ser):
                     self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * scale,
                                         pen=pg.mkPen(qcolor(color), width=2), name=name)
+                    entries.append((name, color))
+            self.perf_legend.set_entries(entries, self.benchmark.text().strip())
             text = (f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, "
                     f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
                     f"{pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), benchmark "
@@ -891,7 +1005,7 @@ class PortfolioView(QWidget):
         booked. A broker whose transactions can't be read is named in the status bar."""
         from tradebot import dividends as dv
         from tradebot import fundamentals, isin
-        from tradebot.ledger import Ledger
+        from tradebot.ledger import Ledger, ledger_events
 
         stocks = [h.symbol for h in pf.holdings
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
@@ -908,6 +1022,9 @@ class PortfolioView(QWidget):
                         failed.append(f"{name}: {exc}")
                         continue
                     dated = dated or bool(rows)
+                    for ev in ledger_events(rows):
+                        if ev.isin in known:
+                            NAMES.remember(known[ev.isin], ev.name)  # the export's description (#310)
                     dists += dv.distributions(rows)
                     changes += dv.share_changes(rows)
                     sales += Ledger(rows).realisations
@@ -928,6 +1045,7 @@ class PortfolioView(QWidget):
 
         def done(out):
             snaps, dists, timeline, sales, failed = out
+            name_feed().changed.emit()
             self.dividends.set_data(pf, snaps, dists, timeline=timeline)
             self._show_total_return(pf, sales, dists)
             if failed:

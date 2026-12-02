@@ -2,6 +2,8 @@
 package io.github.damarxrider.tradebot.account
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.widthIn
+import io.github.damarxrider.tradebot.ui.SymbolName
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -134,11 +136,12 @@ private fun Overview(
                     Modifier.fillMaxWidth().clickable { onOpenSymbol(h.symbol) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(h.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${pct(h.currentYield)} yield$next", color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // ticker over name (#310); the yield and the next date go under the income at the right
+                    SymbolName(h.symbol, Modifier.weight(1f))
+                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 8.dp).widthIn(max = 170.dp)) {
+                        Text(money(h.annualIncome), color = colors.text, style = type.listPrice)
+                        Text("${pct(h.currentYield)} yield$next", color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text(money(h.annualIncome), color = colors.text, style = type.listPrice)
                 }
             }
         }
@@ -253,13 +256,10 @@ private fun UpcomingRow(u: Upcoming, onClick: () -> Unit) {
             }
         }
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Row {
-                Text(u.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
-                Text(" ex-dividend", color = colors.muted, style = type.body, maxLines = 1)
-            }
+            SymbolName(u.symbol)
             val per = n.perShare?.let { "${FundamentalsParser.formatG(it, 4)} ${u.currency} × ${FundamentalsParser.formatG(u.shares)}" } ?: "amount unknown"
             val pay = n.payDay?.let { "paid ${it.day} ${MONTHS[it.month - 1]}" } ?: if (n.estimated) "estimated" else "pay date not announced"
-            Text("$per · $pay", color = colors.muted, style = type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("ex-dividend · $per · $pay", color = colors.muted, style = type.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End) {
             Text(u.amount?.let { moneyIn(it, u.currency) } ?: "—", color = colors.text, style = type.listPrice)

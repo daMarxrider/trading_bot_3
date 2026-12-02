@@ -40,6 +40,8 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.core.models import split_pair
+from tradebot.gui.symbol_cell import ROW_HEIGHT, SymbolDelegate
+from tradebot.names import NAMES
 from tradebot.gui.common import last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
@@ -266,8 +268,8 @@ def context_for(widget: QWidget) -> SymbolContext | None:
 # -- the results table -------------------------------------------------------------------------------------------
 STAR, SYMBOL, NAME, TYPE, EXCHANGE, LAST, DAY, DIVIDE = range(8)
 HEADERS = ("", "Symbol", "Name", "Type", "Exchange", "Last", "Day", "")
-NAME_MIN = 160
-WIDTHS = {STAR: 30, SYMBOL: 128, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIVIDE: 34}
+SYMBOL_MIN = 220  #: ticker over name (#310): the name column merged into the symbol column
+WIDTHS = {STAR: 30, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIVIDE: 34}
 
 
 def type_label(m: SymbolMatch) -> str:
@@ -280,7 +282,7 @@ def type_label(m: SymbolMatch) -> str:
 
 def name_label(m: SymbolMatch, names: dict[str, str]) -> str:
     """The name, and the ISIN or WKN the row was found by (#263): the reason it is listed."""
-    name = m.name or names.get(m.symbol, "")
+    name = m.name or names.get(m.symbol, "") or NAMES.name(m.symbol)
     return f"{name} · {m.via}" if m.via and name else name or m.via
 
 
@@ -395,6 +397,19 @@ class SymbolTableModel(QAbstractTableModel):
         for i, m in enumerate(self.rows):
             if m.symbol == symbol:
                 self.dataChanged.emit(self.index(i, 0), self.index(i, len(HEADERS) - 1))
+
+
+class _Themed:
+    """The dialog's colours as the ``themes.current`` a symbol delegate reads: a default without a theme."""
+
+    def __init__(self, dialog: QDialog):
+        self.dialog = dialog
+
+    @property
+    def current(self):
+        from tradebot.gui.theme import BUILTIN
+
+        return self.dialog.theme() or BUILTIN["graphite"]
 
 
 class _ColorDelegate(QStyledItemDelegate):
@@ -518,8 +533,12 @@ class SymbolDialog(Palette, QDialog):
         self.table = QTableView(objectName="SymbolTable")
         self.table.setModel(self.model)
         self.table.setItemDelegateForColumn(TYPE, _TypeDelegate(self))
+        self.table.setItemDelegateForColumn(SYMBOL, SymbolDelegate(
+            _Themed(self), self.table, name_of=lambda index, _: name_label(self.model.rows[index.row()],
+                                                                           self.names)))
+        self.table.setColumnHidden(NAME, True)  # the name sits under the ticker now (#310)
         self._color = _ColorDelegate(self)
-        for col in (NAME, EXCHANGE, LAST, DAY):
+        for col in (EXCHANGE, LAST, DAY):
             self.table.setItemDelegateForColumn(col, self._color)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -530,10 +549,10 @@ class SymbolDialog(Palette, QDialog):
         self.table.setMouseTracking(True)
         self.table.setIconSize(QSize(16, 16))
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
-        header.setSectionResizeMode(NAME, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(SYMBOL, QHeaderView.ResizeMode.Stretch)
         for col, width in WIDTHS.items():
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
@@ -931,7 +950,7 @@ class SymbolDialog(Palette, QDialog):
 
     def _fit_columns(self):
         """In a small window Exchange goes first, then Type, so the name keeps room to be read."""
-        room = self.table.viewport().width() - NAME_MIN
+        room = self.table.viewport().width() - SYMBOL_MIN
         fixed = sum(WIDTHS.values())
         for col in (EXCHANGE, TYPE):
             hide = fixed > room

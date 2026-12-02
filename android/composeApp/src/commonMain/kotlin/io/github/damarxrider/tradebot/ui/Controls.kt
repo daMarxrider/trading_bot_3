@@ -158,11 +158,6 @@ fun SymbolAvatar(symbol: String) {
     }
 }
 
-/** "Solana · Binance", "Vanguard FTSE All-World UCITS ETF · Amsterdam · Dist · ISIN …", or the category. */
-fun SymbolInfo.subtitle(): String =
-    listOf(name, exchange, io.github.damarxrider.tradebot.data.shareClass(this), via).filter { it.isNotBlank() }
-        .joinToString(" · ").ifEmpty { category.label }
-
 /**
  * Mockup `.li` for a symbol: title and subtitle on the left, last price over the change on the right. With
  * [avatar] the title shows the base asset in bold (variant A: bold "SOL", then "/USDT").
@@ -186,18 +181,19 @@ fun SymbolRow(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (avatar) SymbolAvatar(info.symbol)
-        Column(Modifier.weight(1f)) {
-            val title = if (avatar && '/' in info.symbol) {
+        // ticker over name (#310); the exchange and share class follow the name, the category stands in for nothing
+        SymbolName(
+            info.symbol, Modifier.weight(1f), name = info.name,
+            detail = listOf(info.exchange, io.github.damarxrider.tradebot.data.shareClass(info), info.via).filter { it.isNotBlank() }.joinToString(" · "),
+            ticker = if (avatar && '/' in info.symbol) {
                 buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(info.symbol.substringBefore('/')) }
                     append("/" + info.symbol.substringAfter('/'))
                 }
             } else {
-                buildAnnotatedString { append(info.symbol) }
-            }
-            Text(title, color = colors.text, style = type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(info.subtitle(), color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+                null
+            },
+        )
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 formatPrice(quote?.price),

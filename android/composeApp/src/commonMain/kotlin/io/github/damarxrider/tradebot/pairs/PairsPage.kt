@@ -4,6 +4,8 @@
 package io.github.damarxrider.tradebot.pairs
 
 import androidx.compose.foundation.Canvas
+import io.github.damarxrider.tradebot.symbols.rememberSymbolNames
+import io.github.damarxrider.tradebot.ui.symbolChipTip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -140,6 +142,7 @@ fun PairsPage(state: PairsState, markets: MarketsState, onOpenSymbol: (String) -
 /** Mockup A's top row: leg A ⇄ leg B and Analyse. A leg opens the symbol search. */
 @Composable
 private fun LegsRow(state: PairsState, markets: MarketsState, onAnalyse: () -> Unit) {
+    rememberSymbolNames(listOf(state.legA, state.legB))
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -161,7 +164,10 @@ private fun LegsRow(state: PairsState, markets: MarketsState, onAnalyse: () -> U
 }
 
 @Composable
-private fun LegChip(symbol: String, modifier: Modifier, tip: String, onClick: () -> Unit) = Tip(tip, modifier) {
+private fun LegChip(symbol: String, modifier: Modifier, tip: String, onClick: () -> Unit) {
+    // variant B of #310: the chip shows the ticker, the name is in the long-press tip
+    val named = symbolChipTip(symbol)
+    Tip(listOfNotNull(named, tip).joinToString("\n\n"), modifier) {
     val colors = LocalTradebotColors.current
     Box(
         Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(8.dp)).background(colors.accentContainer)
@@ -170,6 +176,7 @@ private fun LegChip(symbol: String, modifier: Modifier, tip: String, onClick: ()
         contentAlignment = Alignment.Center,
     ) {
         Text(symbol, color = colors.onAccentContainer, style = LocalTradebotType.current.chip, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     }
 }
 

@@ -30,6 +30,9 @@ sealed interface SearchTarget {
  * picker is open. Edits to the watchlists and the chart choice are written to [store] at once.
  */
 class MarketsState(val market: MarketData, private val store: KeyValueStore) {
+    /** The product names under the tickers (#310), looked up through the market data's search. */
+    val names = SymbolNames(nameLookup { market.search(it) })
+
     var watchlists by mutableStateOf(store.get(KEY_WATCHLISTS)?.let(Watchlists::fromJson) ?: Watchlists.Default)
         private set
     var currentList by mutableIntStateOf(0)

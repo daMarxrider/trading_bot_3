@@ -124,6 +124,14 @@ class PortfolioState(
     /** The money on the account after the last booked row (never below zero: an export that starts late lacks the opening balance). */
     val cash: Double get() = ledger.sumOf { it.cash }.coerceAtLeast(0.0)
 
+    /** The export's own description of each ticker it could resolve (#310): the product names under the tickers. */
+    fun ledgerNames(): Map<String, String> {
+        val events = ledger.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }
+        if (events.isEmpty()) return emptyMap()
+        val tickers = tickersOf(events.map { it.isin }.distinct())
+        return events.mapNotNull { ev -> tickers[ev.isin]?.takeIf { it.isNotBlank() }?.let { it to ev.name } }.toMap()
+    }
+
     /** What sales realised, from the transaction export (#282). */
     var realisations by mutableStateOf(readRealisations(store.get(KEY_REALISED)))
         private set
