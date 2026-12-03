@@ -135,6 +135,9 @@ QFrame#UpdateBanner {{ background: {panel}; border: none; border-bottom: 1px sol
 QToolButton {{ background: {input_bg}; border: 1px solid {panel_border}; border-radius: {radius_sm}px; padding: 5px 9px; }}
 QToolButton:checked {{ background: {accent}; color: {accent_ink}; }}
 QToolButton::menu-indicator {{ image: none; }}
+/* the icons inside a field (the search of symbol fields) are no buttons of their own: the button
+   rules, and touch mode's size and padding, pushed them out of the text's row (#226) */
+QLineEdit QToolButton {{ background: transparent; border: none; padding: 0; min-height: 0; }}
 QToolButton#ChartCorner {{ padding: 0; min-height: 0; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent; padding: 7px 12px; margin-right: 2px; }}

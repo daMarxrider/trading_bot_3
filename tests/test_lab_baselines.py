@@ -5,7 +5,6 @@
 import os
 
 import numpy as np
-import pandas as pd
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,10 +13,8 @@ pytest.importorskip("pyqtgraph")
 
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
-from tradebot.backtest import backtest  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 from tradebot.gui.views import BacktestView  # noqa: E402
-from tradebot.optimize import GeneticOptimizer  # noqa: E402
 
 from .conftest import make_ohlc  # noqa: E402
 

@@ -18,7 +18,6 @@ from typing import Callable
 
 from PyQt6.QtCore import QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
-    QColor,
     QFont,
     QFontDatabase,
     QKeySequence,

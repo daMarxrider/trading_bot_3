@@ -5,7 +5,6 @@
 import dataclasses
 import json
 
-import pytest
 
 from tradebot import universes
 from tradebot.universes import INDICES, MAX_SYMBOLS, REFRESH_SECONDS, index_symbols, yahoo_symbol

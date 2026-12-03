@@ -258,7 +258,7 @@ def _arithmetic() -> list[Primitive]:
                     continue
                 if (ret := arith_unit(op, a, b)) is None:
                     continue
-                code = f"rt.div({{0}}, {{1}})" if op == "div" else f"({{0}} {sign} {{1}})"
+                code = "rt.div({0}, {1})" if op == "div" else f"({{0}} {sign} {{1}})"
                 out.append(Primitive(f"{op}:{a},{b}", ret, (a, b), fns[op], f"{{0}} {sign} {{1}}", code,
                                      weight=0.3, prec=5 if op in ("add", "sub") else 6))
     return out
