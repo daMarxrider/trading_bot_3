@@ -37,6 +37,7 @@ from tradebot.gui.about import AboutDialog
 from tradebot.gui.alerts import AlertsDialog, AlertWatcher
 from tradebot.gui.bots import BotsView
 from tradebot.gui.chart import ChartView
+from tradebot.gui.calendar_page import CalendarView
 from tradebot.gui.common import run_async
 from tradebot.gui.evolve import EvolveView
 from tradebot.gui.icons import pixmap
@@ -83,6 +84,7 @@ class MainWindow(QMainWindow):
         self.scanner.indicator_reloaded.connect(self.chart.reload_indicators)
         self.news = NewsView(themes, lambda: list(dict.fromkeys(self.chart.watchlists.all_symbols()
                                                                 + self.portfolio_symbols)))
+        self.calendar = CalendarView(engine, themes, lambda: self.chart.symbol.text().strip())  # #266
         self.pairs = PairView(engine, themes, symbols, search)
         self.basket = PortfolioBacktestView(engine, themes, symbols)  # #148
         self.portfolio = PortfolioView(engine, themes)
@@ -96,7 +98,8 @@ class MainWindow(QMainWindow):
         self.scripts_page = ScriptsView(themes)
         self.scripts_page.reloaded.connect(self.scanner._script_reloaded)  # the scanner and the charts follow a reload
         groups = [("Markets", [("Chart", "chart", self.chart), ("Screener", "screener", self.screener),
-                               ("Scanner", "scanner", self.scanner), ("Pairs", "pairs", self.pairs), ("News", "news", self.news)]),
+                               ("Scanner", "scanner", self.scanner), ("Pairs", "pairs", self.pairs), ("News", "news", self.news),
+                               ("Calendar", "calendar", self.calendar)]),
                   ("Strategies", [("Backtest", "flask", self.lab), ("Evolve", "dna", self.evolve), ("Basket", "basket", self.basket),
                                   ("Scripts", "code", self.scripts_page)]),
                   ("Account", [("Bots", "bot", self.bots), ("Portfolio", "wallet", self.portfolio),
@@ -169,6 +172,13 @@ class MainWindow(QMainWindow):
             self.chart.open_symbol(sym)
 
         self.screener.open_symbol.connect(chart_symbol)
+
+        def release_on_chart(when):
+            self.stack.setCurrentWidget(self.chart)
+            group.buttons()[0].setChecked(True)
+            self.chart.show_time(when)
+
+        self.calendar.open_time.connect(release_on_chart)
         self.news.open_symbol.connect(chart_symbol)
 
         def scanned_symbol(sym, timeframe, indicator, params):
@@ -198,6 +208,8 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(sidebar)
+        self.stack.currentChanged.connect(
+            lambda _: self.calendar.set_active(self.stack.currentWidget() is self.calendar))
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)

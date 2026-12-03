@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import replace
 from html import escape
 
+from datetime import UTC, datetime, timedelta
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
@@ -790,6 +791,10 @@ class VolumeBarsItem(CandlestickItem):
 CHART_TYPES = ("Standard", "Heikin-Ashi", "Renko", "Compare", "Ratio")
 
 
+#: how far back hourly candles reach for :meth:`ChartView.show_time`
+HOURLY_REACH_DAYS = 30
+
+
 class ChartView(QWidget):
     status = pyqtSignal(str)
 
@@ -806,6 +811,7 @@ class ChartView(QWidget):
         self._preview = None  # the rubber-band shape between the first click of a two-point tool and the cursor
         self._pending_point = None
         self._x = np.empty(0)
+        self._center_on: datetime | None = None  # the time show_time() asked to see
         self._fit_series: dict = {}  # plot -> the arrays its y-axis auto-fit covers
         self._fit_index: dict = {}  # plot -> RangeIndex of those arrays
         self._frames: dict = {}  # indicator key -> (candles, its frame) of the last redraw
@@ -1019,6 +1025,30 @@ class ChartView(QWidget):
         self.symbol.setText(symbol)
         self.load()
 
+    def show_time(self, when: datetime):
+        """The charted symbol around ``when`` (a calendar release, #266): hourly candles when it
+        is recent enough for them, else the timeframe on screen."""
+        if datetime.now(UTC) - when < timedelta(days=HOURLY_REACH_DAYS):
+            self.tf.blockSignals(True)
+            self.tf.setCurrentText("1h")
+            self.tf.blockSignals(False)
+        self._center_on = when
+        self.load()
+
+    def _center(self, final: bool):
+        """Scroll to the time :meth:`show_time` asked for; kept until the fresh candles are in."""
+        when = self._center_on
+        if when is None or len(self._x) < 2:
+            return
+        at, step = when.timestamp(), float(np.median(np.diff(self._x)))
+        if self._x[0] - step <= at <= self._x[-1] + 60 * step:
+            self.price.vb.setXRange(at - 60 * step, at + 30 * step, padding=0)
+            self.fit_y(force=True)
+        elif final:
+            self.status.emit(f"{when:%Y-%m-%d %H:%M} UTC is outside the loaded candles")
+        if final:
+            self._center_on = None
+
     def reload_indicators(self, names: list[str]):
         """Scripts were reloaded: the indicators of these names are redrawn from the new classes."""
         from tradebot.indicators import INDICATORS
@@ -1123,6 +1153,7 @@ class ChartView(QWidget):
         self.status.emit(f"{display_symbol(symbol)}: {len(df)} candles "
                          f"{df.index[0]:%Y-%m-%d} → {df.index[-1]:%Y-%m-%d %H:%M}{note}")
         self.redraw(autorange=not refresh)
+        self._center(final="updating" not in note)
         self.live.follow()
 
     def _market_wanted(self) -> list[str]:

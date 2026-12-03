@@ -57,7 +57,7 @@ def test_surprise_needs_a_forecast_in_the_same_unit():
     assert d.surprise(0.2, "0.3%", "%") == -0.1
     assert d.surprise(0.2, "52.1", "%") is None and d.surprise(None, "1%", "%") is None
     assert d.surprise_text(35.0, "K") == "+35K"
-    assert d.surprise_text(-0.1, "%") == "−0.1%"
+    assert d.surprise_text(-0.1, "%") == chr(0x2212) + "0.1%"
     assert d.surprise_text(0.0, "%") == "±0.0%" and d.surprise_text(None, "%") == "—"
 
 
@@ -88,6 +88,22 @@ def test_moves_are_measured_from_the_release_hour_and_a_day_not_yet_over_is_unkn
     assert short.day is None and short.hour is not None
     assert d.moves([at(2026, 10, 1)], candles) == [], "no candles then"
     assert d.typical([move, short]) == (pytest.approx(2.0), pytest.approx(5.0))
+
+
+def test_candles_that_start_on_the_half_hour_are_measured_from_the_candle():
+    index = pd.date_range("2026-11-06 13:30", periods=30, freq="h", tz="UTC")
+    candles = pd.DataFrame({"open": 100.0, "close": 101.0}, index=index)
+    [move] = d.moves([at(2026, 11, 6)], candles)
+    assert (move.hour, move.day) == (pytest.approx(1.0), pytest.approx(1.0))
+
+
+def test_a_market_closed_at_the_release_is_measured_from_the_close_before_it():
+    index = pd.DatetimeIndex(["2026-11-05 20:30", "2026-11-06 14:30", "2026-11-06 15:30"],
+                             tz="UTC")
+    candles = pd.DataFrame({"open": [99.0, 104.0, 105.0], "close": [100.0, 103.0, 106.0]},
+                           index=index)
+    [move] = d.moves([at(2026, 11, 6)], candles)
+    assert move.hour == pytest.approx(3.0) and move.day is None, "the gap at the open counts"
 
 
 def test_countdown_and_the_next_high_impact_release():

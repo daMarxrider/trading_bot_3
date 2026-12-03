@@ -438,29 +438,40 @@ class Move:
     day: float | None  #: and one day after
 
 
-def _change(window: pd.DataFrame, at: pd.Timestamp, hours: int, last: pd.Timestamp) -> float | None:
-    """Percent from the open at ``at`` to the close ``hours`` later; None while that hasn't
-    passed."""
-    base = float(window["open"].iloc[0])
-    end = at + pd.Timedelta(hours=hours - 1)
+#: a market closed at the release is measured at its next candle, if that comes within this
+CLOSED_FOR = pd.Timedelta(days=4)
+
+
+def _change(window: pd.DataFrame, base: float, hours: int, last: pd.Timestamp) -> float | None:
+    """Percent from ``base`` to the close ``hours`` after the window's first candle; None while that
+    hasn't passed."""
+    end = window.index[0] + pd.Timedelta(hours=hours - 1)
     if base <= 0 or last < end:
         return None
     return (float(window.loc[:end, "close"].iloc[-1]) / base - 1) * 100
 
 
+def _after(t: datetime, candles: pd.DataFrame) -> Move | None:
+    at = pd.Timestamp(t).floor("h")
+    window = candles.loc[at : at + CLOSED_FOR]
+    if window.empty:
+        return None
+    if window.index[0] - at < pd.Timedelta(hours=1):
+        base = float(window["open"].iloc[0])
+    else:  # closed then (a stock before the open): from the close before, so the gap counts
+        before = candles.loc[at - CLOSED_FOR : at]
+        if before.empty:
+            return None
+        base = float(before["close"].iloc[-1])
+    last = candles.index[-1]
+    return Move(t, _change(window, base, 1, last), _change(window, base, 24, last))
+
+
 def moves(times: Iterable[datetime], candles: pd.DataFrame) -> list[Move]:
     """How the symbol of ``candles`` (hourly, UTC index, ``open`` and ``close``) moved after each
-    release: from the open of the release's hour to the close one hour and 24 hours later. A release
-    without candles is left out."""
-    out = []
-    for t in times:
-        at = pd.Timestamp(t).floor("h")
-        window = candles.loc[at : at + pd.Timedelta(hours=23)]
-        if window.empty or window.index[0] - at >= pd.Timedelta(hours=1):
-            continue
-        last = candles.index[-1]
-        out.append(Move(t, _change(window, at, 1, last), _change(window, at, 24, last)))
-    return out
+    release: from the open of the release's candle (the last close, when the market was closed) to
+    the close one hour and 24 hours later. A release without candles around it is left out."""
+    return [m for t in times if (m := _after(t, candles)) is not None]
 
 
 def typical(rows: list[Move]) -> tuple[float | None, float | None]:
