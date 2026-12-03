@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Weekly: do the real block explorers still answer the way the fake explorers of the wallet tests assume
+# (#312)? Calls the explorers with well-known public addresses only. Not part of the pull request checks.
+# A keyless explorer failing here means the clients in src/tradebot/wallets/ need an update. Optional keys
+# (repository secrets NODEREAL_KEY, TRONGRID_KEY) unlock the keyed checks; without them
+# those checks skip.
+name: wallet contract
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays, off the full hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --python 3.14
+
+      - name: Contract tests
+        run: uv run pytest -q --contract tests/test_wallets_contract.py
+        env:
+          NODEREAL_KEY: ${{ secrets.NODEREAL_KEY }}
+          TRONGRID_KEY: ${{ secrets.TRONGRID_KEY }}

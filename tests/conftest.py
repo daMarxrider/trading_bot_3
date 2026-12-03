@@ -15,13 +15,15 @@ import pytest
 
 def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
+    parser.addoption("--contract", action="store_true",
+                     help="also run the contract tests that call the real block explorers (#312)")
     parser.addoption("--network", action="store_true",
                      help="also run the contract tests of the real lookup sources (online)")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked ``slow`` only run with ``--slow``, ``network`` ones with ``--network``."""
-    for mark, option in (("slow", "--slow"), ("network", "--network")):
+    """Tests marked ``slow`` only run with ``--slow``, ``contract`` with ``--contract``, ``network`` with ``--network``."""
+    for mark, option in (("slow", "--slow"), ("contract", "--contract"), ("network", "--network")):
         if config.getoption(option):
             continue
         skip = pytest.mark.skip(reason=f"{mark}: run with {option}")
