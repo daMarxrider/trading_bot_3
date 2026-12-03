@@ -80,3 +80,17 @@ def test_a_perpetual_contract_is_one_symbol_not_a_ratio():
 
 def test_the_process_wide_resolver_is_reset_between_tests():
     assert NAMES.name("SAP.DE") == ""
+
+
+def test_a_currency_is_asked_for_once_and_an_empty_answer_is_not_kept(tmp_path, monkeypatch):
+    from tradebot import symbols
+
+    monkeypatch.setattr(symbols, "_symbols_dir", lambda: tmp_path)
+    asked: list[str] = []
+
+    def fetch(symbol):
+        asked.append(symbol)
+        return {"ABC.DE": "EUR"}.get(symbol, "")
+
+    got = [symbols.kept_currency(s, fetch) for s in ("ABC.DE", "ABC.DE", "NOPE", "NOPE")]
+    assert got == ["EUR", "EUR", "", ""] and asked == ["ABC.DE", "NOPE", "NOPE"]

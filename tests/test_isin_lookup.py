@@ -94,6 +94,35 @@ def test_a_failing_wider_source_is_logged_and_the_others_still_count(tmp_path, m
     assert "Yahoo search failed" in caplog.text
 
 
+def test_an_isin_nothing_knows_is_left_alone_for_a_week(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    asked: list[str] = []
+
+    def lookup():
+        return isin_mod.resolve([A], figi=lambda ids: asked.extend(ids) or {},
+                                search=lambda i: [], span=lambda s: None, priced=lambda s: False,
+                                wikidata=lambda i: [])
+
+    assert lookup() == {} and lookup() == {} and asked == [A], "the second time asks nothing"
+    later = isin_mod.time.time() + isin_mod.MISS_AGE + 1
+    monkeypatch.setattr(isin_mod.time, "time", lambda: later)
+    lookup()
+    assert asked == [A, A], "after a week it is looked up again"
+
+
+def test_a_search_that_failed_is_not_remembered_as_a_miss(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    asked: list[str] = []
+
+    def down(isin):
+        raise ConnectionError("offline")
+
+    for _ in range(2):
+        assert isin_mod.resolve([A], figi=lambda ids: asked.extend(ids) or {}, search=down,
+                                span=lambda s: None, priced=lambda s: False) == {}
+    assert asked == [A, A]
+
+
 def test_openfigi_tickers_are_spelled_as_yahoo_does():
     assert isin_mod.euro_candidates([("GY", "BRK/B")]) == ["BRK-B.DE"]
     got = isin_mod.home_candidates([("MM", "WOLF*"), ("GY", "X"), ("US", "WOLF"), ("LN", "WOLF")])

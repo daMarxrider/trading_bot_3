@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 import gc
+import os
+
+# Forced, not setdefault: a shell that exports QT_QPA_PLATFORM (a Wayland session does) would
+# make the GUI tests open real windows, and the compositor's "application not responding"
+# dialog fires whenever one blocks the event loop. conftest loads before any Qt import.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import numpy as np
 import pandas as pd
@@ -92,6 +98,7 @@ def _no_symbol_name_lookups(monkeypatch):
         raise ConnectionError("network disabled in tests")
 
     monkeypatch.setattr(tradebot.symbols, "yahoo_search_http", offline)
+    monkeypatch.setattr(tradebot.symbols, "yahoo_chart_name", offline)
     from tradebot.names import NAMES
 
     tradebot.symbols.symbol_name.cache_clear()
@@ -116,7 +123,8 @@ def assert_usable(widget, touch: bool = False):
     text = widget.text() if hasattr(widget, "text") else ""
     icon_only = getattr(widget, "toolButtonStyle", lambda: None)() == Qt.ToolButtonStyle.ToolButtonIconOnly
     if text and not icon_only:  # the label is not cut
-        assert widget.fontMetrics().horizontalAdvance(text.replace("&&", "&")) <= widget.width(), f"{widget!r} cuts {text!r}"
+        shown = text.replace("&&", "&")
+        assert widget.fontMetrics().horizontalAdvance(shown) <= widget.width(), f"{widget!r} cuts {text!r}"
     if hasattr(widget, "iconSize") and not widget.icon().isNull():  # nor the icon
         assert widget.iconSize().width() <= widget.width() and widget.iconSize().height() <= widget.height()
     least = MIN_TOUCH_TARGET if touch else MIN_TARGET

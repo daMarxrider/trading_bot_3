@@ -142,7 +142,7 @@ actual fun rememberAppVersion(): String {
 @Composable
 actual fun rememberKeyValueStore(): KeyValueStore {
     val context = LocalContext.current
-    return remember(context) { PreferencesStore(context) }
+    return remember(context) { appStore(context) }
 }
 
 @Composable

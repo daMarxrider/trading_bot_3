@@ -714,6 +714,29 @@ TOTAL_RETURN_TIP = ("What the portfolio has made since the first purchase, as Sc
                     "gains need the dated transactions (Transactions CSV in Settings, Brokers).")
 
 
+def _analysis_inputs(brokers: list[str], engine, journal_factory) -> dict:
+    """What an analysis reads before it computes anything (blocking): the export's account, the fills, how far
+    back the prices go, the price rules and an empty memo of the closes."""
+    from tradebot.config import load_config
+    from tradebot.portfolio_account import load_account, price_rules
+
+    account = load_account(brokers, engine)  # the export's trades, transfers and cash (#309)
+    if account:
+        for sym, text in account.names.items():
+            NAMES.remember(sym, text)  # the export's own description beats a lookup (#310)
+    j = journal_factory()
+    fills = account.fills if account else j.fills("real")
+    j.close()
+    first = min((pd.Timestamp(f["time"]) for f in fills), default=None)
+    since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=365)
+    if first is not None:
+        first = first.tz_localize("UTC") if first.tzinfo is None else first
+        since = min(since, first - pd.Timedelta(days=5))
+    by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
+    rules = price_rules(engine, account.names, by_coin) if account else None
+    return {"account": account, "fills": fills, "since": since, "rules": rules, "closes": {}}
+
+
 class PortfolioView(QWidget):
     open_symbol = pyqtSignal(str)
     status = pyqtSignal(str)
@@ -724,6 +747,7 @@ class PortfolioView(QWidget):
         self.engine, self.themes = engine, themes
         self._journal_factory = journal_factory
         self._pf = None  # the last loaded PortfolioSummary, input of the analytics (#169)
+        self._inputs: dict = {}  # what the last analysis read, kept for a period change (#324)
         self.checks = {name: QCheckBox(name) for name in BROKERS.names()}
         self.checks.get("scalable", next(iter(self.checks.values()))).setChecked(True)
         load = QPushButton("Load portfolio")
@@ -860,7 +884,8 @@ class PortfolioView(QWidget):
         if symbol:
             request_names([symbol])
 
-    def analyze(self):
+    def analyze(self, *, reuse: bool = False):
+        """``reuse`` keeps what the last analysis of this portfolio and these brokers read."""
         from tradebot.portfolio_analytics import analyse, parse_targets
 
         if self._pf is None:
@@ -879,29 +904,26 @@ class PortfolioView(QWidget):
         brokers = [n for n, cb in self.checks.items() if cb.isChecked()]
         self.status.emit("analysing the portfolio …")
 
+        key = (tuple(brokers), id(pf), self.wallet_check.isChecked())
+        kept = self._inputs if reuse and self._inputs.get("key") == key else {}
+
         def work():
-            from tradebot.config import load_config
-            from tradebot.portfolio_account import load_account, price_rules
+            inputs = kept or {"key": key, **_analysis_inputs(brokers, engine, factory)}
+            account, closes = inputs["account"], inputs["closes"]
 
-            account = load_account(brokers, engine)  # the export's trades, transfers and cash (#309)
-            for sym, text in account.names.items():
-                NAMES.remember(sym, text)  # the export's own description beats a lookup (#310)
-            j = factory()
-            fills = account.fills if account else j.fills("real")
-            j.close()
-            first = min((pd.Timestamp(f["time"]) for f in fills), default=None)
-            since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=365)
-            if first is not None:
-                first = first.tz_localize("UTC") if first.tzinfo is None else first
-                since = min(since, first - pd.Timedelta(days=5))
-            def raw_close(sym):
-                return engine.get_ohlc(sym, "1d", start=since)["close"]
+            def close(sym):
+                if sym not in closes:
+                    closes[sym] = engine.get_ohlc(sym, "1d", start=inputs["since"])["close"]
+                return closes[sym]
 
-            fills, close = self._with_wallets(list(fills), raw_close)  # #312
-            by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
-            return analyse(close, pf, fills, bench, targets, period=period, moves=account.moves or None,
-                           cash=account.cash if account else None,
-                           rules=price_rules(engine, account.names, by_coin) if account else None)
+            if "priced" not in inputs:  # the wallets are asked once too (#312)
+                inputs["priced"] = self._with_wallets(list(inputs["fills"]), close)
+            fills, priced = inputs["priced"]
+            out = analyse(priced, pf, fills, bench, targets, period=period,
+                          moves=account.moves or None if account else None,
+                          cash=account.cash if account else None, rules=inputs["rules"])
+            self._inputs = inputs
+            return out
 
         run_async(work, self.show_analytics, lambda e: self.status.emit(f"analysis failed: {e}"))
 
@@ -924,7 +946,7 @@ class PortfolioView(QWidget):
 
     def _period_changed(self, _index: int):
         if self._pf is not None and self._last_analysis is not None:
-            self.analyze()
+            self.analyze(reuse=True)
 
     def _view_changed(self, _index: int):
         if self._last_analysis is not None:

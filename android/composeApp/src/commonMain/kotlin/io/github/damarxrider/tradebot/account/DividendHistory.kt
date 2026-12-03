@@ -107,8 +107,7 @@ internal fun HistoryView(state: PortfolioState) {
         )
         return
     }
-    val tickers = state.tickersOf(changes.map { it.isin }.distinct())
-    val ents = entitlements(changes, tickers, state.historySnapshots, state.today())
+    val ents = state.historyEntitlements()
     val rows = history(ents, state.distributions)
     SubHeader(
         "Dividends by year",
@@ -131,7 +130,7 @@ internal fun HistoryView(state: PortfolioState) {
             }
         }
     }
-    val missing = unresolved(changes, tickers, state.historySnapshots)
+    val missing = state.historyUnresolved()
     Text(
         "Entitled: Yahoo's dividend per share times the shares held the day before each ex-date, gross, in the listing's currency, sold securities included. Received: what the broker booked." +
             if (missing.isEmpty()) "" else " No dividend data for ${missing.joinToString()}: counted by what was received only.",

@@ -104,6 +104,40 @@ class PortfolioState(
     /** The history's share changes: the import's and the journal's live stock fills (#277), oldest first. */
     val historyChanges: List<ShareChange> get() = (shareChanges + journalChanges(journal.fills("live"))).sortedBy { it.day }
 
+    /** The entitlements of the positions sold out long ago that were computed before and still hold (#322). */
+    private fun keptClosed(): Map<String, List<Entitlement>> {
+        val changes = historyChanges
+        val tickers = tickersOf(changes.map { it.isin }.distinct())
+        return ClosedPositions.closed(changes, today()).mapNotNull { isin ->
+            tickers[isin]?.let { t -> ClosedPositions.read(store, changes, isin, t)?.let { isin to it } }
+        }.toMap()
+    }
+
+    /** Keeps the entitlements of every closed position that has dividend data now and wasn't kept yet. */
+    private fun keepClosed(alreadyKept: Set<String>) {
+        val changes = historyChanges
+        val tickers = tickersOf(changes.map { it.isin }.distinct())
+        for (isin in ClosedPositions.closed(changes, today()) - alreadyKept) {
+            val ents = entitlements(changes.filter { it.isin == isin }, tickers, historySnapshots, today())
+            tickers[isin]?.let { ClosedPositions.write(store, changes, isin, it, ents) }
+        }
+    }
+
+    /** Every dividend the shares held on its ex-date were entitled to: the kept ones of closed positions, the rest from the snapshots. */
+    fun historyEntitlements(): List<Entitlement> {
+        val changes = historyChanges
+        val kept = keptClosed()
+        val live = entitlements(changes.filter { it.isin !in kept }, tickersOf(changes.map { it.isin }.distinct()), historySnapshots, today())
+        return (live + kept.values.flatten()).sortedWith(compareBy({ it.day }, { it.symbol }))
+    }
+
+    /** Securities whose dividends can't be looked up; a closed position with kept dividends is known. */
+    fun historyUnresolved(): List<String> {
+        val changes = historyChanges
+        val kept = keptClosed().keys
+        return unresolved(changes.filter { it.isin !in kept }, tickersOf(changes.map { it.isin }.distinct()), historySnapshots)
+    }
+
     /** ISIN -> ticker, as the import found or the user typed them; a journal symbol is its own ticker. */
     fun tickersOf(isins: Collection<String>): Map<String, String> {
         val journalSymbols = journalChanges(journal.fills("live")).map { it.isin }.toSet()
@@ -255,10 +289,13 @@ class PortfolioState(
                 s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
                     .map { sym -> async { sym to f.load(sym) } }.awaitAll().toMap() // cached a day: loaded above for the dividends
             }
-            val held = tickersOf(historyChanges.map { it.isin }.distinct()).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
+            val kept = keptClosed()
+            // a position sold out long ago has its dividends kept: no request for its ticker (#322)
+            val held = tickersOf(historyChanges.map { it.isin }.distinct().filter { it !in kept }).values.filter { io.github.damarxrider.tradebot.data.FundamentalsParser.supported(it) }.distinct()
             historySnapshots = if (f == null) emptyMap() else coroutineScope {
                 held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
             }
+            keepClosed(kept.keys)
             sync = syncs
             if (brokerFilter != null && s.holdings.none { it.broker == brokerFilter }) brokerFilter = null
         } finally {
@@ -266,8 +303,10 @@ class PortfolioState(
         }
     }
 
+    private val settled = io.github.damarxrider.tradebot.data.SettledCloses(store) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+
     private suspend fun dailyCloses(symbol: String): Closes? = try {
-        market.history(symbol, Timeframe.D1, 1500).map { it.time to it.close }
+        settled.load(symbol, 1500, market)
     } catch (e: MarketDataException) {
         null
     }
@@ -277,6 +316,10 @@ class PortfolioState(
      * transfers and the cash account, #309), else from the journal's fills.
      */
     suspend fun analyse() {
+        val key = analysisKey()
+        val at = now()
+        if (key == analysedKey && perf != null && at - analysedAt < ANALYSIS_FRESH_MS) return // reopening the tab: nothing changed (#324)
+        analysedKey = null
         perfError = null
         val events = ledger
         val tickers = if (events.isEmpty()) emptyMap() else tickersOf(events.map { it.isin }.filter { it.isNotEmpty() }.distinct())
@@ -288,7 +331,7 @@ class PortfolioState(
         val rules = account?.let {
             val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
             val currencies = HashMap<String, String>()
-            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = fundamentals?.let { f -> runCatching { f.load(s).fundamentals.currency }.getOrDefault("") }.orEmpty() }
+            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = currencyOf(s) }
             val rates = HashMap<String, Closes?>()
             PriceRules(
                 currencyOf = { currencies[it].orEmpty() },
@@ -323,7 +366,27 @@ class PortfolioState(
             val total = held.values.sumOf { it.value }
             riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
         } else null
+        analysedKey = key
+        analysedAt = at
     }
+
+    /** A listing's currency never changes: kept as `cur.<symbol>` once known, instead of loading its fundamentals each time (#324). */
+    private suspend fun currencyOf(symbol: String): String {
+        store.get(CURRENCY_KEY + symbol)?.takeIf { it.isNotBlank() }?.let { return it }
+        val found = fundamentals?.let { f -> runCatching { f.load(symbol).fundamentals.currency }.getOrDefault("") }.orEmpty()
+        if (found.isNotBlank()) store.put(CURRENCY_KEY + symbol, found)
+        return found
+    }
+
+    private var analysedKey: Int? = null
+    private var analysedAt = 0L
+
+    /** What the analysis is built from; the same key within [ANALYSIS_FRESH_MS] means the result still stands (#324). */
+    private fun analysisKey(): Int = listOf(
+        benchmark, ledger, journal.fills("real").size, journal.fills("live").size,
+        summary?.holdings.orEmpty().map { it.symbol to it.quantity },
+        store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS),
+    ).hashCode()
 
     /** The rebalancing plan for the typed targets, or null. */
     fun rebalancePlan(tolerance: Double = 0.0): List<RebalanceRow>? {
@@ -335,6 +398,10 @@ class PortfolioState(
     }
 
     companion object {
+        /** The last analysis is reused this long when its inputs are unchanged. */
+        const val CURRENCY_KEY = "cur."
+        const val ANALYSIS_FRESH_MS = 10 * 60_000L
+
         const val KEY_BENCH = "portfolio.benchmark"
         const val KEY_TARGETS = "portfolio.targets"
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"

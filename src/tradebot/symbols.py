@@ -203,11 +203,13 @@ NAME_MAX_AGE = 30 * 86400.0  #: instrument names rarely change
 
 
 @lru_cache(maxsize=256)
-def symbol_name(symbol: str, search: Callable[[str], list[SymbolMatch]] | None = None) -> str | None:
+def symbol_name(symbol: str, search: Callable[[str], list[SymbolMatch]] | None = None,
+                chart: Callable[[str], str | None] | None = None) -> str | None:
     """Full name for a chart title: ``AAPL`` -> ``Apple Inc.``, ``BTC/USDT`` -> ``Bitcoin / TetherUS``.
 
     None when Yahoo doesn't know it (or is unreachable); callers then keep showing the ticker. Slow: network,
-    unless the disk cache has it (found names only, for 30 days).
+    unless the disk cache has it (found names only, for 30 days). Yahoo's search never lists many listings
+    (Frankfurt ``VGWL.F`` and the like), so a ticker it can't find is named by its chart's metadata (#320).
     """
     if split_pair(symbol):
         return None  # a ratio has no name of its own; callers show "A ÷ B"
@@ -217,6 +219,8 @@ def symbol_name(symbol: str, search: Callable[[str], list[SymbolMatch]] | None =
     if hit and time.time() - hit[0] <= NAME_MAX_AGE:
         return hit[1]
     name = _lookup_name(symbol, search or yahoo_search_http)
+    if not name and "/" not in symbol:
+        name = _chart_name(symbol, chart or yahoo_chart_name)
     if name and cache:
         names = _read_json(cache / "names.json")  # re-read: another lookup may have written meanwhile
         names[symbol] = [time.time(), name]
@@ -241,6 +245,28 @@ def _exact_name(ticker: str, search) -> str | None:
         log.debug("name lookup for %s failed: %s", ticker, exc)
         return None
     return next((m.name for m in matches if m.symbol.upper() == ticker.upper() and m.name), None)
+
+
+def yahoo_chart_name(symbol: str, timeout: float = 3.0) -> str | None:
+    """The name in the metadata of ``symbol``'s chart: known for every listing that has prices, also the
+    ones Yahoo's search leaves out. The long name, else the (abbreviated) short one."""
+    import requests
+
+    resp = requests.get(f"https://query2.finance.yahoo.com/v8/finance/chart/{symbol}",
+                        params={"range": "1d", "interval": "1d"}, headers={"User-Agent": "Mozilla/5.0"},
+                        timeout=timeout)
+    resp.raise_for_status()
+    result = (resp.json().get("chart") or {}).get("result") or []
+    meta = result[0].get("meta") or {} if result else {}
+    return meta.get("longName") or meta.get("shortName") or None
+
+
+def _chart_name(ticker: str, chart) -> str | None:
+    try:
+        return chart(ticker)
+    except Exception as exc:  # offline or no chart: no name, not an error
+        log.debug("chart name lookup for %s failed: %s", ticker, exc)
+        return None
 
 
 def _crypto_name(asset: str, search) -> str | None:
@@ -623,6 +649,20 @@ def _symbols_dir() -> Path | None:
 
     cache = DiskCache.from_config()
     return cache.symbols_dir if cache else None
+
+
+def kept_currency(symbol: str, fetch: Callable[[str], str]) -> str:
+    """``fetch(symbol)``'s quote currency, kept in the cache folder: a listing never changes its currency,
+    so it is asked for once (#324). An empty answer is not kept."""
+    cache = _symbols_dir()
+    path = cache / "currencies.json" if cache else None
+    hit = _read_json(path).get(symbol) if path else None
+    if hit:
+        return hit
+    found = fetch(symbol)
+    if found and path:
+        _write_json(path, {**_read_json(path), symbol: found})
+    return found
 
 
 def _read_json(path: Path) -> dict:

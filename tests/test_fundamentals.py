@@ -249,3 +249,26 @@ def test_cli_fundamentals_command(monkeypatch):
     monkeypatch.setattr(fund, "fetch_raw", counting())
     out = CliRunner().invoke(app, ["fundamentals", "ACME", "BTC/USDT"]).output
     assert "12.5" in out and "Split 4:1" in out and "no fundamentals for crypto" in out
+
+
+def test_cached_dividends_come_from_the_snapshot_without_asking_yahoo(monkeypatch):
+    """The portfolio's dividend figures are the fundamentals cache's: no extra request per stock (#324)."""
+    from datetime import date, timedelta
+
+    from tradebot.portfolio import DividendInfo, cached_dividends
+
+    today = date.today()
+    events = [fund.Event(today - timedelta(days=400), "dividend", "old", 1.0),
+              fund.Event(today - timedelta(days=100), "dividend", "recent", 0.5),
+              fund.Event(today - timedelta(days=10), "dividend", "recent", 0.5),
+              fund.Event(today + timedelta(days=5), "earnings", "Earnings")]
+    snaps = {"PAY": fund.Snapshot("PAY", fund.Fundamentals(dividend_rate=1.5), events, 1.0),
+             "OLD": fund.Snapshot("OLD", fund.Fundamentals(), events, 1.0),  # no rate cached yet: trailing
+             "BAD": fund.Snapshot("BAD", error="down")}
+    monkeypatch.setattr(fund, "load", lambda s, **k: snaps[s])
+    assert cached_dividends("PAY") == DividendInfo(1.5, 1.0)
+    assert cached_dividends("OLD") == DividendInfo(1.0, 1.0)
+    assert cached_dividends("BTC/USDT") == DividendInfo(0.0, 0.0)
+    with pytest.raises(RuntimeError):
+        cached_dividends("BAD")
+

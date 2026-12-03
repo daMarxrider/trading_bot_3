@@ -69,6 +69,16 @@ class YahooClient(
         }
     }
 
+    /** The long name, else the short one, in the chart's metadata; null when Yahoo has no chart for [symbol]. */
+    suspend fun name(symbol: String): String? {
+        val meta = try {
+            chart(symbol, "1d", "1d")["meta"]?.obj
+        } catch (e: MarketDataException) {
+            return null
+        }
+        return meta?.str("longName")?.takeIf { it.isNotBlank() } ?: meta?.str("shortName")?.takeIf { it.isNotBlank() }
+    }
+
     /** Whether [symbol] paid a dividend in the last year (chart events); null when Yahoo has no chart for it. */
     suspend fun paidDividends(symbol: String): Boolean? {
         val url: Url = URLBuilder(chartUrl).apply {
