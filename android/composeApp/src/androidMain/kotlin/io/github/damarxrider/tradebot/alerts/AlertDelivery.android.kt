@@ -108,7 +108,7 @@ class AlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         if (!notificationsAllowed(applicationContext)) return Result.success() // keep alerts armed until allowed
         val http = createHttpClient()
         try {
-            val prefs = PreferencesStore(applicationContext)
+            val prefs = io.github.damarxrider.tradebot.appStore(applicationContext)
             io.github.damarxrider.tradebot.scripts.ScriptStore.ensureLoaded(prefs) // alerts may use script indicators
             val store = AlertStore(prefs)
             val fired = AlertRunLock.withLock { store.runDue(createMarketData(http), System.currentTimeMillis()) }

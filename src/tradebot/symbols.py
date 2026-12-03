@@ -651,6 +651,20 @@ def _symbols_dir() -> Path | None:
     return cache.symbols_dir if cache else None
 
 
+def kept_currency(symbol: str, fetch: Callable[[str], str]) -> str:
+    """``fetch(symbol)``'s quote currency, kept in the cache folder: a listing never changes its currency,
+    so it is asked for once (#324). An empty answer is not kept."""
+    cache = _symbols_dir()
+    path = cache / "currencies.json" if cache else None
+    hit = _read_json(path).get(symbol) if path else None
+    if hit:
+        return hit
+    found = fetch(symbol)
+    if found and path:
+        _write_json(path, {**_read_json(path), symbol: found})
+    return found
+
+
 def _read_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

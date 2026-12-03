@@ -42,6 +42,7 @@ class CachedMarketData(
     clock: () -> Long = monotonicClock(),
 ) : MarketData {
     private val candles = TtlCache<Pair<String, Timeframe>, List<Candle>>(CANDLES_TTL_MS, clock, maxEntries = 32)
+    private val histories = TtlCache<Triple<String, Timeframe, Int>, List<Candle>>(HISTORY_TTL_MS, clock, maxEntries = 12)
     private val quotes = TtlCache<String, Quote>(QUOTES_TTL_MS, clock)
     private val books = TtlCache<String, OrderBook>(BOOK_TTL_MS, clock, maxEntries = 8)
     private val searches = TtlCache<String, List<SymbolInfo>>(SEARCH_TTL_MS, clock, maxEntries = 64)
@@ -49,6 +50,7 @@ class CachedMarketData(
     /** Forgets every cached answer (Settings → Cached data). */
     suspend fun clear() {
         candles.clear()
+        histories.clear()
         quotes.clear()
         books.clear()
         searches.clear()
@@ -60,9 +62,12 @@ class CachedMarketData(
     /** Never cached: Live mode wants the market now. */
     override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = delegate.latest(symbol, timeframe)
 
-    /** Not cached: a long history is fetched once per backtest, and holding it would cost memory for little. */
+    /**
+     * Kept for [HISTORY_TTL_MS] and only a dozen of them: running a backtest, an evolve or a basket again on the same
+     * symbols (changing a parameter) doesn't download thousands of bars again (#324).
+     */
     override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> =
-        delegate.history(symbol, timeframe, bars)
+        histories.getOrLoad(Triple(symbol, timeframe, bars)) { delegate.history(symbol, timeframe, bars) }
 
     /** Only the symbols without a fresh quote go to [delegate]. */
     override suspend fun quotes(symbols: List<String>): Map<String, Quote> {
@@ -94,6 +99,7 @@ class CachedMarketData(
 
     companion object {
         const val CANDLES_TTL_MS = 20_000L
+        const val HISTORY_TTL_MS = 10 * 60_000L
         const val QUOTES_TTL_MS = 8_000L
         const val BOOK_TTL_MS = 2_000L
         const val SEARCH_TTL_MS = 5 * 60_000L

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.data
 
+import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.news.NewsRepository
 import io.github.damarxrider.tradebot.news.Sentiment
 import io.ktor.client.HttpClient
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.appendPathSegments
+import kotlin.time.Clock
 
 /**
  * Crypto market data for the indicators that read it (desktop #166 / #167, src/tradebot/data/market.py): funding rate
@@ -19,6 +21,9 @@ class MarketExtras(
     private val news: NewsRepository?,
     clock: () -> Long = monotonicClock(),
     private val futuresUrl: String = "https://fapi.binance.com",
+    /** Keeps the long histories (funding, Fear & Greed, on-chain) across starts, as the desktop's `market/` cache (#324). */
+    private val store: KeyValueStore? = null,
+    private val wallClock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     /** One column: how stale a value may get and when a value stamped t becomes known (t + lag). */
     data class Source(val maxAge: Long, val lag: Long, val cryptoOnly: Boolean = true)
@@ -43,7 +48,7 @@ class MarketExtras(
                 val start = times.first() - 2 * src.maxAge
                 val end = times.last() + step
                 val key = "$column|${if (column == "fear_greed") "all" else symbol}|${bucket?.first.orEmpty()}"
-                val values = cache.getOrLoad(key) { download(column, symbol, start, end, bucket?.first) }
+                val values = cache.getOrLoad(key) { kept(key, column, symbol, start, end, bucket?.first) }
                 val lag = bucket?.second ?: src.lag // an open interest bucket is known when it ends
                 out[column] = align(values, times, lag, src.maxAge)
             } catch (e: MarketDataException) {
@@ -51,6 +56,36 @@ class MarketExtras(
             }
         }
         return out to errors
+    }
+
+    /** A series as kept in the store: from when it was asked for, when it was last topped up, and the values. */
+    private class Series(val from: Long, val fetched: Long, val rows: List<Pair<Long, Double>>)
+
+    /**
+     * [download], topping up the kept series when [column] has a history whose past doesn't change: only the days since
+     * its last value are asked for, at most once an hour. Everything else is downloaded as before.
+     */
+    private suspend fun kept(key: String, column: String, symbol: String, start: Long, end: Long, bucket: String?): List<Pair<Long, Double>> {
+        val st = store
+        if (st == null || column in UNKEPT) return download(column, symbol, start, end, bucket)
+        val now = wallClock()
+        val old = read(st, key)?.takeIf { it.from <= start }
+        if (old != null && now - old.fetched < KEPT_FRESH_MS) return old.rows
+        val fresh = download(column, symbol, old?.rows?.last()?.first ?: start, maxOf(end, now), bucket)
+        val rows = if (old == null) fresh else (old.rows.toMap() + fresh.toMap()).toList().sortedBy { it.first }
+        // the Fear & Greed index always comes whole, so it covers any start
+        val from = if (column == "fear_greed") Long.MIN_VALUE else old?.from ?: start
+        st.put(KEY + key, "$from;$now;" + rows.joinToString(";") { "${it.first},${it.second}" })
+        return rows
+    }
+
+    private fun read(st: KeyValueStore, key: String): Series? = try {
+        st.get(KEY + key)?.split(';')?.let { parts ->
+            val rows = parts.drop(2).map { p -> p.substringBefore(',').toLong() to p.substringAfter(',').toDouble() }
+            if (rows.isEmpty()) null else Series(parts[0].toLong(), parts[1].toLong(), rows)
+        }
+    } catch (e: RuntimeException) {
+        null // unreadable: download it again
     }
 
     private suspend fun download(column: String, symbol: String, start: Long, end: Long, bucket: String?): List<Pair<Long, Double>> = when (column) {
@@ -177,6 +212,11 @@ class MarketExtras(
         const val SOURCE = "Binance futures"
         const val FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=0&format=json"
         const val COINMETRICS_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
+        const val KEY = "extra."
+        const val KEPT_FRESH_MS = 3_600_000L
+
+        /** Open interest reaches back 30 days only and headlines change by the minute: not kept. */
+        private val UNKEPT = setOf("open_interest", "news_sentiment")
         const val FRESH_MS = 300_000L
         private const val HOUR = 3_600_000L
         private const val DAY = 24 * HOUR

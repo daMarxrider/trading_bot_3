@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 import urllib.request
 from collections.abc import Callable, Iterable
 from datetime import date, timedelta
@@ -265,6 +266,41 @@ def _cache() -> dict[str, str]:
         return {}
 
 
+#: an ISIN no source knows (a warrant, a delisted line) is looked up again only after this long
+MISS_AGE = 7 * 86400.0
+
+
+def _misses_path():
+    return os_cache_dir() / "isin_misses.json"
+
+
+def _recent_misses() -> dict[str, float]:
+    try:
+        kept = json.loads(_misses_path().read_text(encoding="utf-8"))
+        return {i: t for i, t in kept.items() if time.time() - t < MISS_AGE}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def _save(path, data: dict, what: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError as exc:
+        log.debug("could not cache %s: %s", what, exc)
+
+
+def _clean_search(search: Callable[[str], list[str]], failed: set[str]) -> Callable[[str], list[str]]:
+    """``search``, noting in ``failed`` the ISINs whose search raised: those are no proven miss."""
+    def run(isin: str):
+        try:
+            return search(isin)
+        except Exception:
+            failed.add(isin)
+            raise
+    return run
+
+
 def related_group(isin: str, related: dict[str, list[str]]) -> list[str]:
     """``isin`` and the ISINs of the same security by corporate actions (transitively), itself
     first, then in the order found."""
@@ -325,8 +361,10 @@ def resolve(isins: Iterable[str], known: dict[str, str] | None = None,
     ISINs (the same security before or after a corporate action, #314), widened when none reaches
     back: Yahoo's search, the home exchanges, Wikidata. Without any history, the first euro
     listing Yahoo prices, then Yahoo's first search result. An ISIN nothing is found for is left
-    out; a lookup that fails is logged and left out."""
-    search = search or yahoo_search
+    out; a lookup that fails is logged and left out. An ISIN OpenFIGI doesn't list and the search
+    cleanly finds nothing for is left alone for :data:`MISS_AGE` (#324)."""
+    failed: set[str] = set()
+    search = _clean_search(search or yahoo_search, failed)
     figi = figi or openfigi_listings
     priced = priced or yahoo_priced
     wikidata = wikidata or wikidata_symbols
@@ -341,12 +379,14 @@ def resolve(isins: Iterable[str], known: dict[str, str] | None = None,
 
     cache, out, found = _cache(), {}, {}
     isins = list(dict.fromkeys(isins))
-    todo = [i for i in isins if not ((known or {}).get(i) or cache.get(i) or crypto_ticker(i))]
+    misses, missed = _recent_misses(), {}
+    todo = [i for i in isins
+            if not ((known or {}).get(i) or cache.get(i) or crypto_ticker(i) or i in misses)]
     wanted = list(dict.fromkeys(g for i in todo for g in related_group(i, related)))
     listings = figi(wanted) if wanted else {}
     for isin in isins:
         ticker = (known or {}).get(isin) or cache.get(isin) or crypto_ticker(isin)
-        if not ticker:
+        if not ticker and isin not in misses:
             when = first_trade.get(isin) or date.today() - timedelta(days=30)
             ticker, euro, searched = _pick_for(when, related_group(isin, related), listings,
                                                _Lookups(memo_span, search, wikidata))
@@ -354,13 +394,14 @@ def resolve(isins: Iterable[str], known: dict[str, str] | None = None,
                       or pick_listing(searched))
             if ticker:
                 found[isin] = ticker
+            else:
+                group = related_group(isin, related)
+                if not (any(listings.get(g) for g in group) or failed.intersection(group)):
+                    missed[isin] = time.time()
         if ticker:
             out[isin] = ticker
     if found:
-        try:
-            p = _path()
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps({**cache, **found}, indent=1), encoding="utf-8")
-        except OSError as exc:
-            log.debug("could not cache the ISIN tickers: %s", exc)
+        _save(_path(), {**cache, **found}, "the ISIN tickers")
+    if missed:
+        _save(_misses_path(), {**misses, **missed}, "the unknown ISINs")
     return out

@@ -126,7 +126,7 @@ fun App(
         EventSources(
             FundamentalsClient(http, store, wallClock),
             EconCalendar(http, store, wallClock),
-            MarketExtras(http, NewsService.repository),
+            MarketExtras(http, NewsService.repository, store = store),
         )
     }
     val screener = remember(markets) { ScreenerState(markets.market) }

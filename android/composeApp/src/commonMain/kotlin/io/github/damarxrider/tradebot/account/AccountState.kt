@@ -316,6 +316,10 @@ class PortfolioState(
      * transfers and the cash account, #309), else from the journal's fills.
      */
     suspend fun analyse() {
+        val key = analysisKey()
+        val at = now()
+        if (key == analysedKey && perf != null && at - analysedAt < ANALYSIS_FRESH_MS) return // reopening the tab: nothing changed (#324)
+        analysedKey = null
         perfError = null
         val events = ledger
         val tickers = if (events.isEmpty()) emptyMap() else tickersOf(events.map { it.isin }.filter { it.isNotEmpty() }.distinct())
@@ -327,7 +331,7 @@ class PortfolioState(
         val rules = account?.let {
             val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
             val currencies = HashMap<String, String>()
-            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = fundamentals?.let { f -> runCatching { f.load(s).fundamentals.currency }.getOrDefault("") }.orEmpty() }
+            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = currencyOf(s) }
             val rates = HashMap<String, Closes?>()
             PriceRules(
                 currencyOf = { currencies[it].orEmpty() },
@@ -362,7 +366,27 @@ class PortfolioState(
             val total = held.values.sumOf { it.value }
             riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
         } else null
+        analysedKey = key
+        analysedAt = at
     }
+
+    /** A listing's currency never changes: kept as `cur.<symbol>` once known, instead of loading its fundamentals each time (#324). */
+    private suspend fun currencyOf(symbol: String): String {
+        store.get(CURRENCY_KEY + symbol)?.takeIf { it.isNotBlank() }?.let { return it }
+        val found = fundamentals?.let { f -> runCatching { f.load(symbol).fundamentals.currency }.getOrDefault("") }.orEmpty()
+        if (found.isNotBlank()) store.put(CURRENCY_KEY + symbol, found)
+        return found
+    }
+
+    private var analysedKey: Int? = null
+    private var analysedAt = 0L
+
+    /** What the analysis is built from; the same key within [ANALYSIS_FRESH_MS] means the result still stands (#324). */
+    private fun analysisKey(): Int = listOf(
+        benchmark, ledger, journal.fills("real").size, journal.fills("live").size,
+        summary?.holdings.orEmpty().map { it.symbol to it.quantity },
+        store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS),
+    ).hashCode()
 
     /** The rebalancing plan for the typed targets, or null. */
     fun rebalancePlan(tolerance: Double = 0.0): List<RebalanceRow>? {
@@ -374,6 +398,10 @@ class PortfolioState(
     }
 
     companion object {
+        /** The last analysis is reused this long when its inputs are unchanged. */
+        const val CURRENCY_KEY = "cur."
+        const val ANALYSIS_FRESH_MS = 10 * 60_000L
+
         const val KEY_BENCH = "portfolio.benchmark"
         const val KEY_TARGETS = "portfolio.targets"
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"

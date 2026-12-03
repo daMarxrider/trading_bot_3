@@ -71,12 +71,17 @@ def price_rules(engine, names: dict[str, str], by_coin: bool = False) -> PriceRu
     currencies: dict[str, str] = {}
     rates: dict[str, pd.Series | None] = {}
 
+    def ask(sym: str) -> str:
+        import yfinance as yf
+
+        return str(yf.Ticker(sym).fast_info.get("currency") or "")
+
     def currency_of(sym: str) -> str:
         if sym not in currencies:
             try:
-                import yfinance as yf
+                from tradebot.symbols import kept_currency
 
-                currencies[sym] = str(yf.Ticker(sym).fast_info.get("currency") or "")
+                currencies[sym] = kept_currency(sym, ask)
             except Exception as exc:  # an unknown symbol raises inside yfinance in several ways
                 log.debug("no currency for %s: %s", sym, exc)
                 currencies[sym] = ""
