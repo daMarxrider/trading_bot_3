@@ -50,6 +50,21 @@ the calendar grows while you use the app. A feed entry replaces the scheduled on
 `~` dates are rules, not announcements: a shutdown or holiday can move them. CPI dates have no rule and appear when
 the feed lists them.
 
+### The calendar page and a release's details
+
+The desktop's **Calendar** page (under Markets) and the Android Calendar tab list the releases with their actual
+value, forecast and surprise, filter them by kind (inflation, rates, jobs, growth) and show a countdown to the next
+high-impact one. Picking a release shows what it is and what it usually moves, its time in your zone and in UTC, the
+last releases, and how the charted symbol moved one hour and one day after earlier ones. **Show on chart** opens the
+chart at that time.
+
+- **Actual values** exist for US consumer prices, producer prices, payrolls, unemployment and hourly earnings (US
+  Bureau of Labor Statistics) and for euro-area inflation (Eurostat). Both are keyless. A past figure is the latest
+  one published, so later revisions are included. Other releases show none.
+- **Past forecasts** exist only for the weeks the app has seen the feed.
+- **Moves** need the time of earlier releases: those weeks, plus the jobs report rule and the Fed's decision days.
+  With a market closed at the release (a stock before the open), the move counts from the close before it.
+
 ### Dividend dates
 
 `--dividends` adds a second table with the dividend dates of the stocks in your watchlists, and of the holdings of

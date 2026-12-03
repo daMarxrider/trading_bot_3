@@ -161,6 +161,9 @@ class EconCalendar(private val http: HttpClient, private val store: KeyValueStor
         store.put(KEY_FETCHED, now().toString())
     }
 
+    /** Every feed event of the weeks the app has seen (no network). */
+    fun stored(): List<EconEvent> = read()
+
     suspend fun load(from: Long, to: Long, minImpact: String = "high"): List<EconEvent> {
         var cached = read()
         val fetched = store.get(KEY_FETCHED)?.toLongOrNull() ?: 0L

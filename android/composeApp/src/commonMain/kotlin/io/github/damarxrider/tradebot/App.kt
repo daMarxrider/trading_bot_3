@@ -35,6 +35,8 @@ import io.github.damarxrider.tradebot.backtest.BasketPage
 import io.github.damarxrider.tradebot.backtest.BasketState
 import io.github.damarxrider.tradebot.brokers.BrokerKeys
 import io.github.damarxrider.tradebot.calendar.CalendarPage
+import io.github.damarxrider.tradebot.data.Timeframe
+import io.github.damarxrider.tradebot.data.EconActuals
 import io.github.damarxrider.tradebot.calendar.CalendarState
 import io.github.damarxrider.tradebot.chart.ChartPage
 import io.github.damarxrider.tradebot.chart.ChartSettings
@@ -131,6 +133,11 @@ fun App(
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
+    LaunchedEffect(calendar, markets) {
+        calendar.actuals = EconActuals(http, store, { kotlin.time.Clock.System.now().toEpochMilliseconds() })
+        calendar.chartSymbol = { markets.symbol.symbol }
+        calendar.hourly = { markets.market.history(it, Timeframe.H1, 4400) }
+    }
     val universes = IndexUniverses + markets.watchlists.lists.map { Universe("watchlist:${it.name}", it.name, it.symbols, "watchlist") }
     val scanner = remember(markets, store) { ScannerState(markets.market, store) }
     val pairs = remember(markets) { PairsState(markets.market, markets.watchlists.lists.first().symbols) }
@@ -247,6 +254,9 @@ fun App(
                     Page.Calendar -> Readable(modifier) {
                         CalendarPage(calendar, it, onOpenAt = { symbol, day ->
                             markets.chartAt(markets.infoFor(symbol), day)
+                            openPage(Page.Chart)
+                        }, onShowOnChart = { time ->
+                            markets.chartRelease(time, wallNow())
                             openPage(Page.Chart)
                         })
                     }

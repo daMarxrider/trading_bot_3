@@ -158,6 +158,11 @@ def _write(events: list[EconEvent], fetched: float) -> None:
         log.debug("could not cache the economic calendar: %s", exc)
 
 
+def stored() -> list[EconEvent]:
+    """Every feed event of the weeks the app has seen (the cache file's; no network)."""
+    return _read()[0]
+
+
 def load(start=None, end=None, fetch: Callable[[], list[EconEvent]] | None = None, refresh: bool = False,
          min_impact: str = "low", max_age: float = CACHE_SECONDS) -> list[EconEvent]:
     """The events from ``start`` to ``end`` (dates or timestamps; default: a month back to three months ahead),
