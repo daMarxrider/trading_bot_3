@@ -76,6 +76,8 @@ actual fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
         doFinal(data)
     }
 
+actual fun sha256(data: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-256").digest(data)
+
 @Composable
 actual fun rememberAuthenticator(): Authenticator {
     val context = LocalContext.current
