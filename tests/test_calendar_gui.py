@@ -106,6 +106,18 @@ def test_the_page_fits(view, app, size):
     assert view.table.horizontalScrollBar().maximum() == 0 or size[0] < 1000
 
 
+def test_resizing_the_month_reuses_the_cells(view, app):
+    """Rebuilding the cell widgets on every resize piled them up and made restyling crawl (#330)."""
+    view.show()
+    view.month_button.click()
+    app.processEvents()
+    cells = [view.grid.table.cellWidget(0, c) for c in range(7)]
+    for width in (900, 1200, 1000, 1300):
+        view.resize(width, 700)
+        app.processEvents()
+    assert [view.grid.table.cellWidget(0, c) for c in range(7)] == cells
+
+
 def test_the_month_view_names_the_days_and_a_clicked_day_opens_a_card(view, app):
     view.resize(1248, 860)
     view.show()

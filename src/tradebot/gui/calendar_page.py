@@ -78,7 +78,7 @@ class CalendarView(QWidget):
         if settings and settings.get("calendar.view") == "month":
             self.month_button.setChecked(True)
             self._switch_view()
-        themes.changed.connect(lambda _: self._render())
+        themes.changed.connect(self._themed)  # a method: dropped with the page
         self.timer = QTimer(self, interval=60_000)
         self.timer.timeout.connect(self._tick)
 
@@ -209,6 +209,8 @@ class CalendarView(QWidget):
         self.panel.setVisible(not month)  # in the month view only for a release picked in a day
         self.grid.close_card()
         self.picked = None
+        if month:
+            self.grid.show_month(self.month, self.shown)
         if self._loaded_days is not None:
             self.load()
 
@@ -315,7 +317,8 @@ class CalendarView(QWidget):
         if self.picked in self.shown:
             self.table.selectRow(self.shown.index(self.picked))
         self.table.blockSignals(False)
-        self.grid.show_month(self.month, self.shown)
+        if self.month_view:  # filled only while it shows: restyling pays for every cell
+            self.grid.show_month(self.month, self.shown)
         self._render_next()
         self._render_detail()
 
@@ -325,6 +328,9 @@ class CalendarView(QWidget):
         self.next_label.setText("" if upcoming is None else (
             f"Next high impact: <b>{html.escape(upcoming.title)}</b> ({upcoming.country}) "
             f"{econ_detail.countdown(upcoming.time, now)}"))
+
+    def _themed(self, _theme):
+        self._render()
 
     def _tick(self):
         self._render_next()

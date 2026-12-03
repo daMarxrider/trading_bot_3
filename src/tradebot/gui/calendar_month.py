@@ -9,7 +9,7 @@ import calendar as pycalendar
 import html
 from datetime import date
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFontMetrics
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -57,7 +57,10 @@ class MonthGrid(QWidget):
         self.themes, self.today = themes, today
         self.month = today().replace(day=1)
         self.by_day: dict[date, list[EconEvent]] = {}
+        self.weeks: list[list[date]] = []
         self.open: date | None = None
+        #: one refill for a burst of header resizes
+        self._refill = QTimer(self, singleShot=True, interval=0, timeout=self._fill)
         self.title = QLabel(objectName="Title")
         back, on = QPushButton("\u2039"), QPushButton("\u203a")
         back.setToolTip("Previous month")
@@ -89,8 +92,9 @@ class MonthGrid(QWidget):
         table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         table.cellClicked.connect(self._clicked)
         # the cells' text is cut to their size, so it is written again when the size changes
-        table.horizontalHeader().sectionResized.connect(lambda *_: self._fill())
-        table.verticalHeader().sectionResized.connect(lambda *_: self._fill())
+        # a method, not a lambda: Qt drops the connection when the grid is destroyed
+        table.horizontalHeader().sectionResized.connect(self._resized)
+        table.verticalHeader().sectionResized.connect(self._resized)
         return table
 
     def _build_card(self):
@@ -120,20 +124,29 @@ class MonthGrid(QWidget):
         if self.open is not None:
             self.show_day(self.open)
 
+    def _resized(self, *_):
+        self._refill.start()
+
     def _fill(self):
-        weeks = getattr(self, "weeks", [])
-        if len(weeks) != self.table.rowCount():
+        """Write every cell's text. Each cell keeps its one label: new widgets on every resize
+        piled up until Qt deleted them, and made restyling crawl."""
+        if len(self.weeks) != self.table.rowCount():
             return
-        for row, week in enumerate(weeks):
+        for row, week in enumerate(self.weeks):
             for col, day in enumerate(week):
-                label = QLabel(self._cell_html(day, row, col))
-                label.setTextFormat(Qt.TextFormat.RichText)
-                label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-                label.setContentsMargins(6, 3, 4, 2)
-                label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                events = self.by_day.get(day, [])
-                label.setToolTip("\n".join(e.title for e in events))
-                self.table.setCellWidget(row, col, label)
+                label = self.table.cellWidget(row, col) or self._new_cell(row, col)
+                text = self._cell_html(day, row, col)
+                if label.text() != text:
+                    label.setText(text)
+                label.setToolTip("\n".join(e.title for e in self.by_day.get(day, [])))
+
+    def _new_cell(self, row: int, col: int) -> QLabel:
+        label = QLabel(textFormat=Qt.TextFormat.RichText)
+        label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        label.setContentsMargins(6, 3, 4, 2)
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.table.setCellWidget(row, col, label)
+        return label
 
     def _cell_html(self, day: date, row: int, col: int) -> str:
         t = self.themes.current
