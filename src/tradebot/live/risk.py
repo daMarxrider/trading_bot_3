@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 from tradebot.config import os_config_dir
+from tradebot.core.models import display_symbol, split_pair
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,16 @@ def check_stake(stake) -> float:
     if not (value > 0 and math.isfinite(value)):
         raise ValueError(f"the stake must be a positive amount, not {stake!r}")
     return value
+
+
+def check_tradable(symbol: str) -> str:
+    """``symbol`` if a broker can buy it; a ratio can't be bought (#219), so a bot on one fails here, early."""
+    legs = split_pair(symbol)
+    if legs:
+        raise ValueError(f"{display_symbol(symbol)} is a ratio and nobody can buy a ratio: use it for charts, "
+                         f"backtests and research, or trade the two legs as a pair "
+                         f"(`tradebot bot pair-run {legs[0]}:{legs[1]}`: long one, short the other)")
+    return symbol
 
 
 def check_limit(name: str, value, allow_none: bool = True) -> float | None:

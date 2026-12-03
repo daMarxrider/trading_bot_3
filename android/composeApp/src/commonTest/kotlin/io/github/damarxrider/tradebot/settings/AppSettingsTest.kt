@@ -51,9 +51,9 @@ class AppSettingsTest {
     @Test
     fun clearingTheCacheKeepsEverythingElse() {
         val store = MapStore()
-        store.map += mapOf("fund.AAPL" to "x".repeat(100), "econ.events" to "[]", "econ.fetched" to "1", "alerts" to "[...]", "chart.symbol" to "BTC/USDT")
+        store.map += mapOf("fund.AAPL" to "x".repeat(100), "econ.events" to "[]", "econ.fetched" to "1", "hist.VGWL.F" to "1,2", "name.VGWL.F" to "1|x", "alerts" to "[...]", "chart.symbol" to "BTC/USDT")
         val s = AppSettings(store)
-        assertEquals(listOf(1 to 200L, 2 to 6L), s.cacheUsage().map { it.second to it.third })
+        assertEquals(listOf(1 to 200L, 2 to 6L, 2 to 12L), s.cacheUsage().map { it.second to it.third })
         s.clearCache()
         assertEquals(setOf("alerts", "chart.symbol"), store.map.keys)
     }

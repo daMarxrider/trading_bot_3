@@ -2,6 +2,8 @@
 package io.github.damarxrider.tradebot.account
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import io.github.damarxrider.tradebot.ui.SymbolName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -153,16 +155,16 @@ private fun Trades(state: JournalState) {
                 }
             }
             items(rows, key = { it.first.id }) { (f, pnl) ->
-                Row(Modifier.fillMaxWidth().clickable { state.openFill = f.id }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().clickable { state.openFill = f.id }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(f.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
-                        Text(
-                            "${f.side.replaceFirstChar { it.uppercase() }} ${formatAmount(f.amount)} at ${formatPrice(f.price)} · ${f.bot.ifEmpty { brokerTitle(f.broker) }}" + if (f.mode != "live") " · ${f.mode}" else "",
-                            color = colors.muted, style = type.secondary,
-                        )
+                        // ticker over name (#310); what and how much goes right, the tags stay under the name
+                        SymbolName(f.symbol, detail = listOf(f.bot, if (f.mode != "live") f.mode else "").filter { it.isNotEmpty() }.joinToString(" · "))
                         if (f.tagList.isNotEmpty()) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { f.tagList.forEach { Badge(it) } }
                     }
-                    if (pnl != null) Money(pnl) else Text("open", color = colors.muted, style = type.label)
+                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 8.dp)) {
+                        Text("${f.side.replaceFirstChar { it.uppercase() }} ${formatAmount(f.amount)} × ${formatPrice(f.price)}", color = colors.muted, style = type.secondary, maxLines = 1)
+                        if (pnl != null) Money(pnl) else Text("open", color = colors.muted, style = type.label)
+                    }
                 }
             }
         }

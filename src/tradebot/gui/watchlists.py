@@ -8,7 +8,6 @@ which one is shown is remembered in settings.json.
 
 from __future__ import annotations
 
-import html
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -30,16 +29,17 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.config import Settings, delete_watchlist, save_watchlist, watchlists
+from tradebot.core.models import canonical_symbol
 from tradebot.gui.common import SymbolCompleter, last_and_change, run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
-from tradebot.symbols import SymbolSearch, symbol_name
+from tradebot.gui.symbol_cell import SymbolLabel, request_names
+from tradebot.symbols import SymbolSearch
 
 REFRESH_MS = 60 * 1000
 SELECTED_KEY = "chart.watchlist"
 QUOTE_BARS = 5  #: daily candles per price lookup: the last close and the one before, with room for holidays
-NAME_CHARS = 30
 EMPTY = "No symbols yet. Add one above or from the chart."
 
 
@@ -66,7 +66,7 @@ class _Row(QWidget):
     def __init__(self, symbol: str, on_remove, touch: bool, themes=None):
         super().__init__()
         self.touch = touch
-        self.label = QLabel()
+        self.label = SymbolLabel(themes, symbol) if themes else QLabel(symbol)
         self.quote = QLabel(alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.remove = QToolButton(text="" if themes else "✕", toolTip=f"Remove {symbol}", objectName="WatchlistRemove")
         if themes:
@@ -76,7 +76,7 @@ class _Row(QWidget):
         for w in (self, self.label, self.quote):
             w.setStyleSheet("background: transparent;")
         lay = QHBoxLayout(self)
-        m = 12 if touch else 6
+        m = 8 if touch else 3
         lay.setContentsMargins(8, m, 4, m)
         lay.addWidget(self.label, 1)
         lay.addWidget(self.quote)
@@ -107,7 +107,6 @@ class WatchlistPanel(QWidget):
         self.engine, self.themes, self.settings = engine, themes, settings
         self.lists: dict[str, list[str]] = watchlists()
         self.charted = ""  # the chart's symbol: highlighted, and what "Add current symbol" adds
-        self.names: dict[str, str] = {}  # symbol -> full name
         self.quotes: dict[str, tuple[float, float | None, bool]] = {}  # symbol -> (last, day change, fresh)
         self._visible = False
 
@@ -242,7 +241,7 @@ class WatchlistPanel(QWidget):
     # -- symbols ---------------------------------------------------------------------------------------
     def add_symbol(self, symbol: str, name: str | None = None):
         """Add ``symbol`` to the list ``name`` (default: the shown one); already there: nothing changes."""
-        symbol, name = symbol.strip(), name or self.current
+        symbol, name = canonical_symbol(symbol), name or self.current
         if not symbol:
             return
         self.field.clear()
@@ -345,8 +344,7 @@ class WatchlistPanel(QWidget):
             run_async(lambda: engine.peek(symbol, "1d", bars=QUOTE_BARS), lambda df: self._quoted(symbol, df, False))
         run_async(lambda: engine.get_ohlc(symbol, "1d", bars=QUOTE_BARS), lambda df: self._quoted(symbol, df, True),
                   lambda err: None)  # offline: the cached price stays
-        if symbol not in self.names:
-            run_async(lambda: symbol_name(symbol), lambda name: self._named(symbol, name))
+        request_names([symbol])  # the name under the ticker (#310)
 
     def _quoted(self, symbol: str, df, fresh: bool):
         if df is None or df.empty or (not fresh and self.quotes.get(symbol, (0, 0, False))[2]):
@@ -355,10 +353,6 @@ class WatchlistPanel(QWidget):
         self.quotes[symbol] = (last, change, fresh)
         self._update_row(symbol)
 
-    def _named(self, symbol: str, name: str | None):
-        if name:
-            self.names[symbol] = name
-            self._update_row(symbol)
 
     # -- rendering -------------------------------------------------------------------------------------
     def _render(self):
@@ -386,11 +380,6 @@ class WatchlistPanel(QWidget):
             return
         item, row = found
         t = self.themes.current
-        name = self.names.get(symbol, "")
-        if len(name) > NAME_CHARS:
-            name = name[: NAME_CHARS - 1] + "…"
-        row.label.setText(f"<b>{html.escape(symbol)}</b><br><span style='color:{t.muted}'>{html.escape(name)}</span>"
-                          if name else f"<b>{html.escape(symbol)}</b>")
         quote = self.quotes.get(symbol)
         if quote is None:
             row.quote.setText(f"<span style='color:{t.muted}'>–</span>")

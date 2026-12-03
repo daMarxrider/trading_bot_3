@@ -39,7 +39,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from tradebot.core.models import split_pair
+from tradebot.core.models import canonical_symbol, display_symbol, split_pair
+from tradebot.gui.symbol_cell import ROW_HEIGHT, SymbolDelegate
+from tradebot.names import NAMES
 from tradebot.gui.common import last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
@@ -48,9 +50,11 @@ from tradebot.symbols import (
     SymbolMatch,
     SymbolSearch,
     category,
+    class_note,
     rank,
     score,
     share_class,
+    sibling_of,
     symbol_name,
 )
 
@@ -64,7 +68,7 @@ DEBOUNCE_MS = 250
 
 #: the Type column's text for a source kind
 KIND_LABELS = {"stock": "Stock", "ETF": "ETF", "fund": "Fund", "index": "Index", "crypto": "Crypto", "forex": "FX",
-               "future": "Future"}
+               "future": "Future", "ratio": "Ratio"}
 #: and for a symbol without a known kind (from a watchlist), by category; plain tickers could be stock or ETF
 CATEGORY_LABELS = {"crypto": "Crypto", "forex": "FX", "futures": "Future", "indices": "Index", "bonds": "Yield"}
 
@@ -75,7 +79,7 @@ HINTS_MULTI = "↑↓ move    ↵ add    / divide by…    Tab category    Esc d
 
 
 def can_divide(numerator: str, divisor: str) -> bool:
-    """Whether ``numerator:divisor`` is a spread the engine can load: two crypto pairs or two other symbols."""
+    """Whether ``numerator:divisor`` is a spread the engine can load: any two different symbols (#219)."""
     return numerator != divisor and split_pair(f"{numerator}:{divisor}") is not None
 
 
@@ -266,8 +270,8 @@ def context_for(widget: QWidget) -> SymbolContext | None:
 # -- the results table -------------------------------------------------------------------------------------------
 STAR, SYMBOL, NAME, TYPE, EXCHANGE, LAST, DAY, DIVIDE = range(8)
 HEADERS = ("", "Symbol", "Name", "Type", "Exchange", "Last", "Day", "")
-NAME_MIN = 160
-WIDTHS = {STAR: 30, SYMBOL: 128, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIVIDE: 34}
+SYMBOL_MIN = 220  #: ticker over name (#310): the name column merged into the symbol column
+WIDTHS = {STAR: 30, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIVIDE: 34}
 
 
 def type_label(m: SymbolMatch) -> str:
@@ -280,7 +284,7 @@ def type_label(m: SymbolMatch) -> str:
 
 def name_label(m: SymbolMatch, names: dict[str, str]) -> str:
     """The name, and the ISIN or WKN the row was found by (#263): the reason it is listed."""
-    name = m.name or names.get(m.symbol, "")
+    name = m.name or names.get(m.symbol, "") or NAMES.name(m.symbol)
     return f"{name} · {m.via}" if m.via and name else name or m.via
 
 
@@ -326,7 +330,7 @@ class SymbolTableModel(QAbstractTableModel):
         theme = d.theme()
         if role == Qt.ItemDataRole.DisplayRole:
             if col == SYMBOL:
-                return m.symbol
+                return display_symbol(m.symbol)
             if col == NAME:
                 return name_label(m, d.names)
             if col == TYPE:
@@ -366,6 +370,8 @@ class SymbolTableModel(QAbstractTableModel):
                 return f"Divide {m.symbol} by another symbol (/)"
             if col == STAR and m.symbol in d.watched:
                 return "In one of your watchlists"
+            if col == TYPE and (note := class_note(m, sibling_of(m, self.rows))):
+                return f"{m.label}\n{note}"
             return m.label
         return None
 
@@ -395,6 +401,19 @@ class SymbolTableModel(QAbstractTableModel):
         for i, m in enumerate(self.rows):
             if m.symbol == symbol:
                 self.dataChanged.emit(self.index(i, 0), self.index(i, len(HEADERS) - 1))
+
+
+class _Themed:
+    """The dialog's colours as the ``themes.current`` a symbol delegate reads: a default without a theme."""
+
+    def __init__(self, dialog: QDialog):
+        self.dialog = dialog
+
+    @property
+    def current(self):
+        from tradebot.gui.theme import BUILTIN
+
+        return self.dialog.theme() or BUILTIN["graphite"]
 
 
 class _ColorDelegate(QStyledItemDelegate):
@@ -518,8 +537,12 @@ class SymbolDialog(Palette, QDialog):
         self.table = QTableView(objectName="SymbolTable")
         self.table.setModel(self.model)
         self.table.setItemDelegateForColumn(TYPE, _TypeDelegate(self))
+        self.table.setItemDelegateForColumn(SYMBOL, SymbolDelegate(
+            _Themed(self), self.table, name_of=lambda index, _: name_label(self.model.rows[index.row()],
+                                                                           self.names)))
+        self.table.setColumnHidden(NAME, True)  # the name sits under the ticker now (#310)
         self._color = _ColorDelegate(self)
-        for col in (NAME, EXCHANGE, LAST, DAY):
+        for col in (EXCHANGE, LAST, DAY):
             self.table.setItemDelegateForColumn(col, self._color)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -530,10 +553,10 @@ class SymbolDialog(Palette, QDialog):
         self.table.setMouseTracking(True)
         self.table.setIconSize(QSize(16, 16))
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
         header = self.table.horizontalHeader()
         header.setHighlightSections(False)
-        header.setSectionResizeMode(NAME, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(SYMBOL, QHeaderView.ResizeMode.Stretch)
         for col, width in WIDTHS.items():
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.table.setColumnWidth(col, width)
@@ -677,7 +700,11 @@ class SymbolDialog(Palette, QDialog):
         seen = {m.symbol for m in own}
         merged = own + [m for m in remote if m.symbol not in seen]
         # stable: on a tie the user's own symbol comes first
-        return sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
+        found = sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
+        typed = canonical_symbol(q)  # BTCUSD/ETHUSD typed in full is offered as the ratio it names
+        if split_pair(q) and not any(m.symbol == typed for m in found):
+            found.insert(0, SymbolMatch(typed, kind="ratio"))
+        return found
 
     def _refresh(self):
         q = self.query.text().strip()
@@ -704,11 +731,7 @@ class SymbolDialog(Palette, QDialog):
         if self._pending and self._pending == q:
             return "Searching…"
         if q:
-            extra = ""
-            if self.numerator:
-                extra = (" A ratio needs two crypto pairs, or two symbols that aren't crypto pairs."
-                         if any(not can_divide(self.numerator, m.symbol) for m in self._pool()) else "")
-            return (f"No symbol matches “{q}”.{extra}\nTry the company or coin name, or check the spelling. "
+            return (f"No symbol matches “{q}”.\nTry the company or coin name, or check the spelling. "
                     "Offline, only your lists and recent symbols are searched.")
         if kind == "list":
             return "No recent symbols yet." if not name else f"“{name}” has no symbols yet."
@@ -931,7 +954,7 @@ class SymbolDialog(Palette, QDialog):
 
     def _fit_columns(self):
         """In a small window Exchange goes first, then Type, so the name keeps room to be read."""
-        room = self.table.viewport().width() - NAME_MIN
+        room = self.table.viewport().width() - SYMBOL_MIN
         fixed = sum(WIDTHS.values())
         for col in (EXCHANGE, TYPE):
             hide = fixed > room

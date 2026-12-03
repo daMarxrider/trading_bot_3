@@ -65,6 +65,23 @@ def test_spread_symbol_is_the_ratio_on_common_candles():
     assert (out["high"] >= out["low"]).all()
 
 
+def test_ratio_in_any_spelling_loads_the_same_candles_and_says_what_was_lost():
+    a, b = make_ohlc(60, seed=1), make_ohlc(60, seed=2).iloc[5:]
+    eng = engine(**{"BTC/USD": a, "ETH/USD": b})
+    span = dict(start=a.index[0], end=a.index[-1] + pd.Timedelta(days=1))
+    first = eng.get_ohlc("BTC/USD:ETH/USD", **span)
+    for text in ("BTCUSD/ETHUSD", "BTC/USD / ETH/USD", "BTC/USD ÷ ETH/USD"):
+        pd.testing.assert_frame_equal(eng.get_ohlc(text, **span), first)
+    assert first.attrs["aligned"] == {"legs": ("BTC/USD", "ETH/USD"), "common": 55, "lost": 5}
+
+
+def test_ratio_reports_the_candles_lost_to_alignment():
+    a, b = make_ohlc(40, seed=1), make_ohlc(40, seed=2)
+    b = b.drop(b.index[[3, 4, 5]])
+    out = engine(KO=a, PEP=b).get_ohlc("KO:PEP", start=a.index[0], end=a.index[-1] + pd.Timedelta(days=1))
+    assert len(out) == 37 and out.attrs["aligned"] == {"legs": ("KO", "PEP"), "common": 37, "lost": 3}
+
+
 def test_spread_without_common_candles_raises():
     a = make_ohlc(10, seed=1)
     b = a.copy()

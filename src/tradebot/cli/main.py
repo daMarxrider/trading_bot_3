@@ -83,7 +83,15 @@ Funding = Annotated[Optional[str], typer.Option(
     help="Funding of a perpetual future: a rate per 8 hours (0.0001 = 0.01%, longs pay shorts when positive) or "
          "'history' for the exchange's historical rates (crypto)")]
 TF = Annotated[str, typer.Option("--tf", help="Timeframe: 1m 5m 15m 30m 1h 4h 1d 1w", autocompletion=complete.timeframes)]
-Symbol = Annotated[str, typer.Argument(help="e.g. AAPL, SAP.DE, BTC/USDT", autocompletion=complete.symbols)]
+def _canonical_symbol(value: str) -> str:
+    from tradebot.core.models import canonical_symbol
+
+    return canonical_symbol(value)
+
+
+Symbol = Annotated[str, typer.Argument(
+    help="e.g. AAPL, SAP.DE, BTC/USDT; a ratio as KO:PEP or BTCUSD/ETHUSD (research only, no bot trades it)",
+    autocompletion=complete.symbols, callback=_canonical_symbol)]
 Algo = Annotated[str, typer.Argument(help="Algorithm name (tradebot list)", autocompletion=complete.algorithms)]
 Broker = Annotated[str, typer.Option(help="Registered broker name", autocompletion=complete.brokers)]
 EarningsBlackout = Annotated[Optional[int], typer.Option(
@@ -185,6 +193,7 @@ def load_data(symbol: str, tf: str, start: str | None, end: str | None, bars: in
     ``market``: crypto market data columns to add (funding rate, open interest, ... #166), as far as available."""
     from tradebot.data import MarketDataEngine
 
+    symbol = _canonical_symbol(symbol)  # BTCUSD/ETHUSD and BTC/USD / ETH/USD are the ratio BTC/USD:ETH/USD
     with console.status(f"fetching {symbol} {tf} ..."):  # a short history is logged as a warning by the engine
         engine = MarketDataEngine()
         if engine.disk is not None:
@@ -192,6 +201,10 @@ def load_data(symbol: str, tf: str, start: str | None, end: str | None, bars: in
         df = engine.get_ohlc(symbol, tf, start, end, bars=bars)
     if market:
         df = _with_market(df, symbol, market)
+    aligned = df.attrs.get("aligned")
+    if aligned and aligned["lost"]:
+        console.print(f"[dim]ratio: {aligned['lost']} candles dropped to line up {aligned['legs'][0]} and "
+                      f"{aligned['legs'][1]} ({aligned['common']} left)[/]")
     if df.attrs.get("offline"):
         console.print("[yellow]offline: using cached candles, they may be outdated[/]")
     return df
@@ -918,7 +931,7 @@ def _print_meta(res, algorithm, symbol: str) -> None:
 
 def _symbols(symbol: str | None, watchlists: list[str]) -> list[str]:
     """The comma-separated symbols, then those of each ``--watchlist`` ("all": every list), de-duplicated."""
-    out = [s.strip() for s in (symbol or "").split(",") if s.strip()]
+    out = [_canonical_symbol(s) for s in (symbol or "").split(",") if s.strip()]
     for name in watchlists:
         try:
             from tradebot.config import watchlist as members, watchlists as lists
@@ -1467,11 +1480,12 @@ def bot_run(
     from tradebot.journal import Journal
     from tradebot.live import RiskLimits, TradingBot
 
-    from tradebot.live.risk import check_stake
+    from tradebot.live.risk import check_stake, check_tradable
 
     if paper:
         broker = "paper"
     try:  # before the broker is contacted or anything is confirmed
+        check_tradable(symbol)
         check_stake(stake)
         limits = RiskLimits(max_daily_loss or None, max_drawdown or None, max_exposure or None, max_order or None,
                             price_band or None, cooldown_losses, cooldown_minutes, close_on_halt)

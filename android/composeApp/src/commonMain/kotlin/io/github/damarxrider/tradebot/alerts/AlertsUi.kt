@@ -4,6 +4,7 @@
 package io.github.damarxrider.tradebot.alerts
 
 import androidx.compose.foundation.background
+import io.github.damarxrider.tradebot.ui.SymbolName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -198,7 +199,13 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
                     ) {
                         Icon(when (a.kind) { AlertKind.Price -> TbIcons.Bell; AlertKind.Indicator -> TbIcons.Chart; AlertKind.Scan -> TbIcons.Scanner }, null, tint = colors.muted)
                         Column(Modifier.weight(1f).padding(start = 14.dp, end = 8.dp)) {
-                            Text(a.describe(), color = if (a.enabled) colors.text else colors.muted, style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (a.kind == AlertKind.Scan) {
+                                Text(a.describe(), color = if (a.enabled) colors.text else colors.muted, style = type.body, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            } else {
+                                // ticker over name (#310), then the condition without the ticker it starts with
+                                SymbolName(a.symbol)
+                                Text(a.describe().removePrefix("${a.symbol} "), color = if (a.enabled) colors.text else colors.muted, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             val sub = buildList {
                                 add(a.schedule())
                                 if (a.lastFired > 0) add("fired " + formatTime(a.lastFired, TimeStyle.DayClock))

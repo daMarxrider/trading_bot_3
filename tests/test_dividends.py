@@ -368,7 +368,8 @@ def test_isin_tickers_prefer_a_euro_listing_and_are_cached(tmp_path, monkeypatch
         return {"IE00B3RBWM25": ["VWRL.L", "VWRL.AS", "VGWL.DE"], "US1912161007": ["KO"]}.get(i, [])
 
     got = isin_mod.resolve(["IE00B3RBWM25", "US1912161007", "XF000BTC0017", "BAD", "NONE"],
-                           known={"US1912161007": "KO.X"}, search=search, figi=lambda i: {})
+                           known={"US1912161007": "KO.X"}, search=search, figi=lambda i: {},
+                           span=lambda s: None)
     assert got == {"IE00B3RBWM25": "VGWL.DE", "US1912161007": "KO.X", "XF000BTC0017": "BTC/EUR"}
     assert calls == ["IE00B3RBWM25", "BAD", "NONE"]
     assert isin_mod.resolve(["IE00B3RBWM25"], search=lambda i: pytest.fail("cached")) == {
@@ -472,6 +473,17 @@ def test_the_journals_live_stock_fills_are_a_dated_source():
     assert tickers == {"KO": "KO"}, "the symbol is its own ticker: no ISIN lookup"
     assert dv.shares_on(changes, "KO", date(2024, 5, 1)) == 15.0
     assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0
+
+
+def test_an_accumulating_etf_is_told_from_missing_data():
+    def snap(name, quote_type="ETF"):
+        return Snapshot("X", Fundamentals(name=name, quote_type=quote_type))
+
+    assert dv.is_accumulating("EXA.DE", snap("Example Global Index UCITS ETF USD Accumulating"))
+    assert not dv.is_accumulating("EXD.DE", snap("Example Global Index UCITS ETF USD Distributing"))
+    assert not dv.is_accumulating("EXU.DE", snap("Example Global Index UCITS ETF")), "class unknown"
+    assert not dv.is_accumulating("ACC", snap("Acc Industries", "EQUITY")), "a stock is never Acc"
+    assert not dv.is_accumulating("EXA.DE", None)
 
 
 def test_dividends_and_the_cash_ledger_count_the_same_money_for_a_distribution():

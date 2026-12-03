@@ -47,4 +47,5 @@ testpaths = ["tests"]
 markers = [
     "slow: minutes long, skipped unless `pytest --slow` (or the `slow tests` label on a PR)",
     "contract: calls the real block explorers, skipped unless `pytest --contract` (weekly workflow)",
+    "network: contract tests of the real ISIN lookup sources, skipped unless `pytest --network`",
 ]

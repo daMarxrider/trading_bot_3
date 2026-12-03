@@ -26,6 +26,7 @@ from statistics import median
 from tradebot.brokers import scalable_csv as scsv
 from tradebot.brokers.scalable_csv import ScalableRow
 from tradebot.fundamentals import Snapshot
+from tradebot.symbols import SymbolMatch, share_class
 
 #: gaps (in days) used for the estimate of the next ex-date
 GAPS_USED = 4
@@ -150,6 +151,14 @@ def next_dividend(snap: Snapshot, today: date | None = None) -> NextDividend | N
     while nxt < today:
         nxt += step
     return NextDividend(nxt, None, last_value, True)
+
+
+def is_accumulating(symbol: str, snap: Snapshot | None) -> bool:
+    """Whether the holding is an accumulating ETF or fund (#293), by its name: it pays nothing
+    out, so no dividend is not missing data. Unknown classes stay unknown (False)."""
+    if snap is None or snap.fundamentals.quote_type.upper() not in ("ETF", "MUTUALFUND"):
+        return False
+    return share_class(SymbolMatch(symbol, snap.fundamentals.name, kind="ETF")) == "Acc"
 
 
 @dataclass(frozen=True)

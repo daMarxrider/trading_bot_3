@@ -190,6 +190,27 @@ def test_symbol_name_for_stocks_and_crypto_pairs():
     assert symbol_name("MSFT", offline) is None  # no name, no error
 
 
+def test_symbol_name_falls_back_to_the_chart_for_listings_the_search_leaves_out():
+    from tradebot.symbols import symbol_name
+
+    asked = []
+
+    def chart(ticker):
+        asked.append(ticker)
+        return {"XYZ.F": "Example All-World UCITS ETF"}.get(ticker)
+
+    search = lambda q: [APPLE] if q == "AAPL" else []  # noqa: E731
+    assert symbol_name("XYZ.F", search, chart) == "Example All-World UCITS ETF"
+    assert symbol_name("AAPL", search, chart) == "Apple Inc." and asked == ["XYZ.F"]  # the search answered
+    assert symbol_name("NOPE.F", search, chart) is None  # neither knows it
+
+    def offline(ticker):
+        raise ConnectionError
+
+    assert symbol_name("ABC.F", search, offline) is None  # no name, no error
+    assert symbol_name("BTC/XYZ", lambda q: [], chart) is None and "BTC/XYZ" not in asked  # pairs: no chart
+
+
 # -- ISIN, WKN and ETF share classes (#263) ---------------------------------------------
 from tradebot import symbols as symbols_mod  # noqa: E402
 from tradebot.symbols import figi_matches, is_isin, is_wkn, share_class  # noqa: E402
@@ -299,3 +320,48 @@ def test_every_listing_of_an_isin_shares_the_class_one_of_them_shows():
                 SymbolMatch("VGWL.SG", name, "Stuttgart", "ETF", via)]
     s = SymbolSearch(remote=[lambda q: listings], payouts=lambda sym: True if sym == "VGWL.F" else None)
     assert [share_class(m) for m in s.search("IE00B3RBWM25")] == ["Dist", "Dist"]
+
+
+FUND = "Example Global Index UCITS ETF"
+
+
+def _etf(symbol, suffix=""):
+    return SymbolMatch(symbol, f"{FUND} USD {suffix}".strip(), "", "ETF")
+
+
+def test_sibling_of_finds_the_other_class_of_the_same_fund_only():
+    from tradebot.symbols import class_note, sibling_of
+
+    acc, dist = _etf("EXA.DE", "Accumulating"), _etf("EXD.DE", "Distributing")
+    other_fund = SymbolMatch("OTH.DE", "Other World UCITS ETF USD Distributing", "", "ETF")
+    assert sibling_of(acc, [acc, other_fund, dist]) is dist
+    assert sibling_of(dist, [acc, dist]) is acc
+    assert sibling_of(acc, [acc, other_fund]) is None, "another fund is not a sibling"
+    assert sibling_of(acc, [acc, _etf("EXA.AS", "Accumulating")]) is None, "same class, other listing"
+    assert sibling_of(SymbolMatch("EXA", FUND, "", "ETF"), [dist]) is None, "class unknown"
+    assert "no payouts" in class_note(acc) and "EXD.DE" in class_note(acc, dist)
+    assert class_note(SymbolMatch("KO", "Coca-Cola", "", "stock")) == ""
+
+
+def test_search_adds_the_other_class_found_by_the_funds_name():
+    acc, dist = _etf("EXA.DE", "Accumulating"), _etf("EXD.DE", "Distributing")
+    asked = []
+
+    def source(query):
+        asked.append(query)
+        return [dist] if query.endswith("distributing") else [acc]
+
+    got = SymbolSearch(remote=[source]).search("EXA")
+    assert [m.symbol for m in got] == ["EXA.DE", "EXD.DE"], "the sibling right after its fund"
+    assert asked[1].endswith("distributing")
+
+
+def test_a_failing_sibling_lookup_keeps_the_results():
+    acc = _etf("EXA.DE", "Accumulating")
+
+    def source(query):
+        if query.endswith("distributing"):
+            raise OSError("offline")
+        return [acc]
+
+    assert [m.symbol for m in SymbolSearch(remote=[source]).search("EXA")] == ["EXA.DE"]

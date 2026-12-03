@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 import gc
+import os
+
+# Forced, not setdefault: a shell that exports QT_QPA_PLATFORM (a Wayland session does) would
+# make the GUI tests open real windows, and the compositor's "application not responding"
+# dialog fires whenever one blocks the event loop. conftest loads before any Qt import.
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import numpy as np
 import pandas as pd
@@ -11,18 +17,27 @@ def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
     parser.addoption("--contract", action="store_true",
                      help="also run the contract tests that call the real block explorers (#312)")
+    parser.addoption("--network", action="store_true",
+                     help="also run the contract tests of the real lookup sources (online)")
 
 
 def pytest_collection_modifyitems(config, items):
-    """Tests marked ``slow`` only run with ``--slow``, ``contract`` ones with ``--contract``."""
-    for flag, why in (("--slow", "slow: run with --slow"),
-                      ("--contract", "contract: needs the network, run with --contract")):
-        if config.getoption(flag):
+    """Tests marked ``slow`` only run with ``--slow``, ``contract`` with ``--contract``, ``network`` with ``--network``."""
+    for mark, option in (("slow", "--slow"), ("contract", "--contract"), ("network", "--network")):
+        if config.getoption(option):
             continue
-        skip = pytest.mark.skip(reason=why)
+        skip = pytest.mark.skip(reason=f"{mark}: run with {option}")
         for item in items:
-            if flag[2:] in item.keywords:
+            if mark in item.keywords:
                 item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _no_wikidata_in_tests(request, monkeypatch):
+    """The ISIN lookup asks Wikidata when nothing else covers a security; tests never go online
+    (only the ``network`` contract tests do)."""
+    if "network" not in request.keywords:
+        monkeypatch.setattr("tradebot.isin.wikidata_symbols", lambda isin: [])
 
 
 def _flush_deferred_deletes(module):
@@ -83,9 +98,14 @@ def _no_symbol_name_lookups(monkeypatch):
         raise ConnectionError("network disabled in tests")
 
     monkeypatch.setattr(tradebot.symbols, "yahoo_search_http", offline)
+    monkeypatch.setattr(tradebot.symbols, "yahoo_chart_name", offline)
+    from tradebot.names import NAMES
+
     tradebot.symbols.symbol_name.cache_clear()
+    NAMES.clear()
     yield
     tradebot.symbols.symbol_name.cache_clear()
+    NAMES.clear()
 
 
 #: the smallest control a pointer hits reliably, and one a finger does (touch mode)
@@ -103,7 +123,8 @@ def assert_usable(widget, touch: bool = False):
     text = widget.text() if hasattr(widget, "text") else ""
     icon_only = getattr(widget, "toolButtonStyle", lambda: None)() == Qt.ToolButtonStyle.ToolButtonIconOnly
     if text and not icon_only:  # the label is not cut
-        assert widget.fontMetrics().horizontalAdvance(text.replace("&&", "&")) <= widget.width(), f"{widget!r} cuts {text!r}"
+        shown = text.replace("&&", "&")
+        assert widget.fontMetrics().horizontalAdvance(shown) <= widget.width(), f"{widget!r} cuts {text!r}"
     if hasattr(widget, "iconSize") and not widget.icon().isNull():  # nor the icon
         assert widget.iconSize().width() <= widget.width() and widget.iconSize().height() <= widget.height()
     least = MIN_TOUCH_TARGET if touch else MIN_TARGET

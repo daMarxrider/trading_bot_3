@@ -2,6 +2,11 @@
 package io.github.damarxrider.tradebot.account
 
 import androidx.compose.foundation.Canvas
+import io.github.damarxrider.tradebot.symbols.rememberSymbolNames
+import io.github.damarxrider.tradebot.ui.symbolChipTip
+import io.github.damarxrider.tradebot.ui.SymbolName
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -171,16 +176,21 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 Modifier.padding(16.dp), color = colors.muted, style = type.secondary,
             )
         }
+        rememberSymbolNames(state.shown.map { PortfolioState.holdingSymbol(it) })
         state.shown.forEach { h ->
             Row(
-                Modifier.fillMaxWidth().clickable { onOpenSymbol(PortfolioState.holdingSymbol(h)) }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().clickable { onOpenSymbol(PortfolioState.holdingSymbol(h)) }.heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SymbolAvatar(h.symbol)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(h.symbol, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${formatAmount(h.quantity)} · ${brokerTitle(h.broker)}", color = colors.muted, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // ticker over the product's name (#310); the amount follows the ticker, cut first; the broker is the chip row's filter
+                val ticker = androidx.compose.ui.text.buildAnnotatedString {
+                    append(h.symbol)
+                    withStyle(androidx.compose.ui.text.SpanStyle(color = colors.muted, fontWeight = FontWeight.Normal, fontSize = 12.sp)) {
+                        append("  ${formatAmount(h.quantity)}")
+                    }
                 }
+                SymbolName(PortfolioState.holdingSymbol(h), Modifier.weight(1f).padding(horizontal = 12.dp), ticker = ticker)
                 Column(horizontalAlignment = Alignment.End) {
                     Text(money(h.value), color = colors.text, style = type.listPrice)
                     if (h.changePercent != null) ChangeText(h.changePercent, decimals = 2, style = type.secondary) else Text("–", color = colors.muted, style = type.secondary)
@@ -296,12 +306,34 @@ private fun Allocation(state: PortfolioState) {
                 Text(money(s.totalValue), color = colors.text, style = type.title.copy(fontWeight = FontWeight.Medium))
             }
         }
+        rememberSymbolNames(if (state.byClass) emptyList() else top.map { it.first })
         slices.forEach { (label, w, c) ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(c))
-                Text(label, Modifier.weight(1f).padding(start = 12.dp), color = colors.text, style = type.body)
+                // holdings are symbols: ticker over name (#310); asset classes and "Other" are plain labels
+                if (state.byClass || label == "Other") Text(label, Modifier.weight(1f).padding(start = 12.dp), color = colors.text, style = type.body)
+                else SymbolName(label, Modifier.weight(1f).padding(start = 12.dp))
                 Text(formatFixed(w * 100, 1) + " %", color = colors.text, style = type.figure)
             }
+        }
+    }
+}
+
+/**
+ * The performance chart's legend (#310): the portfolio's own line, then the benchmark as a symbol row, ticker over name.
+ * [benchmarkLabel] replaces the ticker line when the line is not the benchmark itself ("Same money in IWDA.AS").
+ */
+@Composable
+private fun PerformanceLegend(own: String, ownColor: androidx.compose.ui.graphics.Color, benchmark: String, benchmarkColor: androidx.compose.ui.graphics.Color, benchmarkLabel: String? = null) {
+    val colors = LocalTradebotColors.current
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 12.dp, height = 3.dp).background(ownColor))
+            Text(own, Modifier.padding(start = 8.dp), color = colors.muted, style = LocalTradebotType.current.label)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 12.dp, height = 3.dp).background(benchmarkColor))
+            SymbolName(benchmark, Modifier.padding(start = 8.dp), ticker = benchmarkLabel?.let { androidx.compose.ui.text.AnnotatedString(it) })
         }
     }
 }
@@ -317,6 +349,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
         busy = true
         try { state.analyse() } finally { busy = false }
     }
+    rememberSymbolNames(listOf(state.benchmark) + (state.risk?.map { it.symbol }.orEmpty()))
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val labels = Period.entries.map { it.label } + "vs ${state.benchmark}"
         ChipRow(
@@ -329,7 +362,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     Period.Y1 -> "The last 12 months."
                     Period.All -> "Since your first trade."
                 }
-            } + "Pick the benchmark to compare with, such as an index ETF. Now ${state.benchmark}.",
+            } + listOfNotNull(symbolChipTip(state.benchmark), "Pick the benchmark to compare with, such as an index ETF. Now ${state.benchmark}.").joinToString("\n\n"),
         ) { i ->
             if (i < Period.entries.size) state.period = Period.entries[i]
             else markets.openSearch(SearchTarget.Pick("Benchmark") { state.chooseBenchmark(it.symbol) })
@@ -359,14 +392,14 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                 ),
             ) { valueView = it == 1 }
             if (valueView && restarted != null && restarted.shadow.isNotEmpty()) {
-                Legend(listOf("Portfolio" to colors.series[3], "Same money in ${state.benchmark}" to colors.muted))
+                PerformanceLegend("Portfolio", colors.series[3], state.benchmark, colors.muted, "Same money in ${state.benchmark}")
                 LineChart(
                     listOf(restarted.history.total to colors.series[3], restarted.shadow to colors.muted),
                     Modifier.fillMaxWidth().height(190.dp), description = "Portfolio value against the same money in ${state.benchmark}", dashed = setOf(1),
                     names = listOf("Portfolio", state.benchmark), valueText = ::money,
                 )
             } else {
-                Legend(listOf("Portfolio (time-weighted)" to colors.series[3], state.benchmark to colors.muted))
+                PerformanceLegend("Portfolio (time-weighted)", colors.series[3], state.benchmark, colors.muted)
                 LineChart(
                     listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp),
                     description = "Portfolio return against ${state.benchmark}", dashed = setOf(1),
@@ -439,7 +472,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             }
             risk.sortedByDescending { it.weight }.forEach { r ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Text(r.symbol, Modifier.weight(1.4f), color = colors.text, style = type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SymbolName(r.symbol, Modifier.weight(1.4f).padding(end = 8.dp))
                     Text(formatFixed(r.weight * 100, 1) + " %", Modifier.weight(1f), color = colors.text, style = type.figure)
                     Text(formatFixed(r.volatility * 100, 0) + " %", Modifier.weight(1f), color = colors.text, style = type.figure)
                     Text(formatFixed(r.riskShare * 100, 1) + " %", Modifier.weight(1f), color = if (r.riskShare > r.weight * 1.5) colors.warn else colors.text, style = type.figure)
@@ -463,7 +496,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
         state.rebalancePlan(0.01)?.forEach { r ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(r.symbol, color = colors.text, style = type.secondary)
+                    SymbolName(r.symbol)
                     Text("${formatFixed(r.weight * 100, 1)} % → ${formatFixed(r.target * 100, 1)} %", color = colors.muted, style = type.label)
                 }
                 Text(
