@@ -76,6 +76,10 @@ class PublicMarketData(
         }
     }
 
+    override suspend fun recent(symbol: String, days: Int): List<Candle> = cryptoFirst(symbol) { crypto ->
+        if (crypto) binance.history(symbol, Timeframe.D1, days) else yahoo.candles(symbol, Timeframe.D1, yahooRange(days))
+    }
+
     override suspend fun name(symbol: String): String? = if (isCrypto(symbol)) null else yahoo.name(symbol)
 
     /** OpenFIGI's listings of an ISIN or WKN; nothing for any other query. */
@@ -126,6 +130,18 @@ class PublicMarketData(
     }
 
     companion object {
+        /** The smallest Yahoo chart range that covers [days] calendar days. */
+        fun yahooRange(days: Int): String = when {
+            days <= 5 -> "5d"
+            days <= 30 -> "1mo"
+            days <= 90 -> "3mo"
+            days <= 180 -> "6mo"
+            days <= 365 -> "1y"
+            days <= 730 -> "2y"
+            days <= 1825 -> "5y"
+            else -> "max"
+        }
+
         const val PAIRS_TTL_MS = 30 * 60_000L
         const val PAYOUTS_TTL_MS = 24 * 60 * 60_000L
         const val PAYOUT_CHECKS = 4

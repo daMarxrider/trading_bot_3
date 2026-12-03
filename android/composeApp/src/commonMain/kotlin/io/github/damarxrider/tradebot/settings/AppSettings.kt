@@ -96,12 +96,13 @@ class AppSettings(private val store: KeyValueStore) {
         return listOf(
             usage("Fundamentals and earnings") { it.startsWith("fund.") },
             usage("Economic calendar") { it.startsWith("econ.") },
+            usage("Price history, names and dividends of sold positions") { it.startsWith("hist.") || it.startsWith("name.") || it.startsWith("ents.") },
         )
     }
 
     /** Removes the cached data (never settings, watchlists, alerts, strategies or keys). */
     fun clearCache() {
-        store.keys().filter { it.startsWith("fund.") || it.startsWith("econ.") }.forEach { store.remove(it) }
+        store.keys().filter { it.startsWith("fund.") || it.startsWith("econ.") || it.startsWith("hist.") || it.startsWith("name.") || it.startsWith("ents.") }.forEach { store.remove(it) }
     }
 
     companion object {
