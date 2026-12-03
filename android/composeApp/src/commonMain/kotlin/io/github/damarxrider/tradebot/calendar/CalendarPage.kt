@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.TimeStyle
 import io.github.damarxrider.tradebot.account.CompanyDate
 import io.github.damarxrider.tradebot.account.calendarRows
@@ -54,6 +55,8 @@ import io.github.damarxrider.tradebot.data.Snapshot
 import io.github.damarxrider.tradebot.formatTime
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
+
+private const val KEY_VIEW = "calendar.view"
 
 /** The stocks whose company dates the Calendar shows: their snapshots, and the shares held (absent for a watched stock). */
 data class CompanySymbols(val snapshots: Map<String, Snapshot>, val held: Map<String, Double>)
@@ -83,6 +86,48 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
     var actuals: EconActuals? = null
     var chartSymbol: () -> String = { "" }
     var hourly: (suspend (String) -> List<Candle>)? = null
+
+    /** The month view (#330) beside the list: which month, and the day unfolded in it. The view is remembered. */
+    var monthView by mutableStateOf(false)
+        private set
+    var month by mutableStateOf(Day.ofMillis(now()).firstOfMonth())
+        private set
+    var selectedDay by mutableStateOf<Day?>(null)
+
+    /** The high-impact releases ahead, for the "next" line, whatever the view shows. */
+    var upcoming by mutableStateOf<List<EconEvent>>(emptyList())
+        private set
+
+    var prefs: KeyValueStore? = null
+        set(value) {
+            field = value
+            if (value?.get(KEY_VIEW) == "month") showMonth(true)
+        }
+
+    fun showMonth(on: Boolean) {
+        if (on == monthView) return
+        monthView = on
+        prefs?.put(KEY_VIEW, if (on) "month" else "list")
+        if (on) openMonth(Day.ofMillis(now()))
+    }
+
+    fun turnMonth(by: Int) {
+        openMonth(month.plusMonths(by))
+    }
+
+    private fun openMonth(day: Day) {
+        month = day.firstOfMonth()
+        val today = Day.ofMillis(now())
+        selectedDay = today.takeIf { it.firstOfMonth() == month }
+    }
+
+    /** The first and last moment the view shows. */
+    private fun range(t: Long): Pair<Long, Long> = if (monthView) {
+        val weeks = monthWeeks(month)
+        weeks.first().first().epochDay * 86_400_000L to (weeks.last().last().epochDay + 1) * 86_400_000L - 1
+    } else {
+        t - back * 86_400_000L to t + ahead * 86_400_000L
+    }
 
     fun time(): Long = now()
 
@@ -115,7 +160,9 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
         loading = true
         try {
             val t = now()
-            events = calendar.load(t - back * 86_400_000L, t + ahead * 86_400_000L, impact)
+            val (from, to) = range(t)
+            events = calendar.load(from, to, impact)
+            upcoming = calendar.load(t, t + 30 * 86_400_000L, "high")
             stored = calendar.stored()
             val kinds = setOfNotNull("dividends".takeIf { dividends }, "earnings".takeIf { earnings })
             val source = companySource
@@ -125,7 +172,7 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
                 val today = Day.ofMillis(t)
                 val c = source()
                 held = c.held
-                company = calendarRows(c.snapshots, today.plusDays(-back), today.plusDays(ahead), today, kinds)
+                company = calendarRows(c.snapshots, Day.ofMillis(from), Day.ofMillis(to), today, kinds)
             }
             actuals?.let { values = it.load(events.orEmpty()) } // last: the list shows while the sources answer
         } finally {
@@ -144,7 +191,7 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
 }
 
 /** A row of the merged list: an economic release, or a company date placed at midday UTC (the same local date everywhere). */
-private sealed class CalRow(val time: Long) {
+internal sealed class CalRow(val time: Long) {
     class Econ(val e: EconEvent) : CalRow(e.time)
     class Company(val c: CompanyDate) : CalRow(c.day.epochDay * 86_400_000L + 12 * 3_600_000L)
 }
@@ -160,20 +207,20 @@ fun CalendarPage(
     state: CalendarState,
     modifier: Modifier = Modifier,
     onOpenAt: (String, Day) -> Unit = { _, _ -> },
-    onShowOnChart: (Long) -> Unit = {},
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    BackgroundLoad("calendar", state.ahead, state.back, state.impact, state.dividends, state.earnings) { state.load() }
-    state.picked?.let {
-        EventDetail(state, it, modifier, onShowOnChart)
-        return
-    }
+    BackgroundLoad("calendar", state.ahead, state.back, state.impact, state.dividends, state.earnings, state.monthView, state.month) { state.load() }
     Column(modifier) {
         if (state.economic) NextRelease(state)
+        ViewSwitch(state)
         FilterLine(state)
         if (state.loading && state.events == null) CircularProgressIndicator(Modifier.padding(24.dp).size(28.dp), strokeWidth = 2.dp)
         val rows = (state.shown.map { CalRow.Econ(it) } + state.company.map { CalRow.Company(it) }).sortedBy { it.time }
+        if (state.monthView) {
+            MonthView(state, rows, Modifier.weight(1f), onOpenAt)
+            return@Column
+        }
         if (state.events != null && rows.isEmpty()) {
             Text("Nothing in this period.", Modifier.padding(16.dp), color = colors.muted, style = type.secondary)
         }
@@ -203,7 +250,7 @@ fun CalendarPage(
     }
 }
 
-private fun rowKey(r: CalRow): String = when (r) {
+internal fun rowKey(r: CalRow): String = when (r) {
     is CalRow.Econ -> "e${r.e.time}|${r.e.title}|${r.e.country}"
     is CalRow.Company -> "c${r.c.day}|${r.c.symbol}|${r.c.kind}"
 }
@@ -220,7 +267,7 @@ private fun NextRelease(state: CalendarState) {
             now = state.time()
         }
     }
-    val next = EconDetail.nextHigh(state.events.orEmpty(), now) ?: return
+    val next = EconDetail.nextHigh(state.upcoming, now) ?: return
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
             .background(colors.accentContainer).clickable(onClickLabel = "Open ${next.title}, the next high-impact release") { state.picked = next }
@@ -234,7 +281,7 @@ private fun NextRelease(state: CalendarState) {
 }
 
 @Composable
-private fun EconRow(e: EconEvent, state: CalendarState, onClick: () -> Unit) {
+internal fun EconRow(e: EconEvent, state: CalendarState, onClick: () -> Unit) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val unit = EconDetail.seriesFor(e)?.unit.orEmpty()
@@ -260,7 +307,7 @@ private fun EconRow(e: EconEvent, state: CalendarState, onClick: () -> Unit) {
 
 /** A dividend or earnings date: the chart's letter, what, and for a holding the expected payment. */
 @Composable
-private fun CompanyRow(c: CompanyDate, shares: Double?, onClick: () -> Unit) {
+internal fun CompanyRow(c: CompanyDate, shares: Double?, onClick: () -> Unit) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val earnings = c.kind == "earnings"
