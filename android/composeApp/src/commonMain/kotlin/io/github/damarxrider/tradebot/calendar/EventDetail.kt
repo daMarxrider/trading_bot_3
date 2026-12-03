@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.calendar
 
+import io.github.damarxrider.tradebot.shell.READABLE_WIDTH
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -80,6 +92,19 @@ private fun Heading(text: String) {
     Text(text, Modifier.padding(top = 20.dp, bottom = 6.dp), color = LocalTradebotColors.current.text, style = LocalTradebotType.current.body.copy(fontWeight = FontWeight.SemiBold))
 }
 
+/** The picked release as a full screen over the whole app, as mockup B draws it; nothing while none is picked. */
+@Composable
+fun EventScreen(state: CalendarState, onShowOnChart: (Long) -> Unit) {
+    val e = state.picked ?: return
+    val colors = LocalTradebotColors.current
+    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        EventDetail(state, e, Modifier.align(Alignment.TopCenter).widthIn(max = READABLE_WIDTH).fillMaxSize()) { time ->
+            state.picked = null
+            onShowOnChart(time)
+        }
+    }
+}
+
 /** One release in full (#266, mockup B): figures, what it is, the last releases and how the chart's symbol moved. */
 @Composable
 internal fun EventDetail(state: CalendarState, e: EconEvent, modifier: Modifier, onShowOnChart: (Long) -> Unit) {
@@ -96,7 +121,12 @@ internal fun EventDetail(state: CalendarState, e: EconEvent, modifier: Modifier,
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         TextButton(onClick = { state.picked = null }) { Text("‹ Calendar") }
         Text(e.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.SemiBold, fontSize = type.body.fontSize * 1.35f))
-        Text("${e.country} · ${e.impact} impact", Modifier.padding(top = 4.dp), color = colors.muted, style = type.secondary)
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val tint = when (e.impact) { "high" -> colors.down; "medium" -> colors.warn; else -> colors.muted }
+            Box(Modifier.size(8.dp).clip(CircleShape).background(tint))
+            val kind = EconDetail.topic(e.title).takeIf { it != "other" }
+            Text(listOfNotNull(e.country, "${e.impact} impact", kind).joinToString(" · "), color = colors.muted, style = type.secondary)
+        }
         Text(
             "${formatTime(e.time, TimeStyle.Date)} · ${formatTime(e.time, TimeStyle.Clock)} your time · ${utcClock(e.time)}" +
                 if (e.approx) " · expected date, from the schedule" else "",
@@ -119,7 +149,7 @@ internal fun EventDetail(state: CalendarState, e: EconEvent, modifier: Modifier,
         }
         HorizontalDivider(color = colors.border)
         Button(
-            onClick = { onShowOnChart(e.time) }, Modifier.padding(top = 12.dp),
+            onClick = { onShowOnChart(e.time) }, Modifier.padding(top = 12.dp), shape = RoundedCornerShape(8.dp),
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
         ) { Text("Show on chart") }
         val (what, markets) = EconDetail.about(e.title, e.country)

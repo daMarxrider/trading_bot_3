@@ -135,6 +135,7 @@ fun App(
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     LaunchedEffect(calendar, markets) {
         calendar.actuals = EconActuals(http, store, { kotlin.time.Clock.System.now().toEpochMilliseconds() })
+        calendar.prefs = store
         calendar.chartSymbol = { markets.symbol.symbol }
         calendar.hourly = { markets.market.history(it, Timeframe.H1, 4400) }
     }
@@ -260,9 +261,6 @@ fun App(
                         CalendarPage(calendar, it, onOpenAt = { symbol, day ->
                             markets.chartAt(markets.infoFor(symbol), day)
                             openPage(Page.Chart)
-                        }, onShowOnChart = { time ->
-                            markets.chartRelease(time, wallNow())
-                            openPage(Page.Chart)
                         })
                     }
                     Page.Portfolio -> Readable(modifier) {
@@ -290,6 +288,10 @@ fun App(
             studies.form?.let { StudyFormScreen(studies, it) }
             if (studies.sheetOpen) StudySheet(studies)
             TradeDetail(journal)
+            io.github.damarxrider.tradebot.calendar.EventScreen(calendar) { time ->
+                markets.chartRelease(time, wallNow())
+                pageRequest = Page.Chart
+            }
             ImportScreen(importer)
             ScriptEditor(scripts)
             OrderTicket(orders, settings, markets, wallNow)

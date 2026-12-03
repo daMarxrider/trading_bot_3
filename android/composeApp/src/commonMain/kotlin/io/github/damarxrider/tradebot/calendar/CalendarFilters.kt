@@ -40,7 +40,7 @@ private val TOPIC_LABELS = listOf("" to "All kinds", "inflation" to "Inflation",
 internal fun CalendarState.summary(): String {
     val shows = listOfNotNull("Economic".takeIf { economic }, "Dividends".takeIf { dividends }, "Earnings".takeIf { earnings })
     return listOfNotNull(
-        "Next $ahead days" + if (back > 0) " and the past week" else "",
+        ("Next $ahead days" + if (back > 0) " and the past week" else "").takeIf { !monthView }, // the month has its own
         IMPACT_LABELS.firstOrNull { it.first == impact }?.second?.takeIf { economic },
         TOPIC_LABELS.firstOrNull { it.first == topic }?.second?.takeIf { economic && topic.isNotEmpty() },
         country?.takeIf { economic },
@@ -53,8 +53,8 @@ private fun CalendarState.defaultShows() = economic && dividends && !earnings
 /** How many filters differ from the start; the releases' own filters don't count while releases are hidden. */
 internal fun CalendarState.changedFilters(): Int = listOf(
     !defaultShows(),
-    ahead != 14,
-    back != 0,
+    !monthView && ahead != 14,
+    !monthView && back != 0,
     economic && impact != "high",
     economic && topic.isNotEmpty(),
     economic && country != null,
@@ -97,9 +97,11 @@ private fun FilterSheet(state: CalendarState, onDismiss: () -> Unit) {
                 FilterChip("Dividends", state.dividends, onClick = { state.dividends = !state.dividends })
                 FilterChip("Earnings", state.earnings, onClick = { state.earnings = !state.earnings })
             }
-            Section("Period", "How far ahead the list reaches, and whether the last 7 days show too.") {
-                AHEADS.forEach { days -> FilterChip("Next $days days", state.ahead == days, onClick = { state.ahead = days }) }
-                FilterChip("With the past week", state.back > 0, onClick = { state.back = if (state.back > 0) 0 else 7 })
+            if (!state.monthView) {
+                Section("Period", "How far ahead the list reaches, and whether the last 7 days show too.") {
+                    AHEADS.forEach { days -> FilterChip("Next $days days", state.ahead == days, onClick = { state.ahead = days }) }
+                    FilterChip("With the past week", state.back > 0, onClick = { state.back = if (state.back > 0) 0 else 7 })
+                }
             }
             if (state.economic) {
                 Section("Impact", "High impact releases often move markets sharply, such as rate decisions, CPI and payrolls.") {
