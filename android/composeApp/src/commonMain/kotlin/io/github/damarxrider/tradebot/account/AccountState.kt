@@ -331,7 +331,7 @@ class PortfolioState(
         val rules = account?.let {
             val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
             val currencies = HashMap<String, String>()
-            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = fundamentals?.let { f -> runCatching { f.load(s).fundamentals.currency }.getOrDefault("") }.orEmpty() }
+            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = currencyOf(s) }
             val rates = HashMap<String, Closes?>()
             PriceRules(
                 currencyOf = { currencies[it].orEmpty() },
@@ -370,6 +370,14 @@ class PortfolioState(
         analysedAt = at
     }
 
+    /** A listing's currency never changes: kept as `cur.<symbol>` once known, instead of loading its fundamentals each time (#324). */
+    private suspend fun currencyOf(symbol: String): String {
+        store.get(CURRENCY_KEY + symbol)?.takeIf { it.isNotBlank() }?.let { return it }
+        val found = fundamentals?.let { f -> runCatching { f.load(symbol).fundamentals.currency }.getOrDefault("") }.orEmpty()
+        if (found.isNotBlank()) store.put(CURRENCY_KEY + symbol, found)
+        return found
+    }
+
     private var analysedKey: Int? = null
     private var analysedAt = 0L
 
@@ -391,6 +399,7 @@ class PortfolioState(
 
     companion object {
         /** The last analysis is reused this long when its inputs are unchanged. */
+        const val CURRENCY_KEY = "cur."
         const val ANALYSIS_FRESH_MS = 10 * 60_000L
 
         const val KEY_BENCH = "portfolio.benchmark"
