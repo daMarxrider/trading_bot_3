@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from PyQt6 import sip
+from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt6.QtWidgets import (
@@ -48,7 +49,7 @@ _feed: _Feed | None = None
 
 def name_feed() -> _Feed:
     global _feed
-    if _feed is None:
+    if _feed is None or sip.isdeleted(_feed):  # Qt's side can go before Python's reference does
         _feed = _Feed()
     return _feed
 
