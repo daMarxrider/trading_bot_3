@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.calendar
 
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.runtime.remember
 import io.github.damarxrider.tradebot.data.Candle
 import io.github.damarxrider.tradebot.data.EconActuals
@@ -166,7 +167,7 @@ fun CalendarPage(
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    LaunchedEffect(state.ahead, state.back, state.impact, state.dividends, state.earnings) { state.load() }
+    BackgroundLoad("calendar", state.ahead, state.back, state.impact, state.dividends, state.earnings) { state.load() }
     state.picked?.let {
         EventDetail(state, it, modifier, onShowOnChart)
         return

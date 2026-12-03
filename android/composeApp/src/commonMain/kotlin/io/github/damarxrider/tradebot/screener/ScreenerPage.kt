@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.screener
 
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -83,8 +84,8 @@ import io.github.damarxrider.tradebot.ui.TipIconButton
  */
 @Composable
 fun ScreenerPage(state: ScreenerState, universes: List<Universe>, onOpenSymbol: (String) -> Unit, modifier: Modifier = Modifier) {
-    // The run lives in the page's composition: leaving the page (or Stop, which bumps stopRequest) cancels it.
-    LaunchedEffect(state.runRequest, state.stopRequest) { state.runPending() }
+    // The run goes on when the page is left (#331); Stop, which bumps stopRequest, replaces and so cancels it.
+    BackgroundLoad("screener", state.runRequest, state.stopRequest) { state.runPending() }
 
     if (state.applied == null) {
         Box(modifier) {

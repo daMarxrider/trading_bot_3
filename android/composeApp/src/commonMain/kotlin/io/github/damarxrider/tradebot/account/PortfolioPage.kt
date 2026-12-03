@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.backgroundRunning
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.Canvas
 import io.github.damarxrider.tradebot.symbols.rememberSymbolNames
 import io.github.damarxrider.tradebot.ui.symbolChipTip
@@ -93,11 +96,10 @@ fun PortfolioPage(
     onOpenAt: (String, Day) -> Unit = { symbol, _ -> onOpenSymbol(symbol) },
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(state) { if (state.summary == null) state.load() }
-    // wallets added or removed on the Wallets tab: the holdings and the performance follow
+    val scope = rememberAppScope()
+    // loaded in the app's scope (#331); wallets added or removed on the Wallets tab: the holdings and the performance follow
     val walletRevision = state.wallets?.revision ?: 0
-    LaunchedEffect(walletRevision) { if (walletRevision > 0) state.load() }
+    BackgroundLoad("portfolio", state, walletRevision) { if (state.summary == null || walletRevision > 0) state.load() }
     Column(modifier) {
         ScrollTabs(
             listOf("Holdings", "Allocation", "Performance", "Dividends", "Wallets"), tab, onSelect = { tab = it },
@@ -343,12 +345,9 @@ private fun PerformanceLegend(own: String, ownColor: androidx.compose.ui.graphic
 private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    LaunchedEffect(state.benchmark, state.summary) {
-        busy = true
-        try { state.analyse() } finally { busy = false }
-    }
+    val scope = rememberAppScope()
+    BackgroundLoad("portfolio.analysis", state.benchmark, state.summary) { state.analyse() }
+    val busy = backgroundRunning("portfolio.analysis")
     rememberSymbolNames(listOf(state.benchmark) + (state.risk?.map { it.symbol }.orEmpty()))
     Column(Modifier.verticalScroll(rememberScrollState())) {
         val labels = Period.entries.map { it.label } + "vs ${state.benchmark}"

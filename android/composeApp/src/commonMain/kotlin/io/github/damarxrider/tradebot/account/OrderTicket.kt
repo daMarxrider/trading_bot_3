@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -67,7 +68,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
     if (!state.open) return
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     val auth = rememberAuthenticator()
     var review by remember { mutableStateOf<Pair<Double, Double?>?>(null) }
     var riskNotice by remember { mutableStateOf(false) }

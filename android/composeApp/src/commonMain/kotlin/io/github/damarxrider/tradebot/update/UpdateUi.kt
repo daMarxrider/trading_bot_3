@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.update
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -40,7 +41,7 @@ private sealed interface Step {
 fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: String) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     var step by remember { mutableStateOf<Step>(Step.Offer) }
     var progress by remember { mutableFloatStateOf(0f) }
 
