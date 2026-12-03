@@ -3,6 +3,8 @@
 
 package io.github.damarxrider.tradebot.news
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -85,10 +87,10 @@ fun NewsPage(
     var publisher by rememberSaveable { mutableStateOf<String?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var openUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     val now by rememberNow()
 
-    LaunchedEffect(watchlist) {
+    BackgroundLoad("news", watchlist) {
         if (feed.isStale(watchlist, NEWS_AUTO_REFRESH)) feed.refresh(watchlist)
     }
     LaunchedEffect(autoRefresh, watchlist) {

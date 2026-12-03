@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.calendar
 
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -86,7 +87,7 @@ internal fun EventDetail(state: CalendarState, e: EconEvent, modifier: Modifier,
     val type = LocalTradebotType.current
     val symbol = state.chartSymbol()
     PlatformBackHandler(enabled = true) { state.picked = null }
-    LaunchedEffect(e.key, symbol, state.stored) { state.loadMoves(e, symbol) }
+    BackgroundLoad("calendar.moves", e.key, symbol, state.stored) { state.loadMoves(e, symbol) }
     val now = state.time()
     val series = EconDetail.seriesFor(e)
     val unit = series?.unit.orEmpty()

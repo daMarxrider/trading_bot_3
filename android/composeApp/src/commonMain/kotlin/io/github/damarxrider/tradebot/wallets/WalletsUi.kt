@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.wallets
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -72,12 +74,12 @@ fun shortAddress(a: String) = if (a.length <= 14) a else a.take(6) + "…" + a.t
 fun WalletsView(state: WalletsState, modifier: Modifier = Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     var adding by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var hidden by remember { mutableStateOf(state.showHidden) }
     var status by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state) { state.refreshIfNeeded() }
+    BackgroundLoad("wallets", state) { state.refreshIfNeeded() }
     Column(modifier.verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {

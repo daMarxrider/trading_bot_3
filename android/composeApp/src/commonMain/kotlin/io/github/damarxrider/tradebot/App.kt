@@ -194,7 +194,12 @@ fun App(
     }
     LaunchedEffect(portfolio.ledger) { portfolio.ledgerNames().forEach { (symbol, name) -> markets.names.remember(symbol, name) } }
     TradebotTheme(settings.theme, settings.materialYou) {
-      androidx.compose.runtime.CompositionLocalProvider(io.github.damarxrider.tradebot.symbols.LocalSymbolNames provides markets.names) {
+      val appScope = androidx.compose.runtime.rememberCoroutineScope()
+      val loads = remember(appScope) { io.github.damarxrider.tradebot.ui.BackgroundLoads(appScope) } // outlive the pages (#331)
+      androidx.compose.runtime.CompositionLocalProvider(
+          io.github.damarxrider.tradebot.symbols.LocalSymbolNames provides markets.names,
+          io.github.damarxrider.tradebot.ui.LocalBackground provides loads,
+      ) {
         Box(Modifier.fillMaxSize()) {
             AppShell(
                 onSettings = { settings.screen = SettingsPage.Main },

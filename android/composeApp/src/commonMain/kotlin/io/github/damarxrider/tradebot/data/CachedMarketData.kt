@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.data
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.time.TimeSource
 
 /** Milliseconds from an arbitrary start; only differences matter. */
@@ -56,8 +58,12 @@ class CachedMarketData(
         searches.clear()
     }
 
+    /**
+     * Candles and histories are fetched to the end even when the page that asked is left (#331), so they are there on
+     * return instead of being downloaded again; the HTTP timeouts bound how long that takes.
+     */
     override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
-        candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) }
+        withContext(NonCancellable) { candles.getOrLoad(symbol to timeframe) { delegate.candles(symbol, timeframe) } }
 
     /** Never cached: Live mode wants the market now. */
     override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = delegate.latest(symbol, timeframe)
@@ -67,7 +73,7 @@ class CachedMarketData(
      * symbols (changing a parameter) doesn't download thousands of bars again (#324).
      */
     override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> =
-        histories.getOrLoad(Triple(symbol, timeframe, bars)) { delegate.history(symbol, timeframe, bars) }
+        withContext(NonCancellable) { histories.getOrLoad(Triple(symbol, timeframe, bars)) { delegate.history(symbol, timeframe, bars) } }
 
     /** Only the symbols without a fresh quote go to [delegate]. */
     override suspend fun quotes(symbols: List<String>): Map<String, Quote> {

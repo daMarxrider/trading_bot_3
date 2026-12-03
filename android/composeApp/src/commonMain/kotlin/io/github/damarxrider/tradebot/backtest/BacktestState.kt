@@ -214,6 +214,9 @@ class BacktestState(private val market: MarketData, private val store: KeyValueS
     var reportOpen by mutableStateOf(false)
 
     // -- parameter search (the desktop's Optimize) -------------------------------------------------------------
+    /** The running search, kept here so Stop works after coming back to the screen (#331). */
+    var optimizeJob: kotlinx.coroutines.Job? = null
+
     var optimizeOpen by mutableStateOf(false)
     var method by mutableStateOf(SearchMethod.Genetic)
     var objective by mutableStateOf(Objective.Sharpe)
