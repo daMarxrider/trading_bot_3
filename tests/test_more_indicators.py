@@ -4,7 +4,6 @@
 anchored VWAP."""
 import numpy as np
 import pandas as pd
-import pytest
 from .conftest import make_ohlc
 
 from tradebot.core.series import OHLC

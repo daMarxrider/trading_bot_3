@@ -14,7 +14,6 @@ pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
 from PyQt6.QtCore import Qt, QThreadPool  # noqa: E402
-from PyQt6.QtGui import QTextCursor  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 

@@ -1,6 +1,5 @@
 """A hand-written indicator with a loop: a streak counter and its RSI (Connors' second part)."""
 
-import math
 
 import numpy as np
 

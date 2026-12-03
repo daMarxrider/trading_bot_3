@@ -21,7 +21,6 @@ from tradebot.live import RiskLimits, TradingBot
 from tradebot.live.bot import exit_levels
 
 from .test_brokers_data import FakeExchange
-from .test_services import Scripted
 
 H = 3_600_000
 

@@ -47,6 +47,10 @@ jobs:
           done
           exit 1
 
+      # pyflakes and syntax errors only (#227); pinned so a new release can't fail an unchanged tree
+      - name: Lint
+        run: uvx ruff@0.17.6 check --select F,E9 .
+
       # no `gpu` extra: torch is large and CI has no GPU; torch-only tests skip themselves
       - name: Install
         run: uv sync --extra gui --python 3.14
