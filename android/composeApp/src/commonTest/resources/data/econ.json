@@ -1,0 +1,723 @@
+{
+ "topics": {
+  "CPI m/m": "inflation",
+  "Core CPI y/y": "inflation",
+  "Core PPI m/m": "inflation",
+  "Core PCE Price Index m/m": "inflation",
+  "FOMC Statement": "rates",
+  "Official Bank Rate": "rates",
+  "ADP Non-Farm Employment Change": "jobs",
+  "Non-Farm Employment Change": "jobs",
+  "Unemployment Claims": "jobs",
+  "Unemployment Rate": "jobs",
+  "Average Hourly Earnings m/m": "jobs",
+  "ISM Services PMI": "growth",
+  "Prelim GDP q/q": "growth",
+  "Retail Sales m/m": "growth",
+  "President Speaks": "other"
+ },
+ "about": [
+  [
+   "CPI m/m",
+   "USD",
+   "How consumer prices changed. Higher inflation than expected makes higher interest rates more likely.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "CPI m/m",
+   "EUR",
+   "How consumer prices changed. Higher inflation than expected makes higher interest rates more likely.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "CPI m/m",
+   "JPY",
+   "How consumer prices changed. Higher inflation than expected makes higher interest rates more likely.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Core CPI y/y",
+   "USD",
+   "How consumer prices changed without food and energy: the steadier measure of inflation.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Core CPI y/y",
+   "EUR",
+   "How consumer prices changed without food and energy: the steadier measure of inflation.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Core CPI y/y",
+   "JPY",
+   "How consumer prices changed without food and energy: the steadier measure of inflation.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Core PPI m/m",
+   "USD",
+   "How the prices producers charge changed, an early sign of consumer inflation.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Core PPI m/m",
+   "EUR",
+   "How the prices producers charge changed, an early sign of consumer inflation.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Core PPI m/m",
+   "JPY",
+   "How the prices producers charge changed, an early sign of consumer inflation.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Core PCE Price Index m/m",
+   "USD",
+   "The price index the US central bank targets. Core leaves out food and energy.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Core PCE Price Index m/m",
+   "EUR",
+   "The price index the US central bank targets. Core leaves out food and energy.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Core PCE Price Index m/m",
+   "JPY",
+   "The price index the US central bank targets. Core leaves out food and energy.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "FOMC Statement",
+   "USD",
+   "The US central bank's interest rate decision and what it says about the next ones.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "FOMC Statement",
+   "EUR",
+   "The US central bank's interest rate decision and what it says about the next ones.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "FOMC Statement",
+   "JPY",
+   "The US central bank's interest rate decision and what it says about the next ones.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Official Bank Rate",
+   "USD",
+   "A central bank's decision on its interest rate and what it says about the next ones.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Official Bank Rate",
+   "EUR",
+   "A central bank's decision on its interest rate and what it says about the next ones.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Official Bank Rate",
+   "JPY",
+   "A central bank's decision on its interest rate and what it says about the next ones.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "ADP Non-Farm Employment Change",
+   "USD",
+   "A private payroll firm's estimate of the jobs US companies added last month, out before the official jobs report.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "ADP Non-Farm Employment Change",
+   "EUR",
+   "A private payroll firm's estimate of the jobs US companies added last month, out before the official jobs report.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "ADP Non-Farm Employment Change",
+   "JPY",
+   "A private payroll firm's estimate of the jobs US companies added last month, out before the official jobs report.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Non-Farm Employment Change",
+   "USD",
+   "How many jobs US employers outside farming added or cut last month. A strong number points to a firm economy and makes rate cuts less likely.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Non-Farm Employment Change",
+   "EUR",
+   "How many jobs US employers outside farming added or cut last month. A strong number points to a firm economy and makes rate cuts less likely.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Non-Farm Employment Change",
+   "JPY",
+   "How many jobs US employers outside farming added or cut last month. A strong number points to a firm economy and makes rate cuts less likely.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Unemployment Claims",
+   "USD",
+   "How many people filed for unemployment benefits for the first time last week. Rising claims point to a cooling job market.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Unemployment Claims",
+   "EUR",
+   "How many people filed for unemployment benefits for the first time last week. Rising claims point to a cooling job market.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Unemployment Claims",
+   "JPY",
+   "How many people filed for unemployment benefits for the first time last week. Rising claims point to a cooling job market.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Unemployment Rate",
+   "USD",
+   "The share of people who want work and have none. A rise points to a weakening economy.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Unemployment Rate",
+   "EUR",
+   "The share of people who want work and have none. A rise points to a weakening economy.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Unemployment Rate",
+   "JPY",
+   "The share of people who want work and have none. A rise points to a weakening economy.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Average Hourly Earnings m/m",
+   "USD",
+   "How much pay per hour changed. Fast pay growth can keep inflation up.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Average Hourly Earnings m/m",
+   "EUR",
+   "How much pay per hour changed. Fast pay growth can keep inflation up.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Average Hourly Earnings m/m",
+   "JPY",
+   "How much pay per hour changed. Fast pay growth can keep inflation up.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "ISM Services PMI",
+   "USD",
+   "A survey of purchasing managers. Above 50 means activity grew, below 50 that it shrank.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "ISM Services PMI",
+   "EUR",
+   "A survey of purchasing managers. Above 50 means activity grew, below 50 that it shrank.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "ISM Services PMI",
+   "JPY",
+   "A survey of purchasing managers. Above 50 means activity grew, below 50 that it shrank.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Prelim GDP q/q",
+   "USD",
+   "How much the economy grew or shrank: the broadest measure of activity.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Prelim GDP q/q",
+   "EUR",
+   "How much the economy grew or shrank: the broadest measure of activity.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Prelim GDP q/q",
+   "JPY",
+   "How much the economy grew or shrank: the broadest measure of activity.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "Retail Sales m/m",
+   "USD",
+   "How much shops sold: the pulse of consumer spending.",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "Retail Sales m/m",
+   "EUR",
+   "How much shops sold: the pulse of consumer spending.",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "Retail Sales m/m",
+   "JPY",
+   "How much shops sold: the pulse of consumer spending.",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ],
+  [
+   "President Speaks",
+   "USD",
+   "",
+   "Usually moves the dollar, US index futures, gold and large crypto pairs within minutes."
+  ],
+  [
+   "President Speaks",
+   "EUR",
+   "",
+   "Usually moves the euro, European index futures and bond yields."
+  ],
+  [
+   "President Speaks",
+   "JPY",
+   "",
+   "Usually moves the currency it is about, and that country's indices and bond yields."
+  ]
+ ],
+ "values": {
+  "CES0000000001": {
+   "2026-04": 158112.0,
+   "2026-05": 158175.0,
+   "2026-06": 158252.0,
+   "2026-07": 158343.0,
+   "2026-08": 158448.0,
+   "2026-09": 158567.0,
+   "2026-10": 158700.0
+  },
+  "LNS14000000": {
+   "2026-09": 4.2,
+   "2026-10": 4.1
+  },
+  "CUSR0000SA0": {
+   "2026-08": 335.0,
+   "2026-09": 336.298,
+   "2026-10": 337.476
+  },
+  "CUUR0000SA0": {
+   "2025-10": 326.0,
+   "2026-10": 337.511
+  },
+  "TOTAL": {
+   "2026-10": 4.0,
+   "2026-11": 3.7
+  }
+ },
+ "now": 1796313000000,
+ "stored": [
+  {
+   "time": 1793971800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "forecast": "130K"
+  },
+  {
+   "time": 1793804400000,
+   "title": "ISM Services PMI",
+   "country": "USD",
+   "forecast": "51.0"
+  },
+  {
+   "time": 1796223600000,
+   "title": "ISM Services PMI",
+   "country": "USD",
+   "forecast": "52.1"
+  },
+  {
+   "time": 1796391000000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "forecast": "92K"
+  }
+ ],
+ "figures": [
+  {
+   "time": 1793971800000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "forecast": "130K",
+   "actual": "133K",
+   "surprise": "+3K"
+  },
+  {
+   "time": 1796391000000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "forecast": "92K",
+   "actual": "\u2014",
+   "surprise": "\u2014"
+  },
+  {
+   "time": 1794490200000,
+   "title": "CPI m/m",
+   "country": "USD",
+   "forecast": "0.3%",
+   "actual": "0.4%",
+   "surprise": "+0.1%"
+  },
+  {
+   "time": 1794490200000,
+   "title": "CPI y/y",
+   "country": "USD",
+   "forecast": "3.5%",
+   "actual": "3.5%",
+   "surprise": "\u00b10.0%"
+  },
+  {
+   "time": 1793971800000,
+   "title": "Unemployment Rate",
+   "country": "USD",
+   "forecast": "4.2%",
+   "actual": "4.1%",
+   "surprise": "\u22120.1%"
+  },
+  {
+   "time": 1796032800000,
+   "title": "CPI Flash Estimate y/y",
+   "country": "EUR",
+   "forecast": "3.9%",
+   "actual": "3.7%",
+   "surprise": "\u22120.2%"
+  },
+  {
+   "time": 1794996000000,
+   "title": "Final CPI y/y",
+   "country": "EUR",
+   "forecast": "4.0%",
+   "actual": "4.0%",
+   "surprise": "\u00b10.0%"
+  },
+  {
+   "time": 1796223600000,
+   "title": "ISM Services PMI",
+   "country": "USD",
+   "forecast": "52.1",
+   "actual": "\u2014",
+   "surprise": "\u2014"
+  }
+ ],
+ "history": [
+  {
+   "time": 1796391000000,
+   "title": "Non-Farm Employment Change",
+   "country": "USD",
+   "forecast": "92K",
+   "rows": [
+    [
+     "2026-10",
+     1793971800000,
+     "133K",
+     "130K",
+     "+3K"
+    ],
+    [
+     "2026-09",
+     1790944200000,
+     "119K",
+     "\u2014",
+     "\u2014"
+    ],
+    [
+     "2026-08",
+     1788525000000,
+     "105K",
+     "\u2014",
+     "\u2014"
+    ],
+    [
+     "2026-07",
+     1786105800000,
+     "91K",
+     "\u2014",
+     "\u2014"
+    ]
+   ]
+  },
+  {
+   "time": 1796223600000,
+   "title": "ISM Services PMI",
+   "country": "USD",
+   "forecast": "52.1",
+   "rows": [
+    [
+     "2026-10",
+     1793804400000,
+     "\u2014",
+     "51.0",
+     "\u2014"
+    ]
+   ]
+  }
+ ],
+ "candles": [
+  [
+   1793910600000,
+   100.0,
+   100.0
+  ],
+  [
+   1793975400000,
+   101.0,
+   103.0
+  ],
+  [
+   1793979000000,
+   102.0,
+   106.0
+  ],
+  [
+   1793982600000,
+   103.0,
+   109.0
+  ],
+  [
+   1793986200000,
+   104.0,
+   101.0
+  ],
+  [
+   1793989800000,
+   105.0,
+   104.0
+  ],
+  [
+   1793993400000,
+   106.0,
+   107.0
+  ],
+  [
+   1793997000000,
+   100.0,
+   110.0
+  ],
+  [
+   1794000600000,
+   101.0,
+   102.0
+  ],
+  [
+   1794004200000,
+   102.0,
+   105.0
+  ],
+  [
+   1794007800000,
+   103.0,
+   108.0
+  ],
+  [
+   1794011400000,
+   104.0,
+   100.0
+  ],
+  [
+   1794015000000,
+   105.0,
+   103.0
+  ],
+  [
+   1794018600000,
+   106.0,
+   106.0
+  ],
+  [
+   1794022200000,
+   100.0,
+   109.0
+  ],
+  [
+   1794025800000,
+   101.0,
+   101.0
+  ],
+  [
+   1794029400000,
+   102.0,
+   104.0
+  ],
+  [
+   1794033000000,
+   103.0,
+   107.0
+  ],
+  [
+   1794036600000,
+   104.0,
+   110.0
+  ],
+  [
+   1794040200000,
+   105.0,
+   102.0
+  ],
+  [
+   1794043800000,
+   106.0,
+   105.0
+  ],
+  [
+   1794047400000,
+   100.0,
+   108.0
+  ],
+  [
+   1794051000000,
+   101.0,
+   100.0
+  ],
+  [
+   1794054600000,
+   102.0,
+   103.0
+  ],
+  [
+   1794058200000,
+   103.0,
+   106.0
+  ],
+  [
+   1794061800000,
+   104.0,
+   109.0
+  ],
+  [
+   1794065400000,
+   105.0,
+   101.0
+  ],
+  [
+   1794069000000,
+   106.0,
+   104.0
+  ],
+  [
+   1794072600000,
+   100.0,
+   107.0
+  ],
+  [
+   1794076200000,
+   101.0,
+   110.0
+  ],
+  [
+   1794079800000,
+   102.0,
+   102.0
+  ],
+  [
+   1794083400000,
+   103.0,
+   105.0
+  ],
+  [
+   1794087000000,
+   104.0,
+   108.0
+  ],
+  [
+   1794090600000,
+   105.0,
+   100.0
+  ],
+  [
+   1794094200000,
+   106.0,
+   103.0
+  ],
+  [
+   1794097800000,
+   100.0,
+   106.0
+  ],
+  [
+   1794101400000,
+   101.0,
+   109.0
+  ],
+  [
+   1794105000000,
+   102.0,
+   101.0
+  ],
+  [
+   1794108600000,
+   103.0,
+   104.0
+  ],
+  [
+   1794112200000,
+   104.0,
+   107.0
+  ],
+  [
+   1794115800000,
+   105.0,
+   110.0
+  ]
+ ],
+ "times": [
+  1793971800000,
+  1794020400000,
+  1790861400000
+ ],
+ "moves": [
+  [
+   1793971800000,
+   3.0000000000000027,
+   6.000000000000005
+  ],
+  [
+   1794020400000,
+   9.000000000000007,
+   1.0000000000000009
+  ]
+ ],
+ "countdown": [
+  [
+   -5,
+   "released"
+  ],
+  [
+   0,
+   "in 0 min"
+  ],
+  [
+   59,
+   "in 59 min"
+  ],
+  [
+   60,
+   "in 1 h 00 min"
+  ],
+  [
+   1300,
+   "in 21 h 40 min"
+  ],
+  [
+   2879,
+   "in 47 h 59 min"
+  ],
+  [
+   2880,
+   "in 2 days"
+  ],
+  [
+   9000,
+   "in 6 days"
+  ]
+ ]
+}

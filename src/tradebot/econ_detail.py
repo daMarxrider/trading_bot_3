@@ -205,13 +205,13 @@ def month_value(series: Series, values: Values, month: str) -> float | None:
     if now is None:
         return None
     if series.how == "level":
-        return round(now, 1)
+        return round(now, 1) + 0.0  # never "-0.0"
     before = got.get(_shift(month, -12 if series.how == "yoy" else -1))
     if not before:
         return None
-    return (
-        float(round(now - before)) if series.how == "diff" else round((now / before - 1) * 100, 1)
-    )
+    if series.how == "diff":
+        return float(round(now - before)) + 0.0
+    return round((now / before - 1) * 100, 1) + 0.0
 
 
 def actual(event: EconEvent, values: Values, now: datetime) -> float | None:

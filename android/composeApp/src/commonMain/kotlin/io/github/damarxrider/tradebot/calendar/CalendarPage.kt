@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.calendar
 
+import androidx.compose.runtime.remember
+import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.EconActuals
+import io.github.damarxrider.tradebot.data.EconDetail
+import io.github.damarxrider.tradebot.data.EconMove
+import io.github.damarxrider.tradebot.data.EconValues
+import io.github.damarxrider.tradebot.data.MarketDataException
+import io.github.damarxrider.tradebot.ui.Triangle
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +71,36 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
     var loading by mutableStateOf(false)
         private set
 
+    /** The event details (#266): the release open in full, the filter by kind, and what the details are built from. */
+    var picked by mutableStateOf<EconEvent?>(null)
+    var topic by mutableStateOf("")
+    var values by mutableStateOf<EconValues>(emptyMap())
+        private set
+    var stored by mutableStateOf<List<EconEvent>>(emptyList())
+        private set
+    var moves by mutableStateOf<Pair<Pair<Triple<Long, String, String>, String>, List<EconMove>>?>(null)
+        private set
+
+    /** The official series, and the chart's symbol with its hourly candles; set by the app. */
+    var actuals: EconActuals? = null
+    var chartSymbol: () -> String = { "" }
+    var hourly: (suspend (String) -> List<Candle>)? = null
+
+    fun time(): Long = now()
+
+    /** How [symbol] moved after the earlier releases of [e]; none when there are no candles. */
+    suspend fun loadMoves(e: EconEvent, symbol: String) {
+        val key = e.key to symbol
+        if (moves?.first == key) return
+        val times = EconDetail.pastTimes(e, stored, now())
+        val candles = if (times.isEmpty()) emptyList() else try {
+            hourly?.invoke(symbol).orEmpty()
+        } catch (failure: MarketDataException) {
+            emptyList()
+        }
+        moves = key to EconDetail.moves(times, candles)
+    }
+
     /** Which rows show (#270): the economic releases, and the dividend and earnings dates of held and watched stocks. */
     var economic by mutableStateOf(true)
     var dividends by mutableStateOf(true)
@@ -79,6 +118,7 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
         try {
             val t = now()
             events = calendar.load(t - back * 86_400_000L, t + ahead * 86_400_000L, impact)
+            stored = calendar.stored()
             val kinds = setOfNotNull("dividends".takeIf { dividends }, "earnings".takeIf { earnings })
             val source = companySource
             if (kinds.isEmpty() || source == null) {
@@ -89,12 +129,20 @@ class CalendarState(val calendar: EconCalendar, private val now: () -> Long) {
                 held = c.held
                 company = calendarRows(c.snapshots, today.plusDays(-back), today.plusDays(ahead), today, kinds)
             }
+            actuals?.let { values = it.load(events.orEmpty()) } // last: the list shows while the sources answer
         } finally {
             loading = false
         }
     }
 
-    val shown: List<EconEvent> get() = if (!economic) emptyList() else events.orEmpty().filter { country == null || it.country.equals(country, ignoreCase = true) }
+    val shown: List<EconEvent>
+        get() = if (!economic) {
+            emptyList()
+        } else {
+            events.orEmpty().filter {
+                (country == null || it.country.equals(country, ignoreCase = true)) && (topic.isEmpty() || EconDetail.topic(it.title) == topic)
+            }
+        }
 }
 
 /** A row of the merged list: an economic release, or a company date placed at midday UTC (the same local date everywhere). */
@@ -110,11 +158,21 @@ private sealed class CalRow(val time: Long) {
  * Tapping a company date opens the symbol's daily chart at that date.
  */
 @Composable
-fun CalendarPage(state: CalendarState, modifier: Modifier = Modifier, onOpenAt: (String, Day) -> Unit = { _, _ -> }) {
+fun CalendarPage(
+    state: CalendarState,
+    modifier: Modifier = Modifier,
+    onOpenAt: (String, Day) -> Unit = { _, _ -> },
+    onShowOnChart: (Long) -> Unit = {},
+) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     LaunchedEffect(state.ahead, state.back, state.impact, state.dividends, state.earnings) { state.load() }
+    state.picked?.let {
+        EventDetail(state, it, modifier, onShowOnChart)
+        return
+    }
     Column(modifier) {
+        if (state.economic) NextRelease(state)
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -149,6 +207,13 @@ fun CalendarPage(state: CalendarState, modifier: Modifier = Modifier, onOpenAt: 
             listOf("Upcoming", "With the past week"), if (state.back == 0) 0 else 1,
             tips = listOf("Only dates from today on.", "Also the last 7 days, to look back at recent releases and company dates."),
         ) { state.back = if (it == 0) 0 else 7 }
+        if (state.economic) {
+            val topics = listOf("" to "All kinds", "inflation" to "Inflation", "rates" to "Rates", "jobs" to "Jobs", "growth" to "Growth")
+            ChipRow(
+                topics.map { it.second }, topics.indexOfFirst { it.first == state.topic },
+                tips = topics.map { (key, label) -> if (key.isEmpty()) "Releases of every kind." else "Only releases about ${label.lowercase()}." },
+            ) { state.topic = topics[it].first }
+        }
         val countries = state.events.orEmpty().map { it.country.uppercase() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (state.economic && countries.size > 1) {
             val labels = listOf<String?>(null) + countries
@@ -173,7 +238,7 @@ fun CalendarPage(state: CalendarState, modifier: Modifier = Modifier, onOpenAt: 
                 }
                 items(items, key = { r -> rowKey(r) }) { r ->
                     when (r) {
-                        is CalRow.Econ -> EconRow(r.e)
+                        is CalRow.Econ -> EconRow(r.e, state) { state.picked = r.e }
                         is CalRow.Company -> CompanyRow(r.c, state.held[r.c.symbol]) { onOpenAt(r.c.symbol, r.c.day) }
                     }
                 }
@@ -193,21 +258,50 @@ private fun rowKey(r: CalRow): String = when (r) {
     is CalRow.Company -> "c${r.c.day}|${r.c.symbol}|${r.c.kind}"
 }
 
+/** The next high-impact release and how long until it; tapping opens it. */
 @Composable
-private fun EconRow(e: EconEvent) {
+private fun NextRelease(state: CalendarState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
+    var now by remember { mutableStateOf(state.time()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = state.time()
+        }
+    }
+    val next = EconDetail.nextHigh(state.events.orEmpty(), now) ?: return
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(10.dp))
+            .background(colors.accentContainer).clickable(onClickLabel = "Open ${next.title}") { state.picked = next }.padding(12.dp),
+    ) {
+        Text("Next high impact · ${EconDetail.countdown(next.time, now)}", color = colors.onAccentContainer, style = type.label)
+        Text("${next.country} ${next.title}", color = colors.onAccentContainer, style = type.body.copy(fontWeight = FontWeight.SemiBold))
+    }
+}
+
+@Composable
+private fun EconRow(e: EconEvent, state: CalendarState, onClick: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val unit = EconDetail.seriesFor(e)?.unit.orEmpty()
+    val actual = EconDetail.actual(e, state.values, state.time())
+    val diff = EconDetail.surprise(actual, e.forecast, unit)
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Open ${e.title}", onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
         Text(formatTime(e.time, TimeStyle.Clock) + if (e.approx) "~" else "", Modifier.width(56.dp), color = colors.muted, style = type.figure)
         Column(Modifier.weight(1f)) {
             Text(e.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
-            val extra = listOfNotNull(e.forecast.takeIf { it.isNotEmpty() }?.let { "forecast $it" }, e.previous.takeIf { it.isNotEmpty() }?.let { "previous $it" })
+            val extra = listOfNotNull(actual?.let { "actual ${EconDetail.text(it, unit)}" }, e.forecast.takeIf { it.isNotEmpty() }?.let { "forecast $it" }, e.previous.takeIf { it.isNotEmpty() }?.let { "previous $it" })
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val c = when (e.impact) { "high" -> colors.down; "medium" -> colors.warn; else -> colors.muted }
                 Box(Modifier.size(8.dp).clip(CircleShape).background(c))
                 Text((listOf(e.country, "${e.impact} impact") + extra).filter { it.isNotEmpty() }.joinToString(" · "), color = colors.muted, style = type.secondary)
             }
         }
+        if (diff != null && diff != 0.0) Box(Modifier.padding(start = 8.dp, top = 6.dp)) { Triangle(pointsUp = diff > 0, color = if (diff > 0) colors.up else colors.down) }
     }
 }
 

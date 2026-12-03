@@ -94,6 +94,12 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
         focusTime = day.epochDay * 86_400_000L
     }
 
+    /** The charted symbol around the release at [time] (#266): hourly candles while it is recent enough for them. */
+    fun chartRelease(time: Long, now: Long) {
+        if (now - time < 30 * 86_400_000L) chooseTimeframe(Timeframe.H1)
+        focusTime = time
+    }
+
     fun chooseTimeframe(tf: Timeframe) {
         timeframe = tf
         store.put(KEY_TIMEFRAME, tf.name)
