@@ -125,7 +125,7 @@ def test_choosing_a_theme_saves_it_but_starting_up_doesnt(config_file, monkeypat
     from tradebot.gui import app as gui
     from tradebot.gui.theme import ThemeManager
 
-    app = App.instance() or App([])  # keep a reference: a collected QApplication crashes Qt
+    _app = App.instance() or App([])  # keep a reference: a collected QApplication crashes Qt
     monkeypatch.setattr(gui.ChartView, "load", lambda self: None)  # no network
     config_file.parent.mkdir()
     config_file.write_text(USER_CONFIG)
@@ -156,7 +156,7 @@ def test_unknown_configured_theme_falls_back_to_graphite(config_file, monkeypatc
     from tradebot.gui import app as gui
     from tradebot.gui.theme import ThemeManager
 
-    app = App.instance() or App([])  # keep a reference: a collected QApplication crashes Qt
+    _app = App.instance() or App([])  # keep a reference: a collected QApplication crashes Qt
     monkeypatch.setattr(gui.ChartView, "load", lambda self: None)
     monkeypatch.setattr(gui.SettingsDialog, "exec", lambda self: None)
     themes = ThemeManager(user_dir=config_file.parent / "themes")

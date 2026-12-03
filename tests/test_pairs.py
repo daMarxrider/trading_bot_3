@@ -292,7 +292,7 @@ class StubData:
 
 def stub_broker(data, fail_on=None):
     from tradebot.brokers.base import BaseBroker
-    from tradebot.core.models import Balance, Order, OrderStatus, OrderType, Ticker
+    from tradebot.core.models import Order, OrderStatus, OrderType, Ticker
 
     class Stub(BaseBroker):
         name = "stub-pairs"

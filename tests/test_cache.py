@@ -244,7 +244,6 @@ def test_peek_reads_the_disk_without_network(disk):
 
 # -- symbol lists ------------------------------------------------------------------------------------------
 def test_instrument_names_are_kept_on_disk(monkeypatch):
-    from tradebot import symbols
     from tradebot.symbols import SymbolMatch, symbol_name
 
     calls = []
