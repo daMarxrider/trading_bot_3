@@ -95,21 +95,26 @@ fun PortfolioPage(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(state) { if (state.summary == null) state.load() }
+    // wallets added or removed on the Wallets tab: the holdings and the performance follow
+    val walletRevision = state.wallets?.revision ?: 0
+    LaunchedEffect(walletRevision) { if (walletRevision > 0) state.load() }
     Column(modifier) {
         ScrollTabs(
-            listOf("Holdings", "Allocation", "Performance", "Dividends"), tab, onSelect = { tab = it },
+            listOf("Holdings", "Allocation", "Performance", "Dividends", "Wallets"), tab, onSelect = { tab = it },
             tips = listOf(
                 "What you own at every broker, with today's value, gains and the brokers' sync status.",
                 "How your money is split, by holding or by asset class.",
                 "How the portfolio did against a benchmark over a period, its risk shares, and a rebalancing plan.",
                 "Dividends received, coming up and expected, their history and growth.",
+                "Crypto wallets you watch by their public address: balances in euro, the optional decoy queries and explorer keys.",
             ),
         )
         when (tab) {
-            0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load() } }
+            0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load(refreshWallets = true) } }
             1 -> Allocation(state)
             2 -> PerformanceView(state, markets)
-            else -> DividendsView(state, onOpenSymbol, onOpenAt)
+            3 -> DividendsView(state, onOpenSymbol, onOpenAt)
+            else -> state.wallets?.let { io.github.damarxrider.tradebot.wallets.WalletsView(it) }
         }
     }
 }
@@ -221,7 +226,7 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
 }
 
 internal fun brokerTitle(id: String): String =
-    io.github.damarxrider.tradebot.brokers.BrokerKind.entries.firstOrNull { it.id == id }?.title ?: ManualBroker.entries.firstOrNull { it.id == id }?.title ?: id.ifEmpty { "Other" }
+    if (id == io.github.damarxrider.tradebot.wallets.WALLETS_BROKER) "Wallets" else io.github.damarxrider.tradebot.brokers.BrokerKind.entries.firstOrNull { it.id == id }?.title ?: ManualBroker.entries.firstOrNull { it.id == id }?.title ?: id.ifEmpty { "Other" }
 
 @Composable
 private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {

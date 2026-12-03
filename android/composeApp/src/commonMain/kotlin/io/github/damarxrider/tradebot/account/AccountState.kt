@@ -41,6 +41,9 @@ class PortfolioState(
 ) {
     var fundamentals: FundamentalsClient? = null
 
+    /** The watched crypto wallets (#312): their balances join the holdings, their history the performance. */
+    var wallets: io.github.damarxrider.tradebot.wallets.WalletsState? = null
+
     /** Opens a picked CSV in the import screen, which tells holdings files from broker exports (#269). */
     var onCsv: ((String, ManualBroker) -> Unit)? = null
 
@@ -229,7 +232,15 @@ class PortfolioState(
     val shown: List<Holding> get() = summary?.holdings.orEmpty().filter { brokerFilter == null || it.broker == brokerFilter }.sortedByDescending { it.value }
 
     /** Every broker's positions, priced (crypto against USDT, stablecoins at 1), with stock dividends. */
-    suspend fun load() {
+    private var brokerHoldings: List<Holding> = emptyList()
+
+    /** The brokers' holdings and the wallets' (priced in EUR) as the summary. */
+    private fun publish() {
+        val hs = brokerHoldings + wallets?.holdings().orEmpty()
+        summary = if (cash > 0) PortfolioSummary(hs, cash) else PortfolioSummary(hs)
+    }
+
+    suspend fun load(refreshWallets: Boolean = false) {
         loading = true
         try {
             val syncs = mutableListOf<BrokerSync>()
@@ -282,7 +293,8 @@ class PortfolioState(
                 dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
                 describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
             )
-            summary = if (cash > 0) PortfolioSummary(s.holdings, cash) else s
+            brokerHoldings = s.holdings
+            publish()
             missing = miss
             val f = fundamentals
             snapshots = if (f == null) emptyMap() else coroutineScope {
@@ -297,7 +309,14 @@ class PortfolioState(
             }
             keepClosed(kept.keys)
             sync = syncs
-            if (brokerFilter != null && s.holdings.none { it.broker == brokerFilter }) brokerFilter = null
+            wallets?.takeIf { it.hasWallets }?.let { w ->
+                // after the brokers are shown: reading the wallets can take a while (decoys are throttled)
+                if (refreshWallets || !w.loaded) w.refresh()
+                publish()
+                val n = w.store.wallets().size
+                sync = syncs + BrokerSync("Wallets", w.message ?: "$n wallet${if (n == 1) "" else "s"} · ${w.holdings().size} assets", w.message != null)
+            }
+            if (brokerFilter != null && summary?.holdings.orEmpty().none { it.broker == brokerFilter }) brokerFilter = null
         } finally {
             loading = false
         }
@@ -324,10 +343,15 @@ class PortfolioState(
         val events = ledger
         val tickers = if (events.isEmpty()) emptyMap() else tickersOf(events.map { it.isin }.filter { it.isNotEmpty() }.distinct())
         val account = if (events.isEmpty()) null else accountInputs(events, tickers)
-        val fills = account?.fills ?: journal.fills("real")
+        val wallet = wallets?.takeIf { it.hasWallets }?.history()
+        val fills = (account?.fills ?: journal.fills("real")) + wallet?.fills.orEmpty()
+        // with a transaction export only the cash account's external entries are flows: a wallet's deposits are added there too
+        val cashEntries = account?.cash?.let { it + wallet?.cashEntries().orEmpty() }
         val moves = account?.moves.orEmpty()
         val symbols = (fills.map { it.symbol } + moves.map { it.symbol } + summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingSymbol(it) }).distinct()
+            .filter { !it.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) } // priced in EUR by the wallets, below
         val raw = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap().toMutableMap()
+        wallet?.let { raw.putAll(it.closes) }
         val rules = account?.let {
             val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
             val currencies = HashMap<String, String>()
@@ -345,7 +369,7 @@ class PortfolioState(
         val closes = if (rules == null) raw else {
             val out = LinkedHashMap<String, Closes>()
             for ((s, c) in raw.toMap()) {
-                if (s !in fills.map { it.symbol }.toSet() && s !in moves.map { it.symbol }.toSet()) { out[s] = c; continue }
+                if (s.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) || (s !in fills.map { it.symbol }.toSet() && s !in moves.map { it.symbol }.toSet())) { out[s] = c; continue }
                 val priced = rules.apply(s, c) { other -> raw[other] ?: dailyCloses(other)?.also { raw[other] = it } } ?: continue
                 val (aligned, note) = rebaseToFills(priced, fills.filter { it.symbol == s })
                 if (note != null) rules.notes[s] = listOfNotNull(rules.notes[s], note).joinToString("; ")
@@ -354,11 +378,11 @@ class PortfolioState(
             out
         }
         val bench = dailyCloses(benchmark)
-        perf = if (fills.isEmpty() && moves.isEmpty() && account?.cash.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, account?.cash)
-        inputs = Inputs(fills, closes, bench, moves, account?.cash)
+        perf = if (fills.isEmpty() && moves.isEmpty() && cashEntries.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, cashEntries)
+        inputs = Inputs(fills, closes, bench, moves, cashEntries)
         priceNotes = perf?.let { p ->
             priceNotes(p.summary, rules?.notes.orEmpty(), if (account == null) emptyList() else checkPrices(fills, closes, p.history.days.last()))
-        }.orEmpty()
+        }.orEmpty() + wallet?.notes.orEmpty()
         if (perf == null) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
         val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
