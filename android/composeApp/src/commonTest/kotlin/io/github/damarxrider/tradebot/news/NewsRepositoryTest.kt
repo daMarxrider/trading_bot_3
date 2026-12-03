@@ -8,6 +8,8 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -30,10 +32,12 @@ class NewsRepositoryTest {
     private val broken = NewsSource("broken", "Broken Feed", SourceScope.Any, "https://feeds.test/broken")
     private val down = NewsSource("down", "Down Feed", SourceScope.Any, "https://feeds.test/down")
 
+    private val lock = Mutex()
+
     private fun repository(sources: List<NewsSource>, requested: MutableList<String> = mutableListOf()): NewsRepository {
         val engine = MockEngine { request ->
             val url = request.url.toString()
-            requested += url
+            lock.withLock { requested += url } // feeds are fetched at the same time
             when {
                 url == "https://feeds.test/desk" -> respond(
                     rss(
