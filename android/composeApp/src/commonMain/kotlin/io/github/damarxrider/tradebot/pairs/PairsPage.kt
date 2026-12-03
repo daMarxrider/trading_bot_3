@@ -3,6 +3,8 @@
 
 package io.github.damarxrider.tradebot.pairs
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.Canvas
 import io.github.damarxrider.tradebot.symbols.rememberSymbolNames
 import io.github.damarxrider.tradebot.ui.symbolChipTip
@@ -101,7 +103,7 @@ fun PairsPage(state: PairsState, markets: MarketsState, onOpenSymbol: (String) -
         PairAnalysis(state, markets, onOpenSymbol, modifier)
         return
     }
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     val universes = PairGroups + markets.watchlists.lists.filter { it.entries.size >= 2 }.map { PairUniverse(it.name, it.symbols) }
     Box(modifier) {
         Column(Modifier.fillMaxSize()) {
@@ -311,7 +313,7 @@ private fun Note(text: String, modifier: Modifier) {
 @Composable
 private fun PairAnalysis(state: PairsState, markets: MarketsState, onOpenSymbol: (String) -> Unit, modifier: Modifier) {
     val colors = LocalTradebotColors.current
-    LaunchedEffect(state.legA, state.legB, state.settings) { state.analyse() }
+    BackgroundLoad("pairs.analysis", state.legA, state.legB, state.settings) { state.analyse() }
     PlatformBackHandler(enabled = true) { state.analysisOpen = false }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     Column(modifier) {

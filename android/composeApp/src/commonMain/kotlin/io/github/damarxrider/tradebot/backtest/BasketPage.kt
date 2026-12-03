@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.backtest
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +69,7 @@ fun BasketPage(state: BasketState, markets: MarketsState, modifier: Modifier = M
 private fun BasketSetup(state: BasketState, markets: MarketsState, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     Column(modifier) {
         ScrollWithActions(Modifier.weight(1f), content = {
             val all = Strategies.all

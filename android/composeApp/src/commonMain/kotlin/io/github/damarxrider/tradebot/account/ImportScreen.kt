@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -246,10 +248,10 @@ fun ImportScreen(state: ImportState) {
     if (state.text == null) return
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     var busy by androidx.compose.runtime.remember { mutableStateOf(false) }
     PlatformBackHandler(enabled = true) { state.close() }
-    LaunchedEffect(state.text) { state.resolve() }
+    BackgroundLoad("import", state.text) { state.resolve() }
     Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = READABLE_WIDTH).fillMaxSize()) {
             ScreenBar("Import CSV", lead = { TipIconButton(TbIcons.Close, "Close", "Closes without importing anything.", { state.close() }) }, actions = {})

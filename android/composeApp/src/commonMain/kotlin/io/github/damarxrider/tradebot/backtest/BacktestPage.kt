@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.backtest
 
+import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,7 +98,7 @@ fun BacktestPage(state: BacktestState, markets: MarketsState, modifier: Modifier
 private fun SetupForm(state: BacktestState, markets: MarketsState, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     val (errors, params) = state.checked()
     val costs = state.costs()
     val (tradeErrors, trade) = state.tradeChecked()
@@ -502,19 +503,18 @@ private fun MonthlyTab(r: BacktestReport) {
 
 /**
  * The desktop's Optimize: a genetic or particle-swarm search of the strategy's parameters on the first 70 % of the
- * candles, then the winner on the remaining 30 % it never saw. Leaving the screen stops a running search.
+ * candles, then the winner on the remaining 30 % it never saw. A running search goes on when another tab is opened (#331); Back stops it.
  */
 @Composable
 private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: MarketsState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
-    val scope = rememberCoroutineScope()
-    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    PlatformBackHandler(enabled = true) { job?.cancel(); state.optimizeOpen = false }
+    val scope = rememberAppScope()
+    PlatformBackHandler(enabled = true) { state.optimizeJob?.cancel(); state.optimizeOpen = false }
     Column(modifier) {
         ScreenBar(
             "Optimize ${state.strategy.displayName}",
-            lead = { TipIconButton(TbIcons.Back, "Back to the setup", "Back to the strategy settings. A running search stops.", { job?.cancel(); state.optimizeOpen = false }) },
+            lead = { TipIconButton(TbIcons.Back, "Back to the setup", "Back to the strategy settings. A running search stops.", { state.optimizeJob?.cancel(); state.optimizeOpen = false }) },
             actions = {},
         )
         ScrollWithActions(Modifier.weight(1f), content = {
@@ -568,11 +568,11 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.optimizing) {
                 Tip("Stops the search.", Modifier.weight(1f)) {
-                    OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Stop") }
+                    OutlinedButton(onClick = { state.optimizeJob?.cancel() }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Stop") }
                 }
             } else if (state.optimization == null && state.walkResult == null && state.metaResult == null) {
                 Tip(Glossary.explain("optimize"), Modifier.weight(1f), "Search") {
-                    Button(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Button(onClick = { state.optimizeJob = scope.launch { state.optimize() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Icon(TbIcons.Play, null, Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Search", style = type.tab)
@@ -581,7 +581,7 @@ private fun OptimizeView(state: BacktestState, modifier: Modifier, markets: Mark
             } else {
                 // the result's "Use these parameters" is the main action now
                 Tip("Runs the search again with the settings above. The search is random, so the result can differ.", Modifier.weight(1f)) {
-                    OutlinedButton(onClick = { job = scope.launch { state.optimize() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    OutlinedButton(onClick = { state.optimizeJob = scope.launch { state.optimize() } }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text("Search again", style = type.tab)
                     }
                 }

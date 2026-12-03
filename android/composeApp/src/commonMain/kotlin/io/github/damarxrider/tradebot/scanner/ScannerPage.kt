@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.scanner
 
+import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -78,8 +79,8 @@ private val CHANGE_COL = 80.dp
 fun ScannerPage(state: ScannerState, markets: MarketsState, onOpenSymbol: (String) -> Unit, modifier: Modifier = Modifier) {
     val setup = state.setup
     val symbols = setup.symbols(markets.watchlists)
-    LaunchedEffect(state.running, setup, symbols) {
-        if (!state.running || symbols.isEmpty()) return@LaunchedEffect
+    BackgroundLoad("scanner", state.running, setup, symbols) {
+        if (!state.running || symbols.isEmpty()) return@BackgroundLoad
         while (true) {
             awaitForeground()
             state.scanOnce(symbols, nowMillis = { Clock.System.now().toEpochMilliseconds() }, gate = { awaitForeground() })
