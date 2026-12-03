@@ -51,6 +51,19 @@ class UpdatesTest {
     }
 
     @Test
+    fun theChangelogLinkSpansFromTheInstalledVersion() {
+        val notes = "## What's Changed\n* A (#1)\n\n**Full Changelog**: https://github.com/daMarxrider/trading_bot_3/compare/v2.28.0...v2.29.0"
+        assertEquals(
+            "## What's Changed\n* A (#1)\n\n**Full Changelog**: https://github.com/daMarxrider/trading_bot_3/compare/v2.25.0...v2.29.0",
+            changelogSince(notes, "2.25.0", "2.29.0"),
+        )
+        assertEquals(
+            "hand-written\n\n**Full Changelog**: https://github.com/daMarxrider/trading_bot_3/compare/v2.25.0...v2.29.0",
+            changelogSince("hand-written", "v2.25.0", "2.29.0"),
+        )
+    }
+
+    @Test
     fun theSettingIsOnByDefaultAndADenialSwitchesItOffWithANote() {
         val store = MapStore()
         val s = UpdateState(store)

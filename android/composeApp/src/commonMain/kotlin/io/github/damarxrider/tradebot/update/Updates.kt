@@ -69,6 +69,22 @@ fun parseRelease(json: String): Release? {
     )
 }
 
+private const val REPO_URL = "https://github.com/daMarxrider/trading_bot_3"
+private val COMPARE_LINK = Regex("""https://github\.com/daMarxrider/trading_bot_3/compare/\S+?\.\.\.\S+""")
+
+/**
+ * GitHub's generated notes end in "Full Changelog: .../compare/<previous>...<new>", which only spans the last release.
+ * Points that link at the installed version instead, so it shows everything the update brings; adds it if missing.
+ */
+fun changelogSince(notes: String, current: String, version: String): String {
+    val link = "$REPO_URL/compare/v${current.removePrefix("v")}...v${version.removePrefix("v")}"
+    return if (COMPARE_LINK.containsMatchIn(notes)) {
+        COMPARE_LINK.replace(notes) { link }
+    } else {
+        listOf(notes, "**Full Changelog**: $link").filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+}
+
 /** One request for the latest release; null when there is none newer than [current] or the check fails. */
 suspend fun checkForUpdate(http: HttpClient, current: String, url: String = LATEST_RELEASE_URL): Release? {
     val text = try {
@@ -81,6 +97,7 @@ suspend fun checkForUpdate(http: HttpClient, current: String, url: String = LATE
         return null
     }
     return parseRelease(text)?.takeIf { isNewer(it.version, current) }
+        ?.let { it.copy(notes = changelogSince(it.notes, current, it.version)) }
 }
 
 /** The process has checked already: a rotation or a resume doesn't count as a start. */
