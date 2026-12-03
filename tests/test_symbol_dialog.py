@@ -319,3 +319,15 @@ def test_a_typed_ratio_is_offered_as_one_row_shown_with_a_division_sign(window):
     assert d.model.data(d.model.index(0, SYMBOL)) == "BTC/USD ÷ ETH/USD"
     key(d, Qt.Key.Key_Return)
     assert picked == ["BTC/USD:ETH/USD"]
+
+
+def test_the_type_cell_explains_the_class_and_names_the_other_one(window):
+    window.search = SymbolSearch(lambda: [], remote=[lambda q: [
+        SymbolMatch("EXA.DE", "Example Global UCITS ETF USD Accumulating", "XETRA", "ETF"),
+        SymbolMatch("EXD.DE", "Example Global UCITS ETF USD Distributing", "XETRA", "ETF")]])
+    d = dialog(window, "example")
+    rows = shown(d)
+    tip = d.model.data(d.model.index(rows.index("EXA.DE"), sd.TYPE), Qt.ItemDataRole.ToolTipRole)
+    assert "no payouts" in tip and "EXD.DE" in tip
+    assert d.model.data(d.model.index(rows.index("EXA.DE"), sd.TYPE)) == "ETF · Acc"
+    d.close()

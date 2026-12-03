@@ -28,6 +28,7 @@ from tradebot.backtest import metrics as m
 from tradebot.backtest.portfolio import ALLOCATIONS, BASKET, REBALANCE, portfolio_backtest
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui.common import DataFrameModel, card, run_async
+from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
 
 
@@ -89,6 +90,7 @@ class PortfolioBacktestView(QWidget):
             table.verticalHeader().hide()
             table.horizontalHeader().setStretchLastSection(True)
         self.symbols_table.setSortingEnabled(True)
+        install_symbol_column(self.symbols_table, 0, themes)
         self.summary = QLabel("Pick the symbols and a strategy and press Run. The account trades all of them at "
                               "once, next to buy & hold of the same basket.")
         self.summary.setWordWrap(True)
@@ -169,6 +171,7 @@ class PortfolioBacktestView(QWidget):
         self.symbols_model.set_frame(per)
         for table in (self.metrics_table, self.symbols_table):
             table.resizeColumnsToContents()
+        self.symbols_table.setColumnWidth(0, 200)
         s = pf.settings
         lead = pf.excess
         color = t.up if lead > 0 else t.down

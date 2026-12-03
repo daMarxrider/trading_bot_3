@@ -10,6 +10,7 @@ import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.data.MarketData
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Quote
+import io.github.damarxrider.tradebot.data.persistedNames
 import io.github.damarxrider.tradebot.data.SymbolInfo
 import io.github.damarxrider.tradebot.data.Timeframe
 
@@ -30,6 +31,11 @@ sealed interface SearchTarget {
  * picker is open. Edits to the watchlists and the chart choice are written to [store] at once.
  */
 class MarketsState(val market: MarketData, private val store: KeyValueStore) {
+    /** The product names under the tickers (#310), looked up through the market data's search. */
+    val names = SymbolNames(
+        persistedNames(store, { kotlin.time.Clock.System.now().toEpochMilliseconds() }, nameLookup({ market.search(it) }, { market.name(it) })),
+    )
+
     var watchlists by mutableStateOf(store.get(KEY_WATCHLISTS)?.let(Watchlists::fromJson) ?: Watchlists.Default)
         private set
     var currentList by mutableIntStateOf(0)

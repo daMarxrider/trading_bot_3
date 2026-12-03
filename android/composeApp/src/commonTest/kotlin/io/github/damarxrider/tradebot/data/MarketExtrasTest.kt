@@ -90,4 +90,29 @@ class MarketExtrasTest {
         assertEquals(a.getValue("fear_greed").toList(), b.getValue("fear_greed").toList())
         assertEquals(1, calls) // cached for five minutes
     }
+
+    @Test
+    fun aKeptSeriesIsToppedUpFromItsLastValueAndNotAskedAgainWithinTheHour() = runTest {
+        val store = object : io.github.damarxrider.tradebot.KeyValueStore {
+            val map = mutableMapOf<String, String>()
+            override fun get(key: String) = map[key]
+            override fun put(key: String, value: String) { map[key] = value }
+        }
+        val cs = candles(3, day)
+        val t0 = cs[0].time
+        val starts = mutableListOf<Long>()
+        val engine = MockEngine { request ->
+            starts += request.url.parameters["startTime"]!!.toLong()
+            respond("""[{"fundingTime":${t0 + starts.size * hour},"fundingRate":"0.000${starts.size}"}]""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        var now = t0 + 3 * day
+        fun extras() = MarketExtras(HttpClient(engine), news = null, store = store, wallClock = { now }) // a new start of the app
+        extras().attach("BTC/USDT", cs, setOf("funding_rate"))
+        extras().attach("BTC/USDT", cs, setOf("funding_rate"))
+        assertEquals(1, starts.size, "kept and fresh: no request")
+        now += MarketExtras.KEPT_FRESH_MS
+        extras().attach("BTC/USDT", cs, setOf("funding_rate"))
+        assertEquals(t0 + hour, starts.last(), "only from the last kept value on")
+        assertEquals(2, store.map.getValue("extra.funding_rate|BTC/USDT|").split(';').size - 2)
+    }
 }

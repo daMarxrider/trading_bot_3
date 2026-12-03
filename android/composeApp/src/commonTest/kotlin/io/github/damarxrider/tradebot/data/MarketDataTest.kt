@@ -271,6 +271,21 @@ class CachedMarketDataTest {
     }
 
     @Test
+    fun aLongHistoryIsReusedForAWhileAndAnotherLengthIsAnotherEntry() = runTest {
+        var now = 0L
+        val inner = CountingMarket()
+        val cached = CachedMarketData(inner) { now }
+        cached.history("ABC", Timeframe.D1, 4000)
+        cached.history("ABC", Timeframe.D1, 4000)
+        assertEquals(1, inner.candleCalls)
+        cached.history("ABC", Timeframe.D1, 500)
+        assertEquals(2, inner.candleCalls)
+        now = CachedMarketData.HISTORY_TTL_MS
+        cached.history("ABC", Timeframe.D1, 4000)
+        assertEquals(3, inner.candleCalls)
+    }
+
+    @Test
     fun onlyQuotesThatAreNotFreshAreFetched() = runTest {
         val inner = CountingMarket()
         val cached = CachedMarketData(inner) { 0L }

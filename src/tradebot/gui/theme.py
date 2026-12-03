@@ -320,6 +320,8 @@ def load_fonts() -> None:
 
 class ThemeManager(QObject):
     changed = pyqtSignal(object)
+    #: the manager that styled the app last: what popups without a manager of their own read colours from
+    active: ThemeManager | None = None
 
     def __init__(self, user_dir: Path | None = None, touch: bool = False):
         super().__init__()
@@ -345,6 +347,7 @@ class ThemeManager(QObject):
     def apply(self, key: str) -> Theme:
         theme = self.themes[key]
         self.current = theme
+        ThemeManager.active = self
         app = QApplication.instance()
         load_fonts()
         app.setStyleSheet(stylesheet(theme, self.touch))

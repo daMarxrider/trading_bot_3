@@ -97,3 +97,17 @@ def test_analyze_shows_the_shadow_and_the_value_view_and_period_rerun(view):
     view.perf_period.setCurrentIndex(view.perf_period.findData("1m"))  # analyses again from there
     first = view._last_analysis["performance"]["value"].index[0]
     assert first >= pd.Timestamp("2025-01-30", tz="UTC")
+
+
+def test_a_period_change_reads_nothing_again_but_analyze_does(view, monkeypatch):
+    """#324: another period only recomputes; the button reads the export, the journal and prices anew."""
+    asked: list[str] = []
+    get = view.engine.get_ohlc
+    monkeypatch.setattr(view.engine, "get_ohlc", lambda s, *a, **k: asked.append(s) or get(s, *a, **k))
+    view.analyze()
+    first = len(asked)
+    assert first > 0
+    view.perf_period.setCurrentIndex(view.perf_period.findData("1m"))
+    assert len(asked) == first
+    view.analyze_btn.click()
+    assert len(asked) == 2 * first

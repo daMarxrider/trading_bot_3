@@ -46,7 +46,9 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.gui.icons import icon, pixmap
-from tradebot.symbols import SymbolSearch
+from tradebot.gui.symbol_cell import SymbolDelegate
+from tradebot.names import NAMES
+from tradebot.symbols import SymbolSearch, share_class
 
 
 class _Signals(QObject):
@@ -450,6 +452,8 @@ class SymbolCompleter(QObject):
 
     chosen = pyqtSignal(str)
     SYMBOL_ROLE = Qt.ItemDataRole.UserRole + 1
+    NAME_ROLE = Qt.ItemDataRole.UserRole + 2
+    META_ROLE = Qt.ItemDataRole.UserRole + 3
     DEBOUNCE_MS = 250
     MIN_REMOTE_CHARS = 2
 
@@ -468,6 +472,12 @@ class SymbolCompleter(QObject):
             self.completer.setWidget(edit)  # not setCompleter: that would replace the whole text on a choice
         else:
             edit.setCompleter(self.completer)
+        # after setCompleter, which resets the popup's delegate; ticker over name, exchange and type
+        # at the right (#310)
+        self.rows = SymbolDelegate(
+            parent=self.completer.popup(), symbol_role=self.SYMBOL_ROLE, name_of=lambda i, _: i.data(self.NAME_ROLE) or "",
+            meta_of=lambda i, _: i.data(self.META_ROLE) or "")
+        self.completer.popup().setItemDelegate(self.rows)
         self._timer = QTimer(self, singleShot=True, interval=self.DEBOUNCE_MS, timeout=self._search_remote)
         self._pending: str | None = None  # query of the network search whose results are still wanted
         edit.textEdited.connect(self._edited)
@@ -548,8 +558,11 @@ class SymbolCompleter(QObject):
     def _show(self, matches):
         self.model.clear()
         for m in matches:
+            NAMES.learn(m.symbol, m.name)  # the rows of lists that show this symbol get its name too
             item = QStandardItem(m.label)
             item.setData(m.symbol, self.SYMBOL_ROLE)
+            item.setData(f"{m.name} · {m.via}" if m.name and m.via else m.name or m.via, self.NAME_ROLE)
+            item.setData(" · ".join(p for p in (m.exchange, m.kind, share_class(m)) if p), self.META_ROLE)
             item.setToolTip(m.label)
             self.model.appendRow(item)
         if matches:

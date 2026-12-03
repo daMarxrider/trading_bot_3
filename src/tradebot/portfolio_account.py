@@ -39,9 +39,9 @@ def load_account(brokers: list[str], data=None, resolve=None) -> Account:
     maps ISINs to tickers, given the first trade of each."""
     from tradebot import isin
     from tradebot.brokers import create_broker
-    from tradebot.ledger import account_inputs, ledger_events
+    from tradebot.ledger import account_inputs, isin_relations, ledger_events
 
-    out, events, known = Account(), [], {}
+    out, events, known, related = Account(), [], {}, {}
     for name in brokers:
         b = create_broker(name, data=data)
         if not hasattr(b, "transactions"):
@@ -53,11 +53,14 @@ def load_account(brokers: list[str], data=None, resolve=None) -> Account:
             out.failed.append(f"{name}: {exc}")
             continue
         events += ledger_events(rows)
+        for k, v in isin_relations(rows).items():
+            related[k] = list(dict.fromkeys(related.get(k, []) + v))
     first: dict[str, object] = {}
     for ev in sorted(events, key=lambda e: e.time):
         if ev.isin:
             first.setdefault(ev.isin, ev.time.date())
-    tickers = (resolve or isin.resolve)(list(first), known, first_trade=first) if first else {}
+    tickers = (resolve or isin.resolve)(list(first), known, first_trade=first,
+                                        related=related) if first else {}
     out.fills, out.moves, out.cash = account_inputs(events, tickers)
     out.names = {tickers.get(ev.isin) or ev.isin: ev.name for ev in events if ev.isin and ev.name}
     return out
@@ -68,12 +71,17 @@ def price_rules(engine, names: dict[str, str], by_coin: bool = False) -> PriceRu
     currencies: dict[str, str] = {}
     rates: dict[str, pd.Series | None] = {}
 
+    def ask(sym: str) -> str:
+        import yfinance as yf
+
+        return str(yf.Ticker(sym).fast_info.get("currency") or "")
+
     def currency_of(sym: str) -> str:
         if sym not in currencies:
             try:
-                import yfinance as yf
+                from tradebot.symbols import kept_currency
 
-                currencies[sym] = str(yf.Ticker(sym).fast_info.get("currency") or "")
+                currencies[sym] = kept_currency(sym, ask)
             except Exception as exc:  # an unknown symbol raises inside yfinance in several ways
                 log.debug("no currency for %s: %s", sym, exc)
                 currencies[sym] = ""
