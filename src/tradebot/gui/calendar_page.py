@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import html
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor
@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
@@ -30,6 +31,7 @@ from PyQt6.QtWidgets import (
 from tradebot import econ_detail, economic
 from tradebot.core.models import display_symbol
 from tradebot.economic import EconEvent
+from tradebot.gui.calendar_month import MonthGrid, month_weeks, turn
 from tradebot.gui.common import run_async, up_down_mark
 from tradebot.gui.theme import ThemeManager
 
@@ -57,6 +59,7 @@ class CalendarView(QWidget):
         themes: ThemeManager,
         symbol: Callable[[], str],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        settings=None,
     ):
         super().__init__()
         self.engine, self.themes, self.symbol, self.clock = engine, themes, symbol, clock
@@ -67,8 +70,14 @@ class CalendarView(QWidget):
         self.picked: EconEvent | None = None
         #: (event key, symbol, rows); None while they load
         self.moved: tuple[tuple, str, list[econ_detail.Move]] | None = None
-        self._loaded_days: tuple[int, int] | None = None
+        self._loaded_days: tuple | None = None
+        self.settings = settings
+        self.upcoming: list[EconEvent] = []
+        self.month = clock().astimezone().date().replace(day=1)  # the month view's (#330)
         self._build()
+        if settings and settings.get("calendar.view") == "month":
+            self.month_button.setChecked(True)
+            self._switch_view()
         themes.changed.connect(lambda _: self._render())
         self.timer = QTimer(self, interval=60_000)
         self.timer.timeout.connect(self._tick)
@@ -78,8 +87,15 @@ class CalendarView(QWidget):
                                  textFormat=Qt.TextFormat.RichText)
         self._build_table()
         self.split = QSplitter(Qt.Orientation.Horizontal)
-        self.split.addWidget(self.table)
-        self.split.addWidget(self._build_panel())
+        self.grid = MonthGrid(self.themes, lambda: self.clock().astimezone().date())
+        self.grid.turned.connect(self._turn_month)
+        self.grid.picked.connect(self._open_release)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.table)
+        self.views.addWidget(self.grid)
+        self.split.addWidget(self.views)
+        self.panel = self._build_panel()
+        self.split.addWidget(self.panel)
         self.split.setStretchFactor(0, 1)
         self.split.setChildrenCollapsible(False)
         self.split.setSizes([900, PANEL_WIDTH])
@@ -105,6 +121,13 @@ class CalendarView(QWidget):
         reload.clicked.connect(lambda: self.load(refresh=True))
         top = QHBoxLayout()
         top.addWidget(title)
+        views = QButtonGroup(self)
+        self.list_button = QPushButton("List", checkable=True, checked=True)
+        self.month_button = QPushButton("Month", checkable=True)
+        for button in (self.list_button, self.month_button):
+            views.addButton(button)
+            top.addWidget(button)
+        views.buttonClicked.connect(lambda _: self._switch_view())
         top.addStretch()
         for w in (self.range, self.impact, self.currency, reload):
             top.addWidget(w)
@@ -150,7 +173,12 @@ class CalendarView(QWidget):
         side = QVBoxLayout(panel)
         side.setContentsMargins(8, 0, 0, 0)
         side.addWidget(self.detail, 1)
-        side.addWidget(self.chart_btn)
+        self.close_btn = QPushButton("Close", visible=False)
+        self.close_btn.clicked.connect(self._close_release)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.chart_btn, 1)
+        buttons.addWidget(self.close_btn)
+        side.addLayout(buttons)
         panel.setMinimumWidth(300)
         return panel
 
@@ -166,25 +194,70 @@ class CalendarView(QWidget):
         elif self.picked is not None:
             self._load_moves()  # the chart may be on another symbol now
 
+    # -- list or month (#330) --------------------------------------------------------------------
+    @property
+    def month_view(self) -> bool:
+        return self.month_button.isChecked()
+
+    def _switch_view(self):
+        month = self.month_view
+        if self.settings:
+            self.settings.set("calendar.view", "month" if month else "list")
+        self.views.setCurrentIndex(int(month))
+        self.range.setVisible(not month)
+        self.close_btn.setVisible(month)
+        self.panel.setVisible(not month)  # in the month view only for a release picked in a day
+        self.grid.close_card()
+        self.picked = None
+        if self._loaded_days is not None:
+            self.load()
+
+    def _turn_month(self, by: int):
+        self.month = turn(self.month, by)
+        self._close_release()
+        self.load()
+
+    def _open_release(self, e: EconEvent):
+        self.picked = e
+        self.panel.setVisible(True)
+        self._render_detail()
+        self._load_moves()
+
+    def _close_release(self):
+        if self.month_view:
+            self.picked = None
+            self.panel.setVisible(False)
+
+    def _bounds(self, now: datetime) -> tuple[tuple, datetime, datetime]:
+        """What the view shows: its key and its first and last moment."""
+        if not self.month_view:
+            back, ahead = self.range.currentData()
+            return (back, ahead), now - timedelta(days=back), now + timedelta(days=ahead)
+        weeks = month_weeks(self.month)
+        first = datetime.combine(weeks[0][0], time.min).astimezone()
+        last = datetime.combine(weeks[-1][-1], time.max).astimezone()
+        return ("month", self.month), first, last
+
     def load(self, refresh: bool = False):
-        back, ahead = self.range.currentData()
         now = self.clock()
-        self._loaded_days = (back, ahead)
+        key, lo, hi = self._bounds(now)
+        self._loaded_days = key
         self.status.emit("loading the economic calendar …")
 
         def work():
-            lo, hi = now - timedelta(days=back), now + timedelta(days=ahead)
             events = economic.load(lo, hi, refresh=refresh)
+            upcoming = economic.load(now, now + timedelta(days=30), min_impact="high")
             values = econ_detail.load_values(events, now=now)
-            return (back, ahead), events, economic.stored(), values
+            return key, events, upcoming, economic.stored(), values
 
         run_async(work, self._arrived, lambda err: self.status.emit(f"calendar: {err}"))
 
     def _arrived(self, out):
-        days, events, stored, values = out
-        if days != self._loaded_days:
+        key, events, upcoming, stored, values = out
+        if key != self._loaded_days:
             return  # another range was picked meanwhile
         self.events, self.stored, self.values = events, stored, values
+        self.upcoming = upcoming
         wanted = self.currency.currentData()
         self.currency.blockSignals(True)
         while self.currency.count() > 1:
@@ -205,7 +278,7 @@ class CalendarView(QWidget):
                       if economic.IMPACTS.index(e.impact) >= rank
                       and (not currency or e.country == currency)
                       and (not topic or econ_detail.topic(e.title) == topic)]
-        if self.picked not in self.shown:
+        if not self.month_view and self.picked not in self.shown:
             self.picked = econ_detail.next_high(self.shown, self.clock()) or next(
                 iter(self.shown), None)
         self._render()
@@ -242,12 +315,13 @@ class CalendarView(QWidget):
         if self.picked in self.shown:
             self.table.selectRow(self.shown.index(self.picked))
         self.table.blockSignals(False)
+        self.grid.show_month(self.month, self.shown)
         self._render_next()
         self._render_detail()
 
     def _render_next(self):
         now = self.clock()
-        upcoming = econ_detail.next_high(self.events, now)
+        upcoming = econ_detail.next_high(self.upcoming, now)
         self.next_label.setText("" if upcoming is None else (
             f"Next high impact: <b>{html.escape(upcoming.title)}</b> ({upcoming.country}) "
             f"{econ_detail.countdown(upcoming.time, now)}"))

@@ -157,6 +157,7 @@ QFrame#ChartSidebar QToolButton#SidebarToggle, QFrame#ChartSidebar QToolButton#S
 QFrame#ChartSidebar QToolButton#SidebarToggle:hover, QFrame#ChartSidebar QToolButton#SidebarTab:hover {{ background: {selection}; }}
 QFrame#ChartSidebar QToolButton#SidebarTab:checked {{ background: {selection}; color: {text}; }}
 QLabel#SidebarTitle {{ font-weight: 600; font-size: 14px; }}
+QFrame#DayCard {{ background: {menu_bg}; border: 1px solid {panel_border}; border-radius: {radius}px; }}
 QTextBrowser#CalendarDetail {{
     background: {panel}; color: {text}; border: 1px solid {panel_border};
     border-radius: {radius}px; padding: 6px;

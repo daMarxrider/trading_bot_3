@@ -104,3 +104,27 @@ def test_the_page_fits(view, app, size):
     for box in (view.range, view.impact, view.currency):
         assert box.isVisible() and box.width() >= box.minimumSizeHint().width(), box.currentText()
     assert view.table.horizontalScrollBar().maximum() == 0 or size[0] < 1000
+
+
+def test_the_month_view_names_the_days_and_a_clicked_day_opens_a_card(view, app):
+    view.resize(1248, 860)
+    view.show()
+    view.month_button.click()
+    app.processEvents()
+    assert view.views.currentWidget() is view.grid and not view.range.isVisible()
+    assert view.grid.title.text() == "December 2026" and not view.panel.isVisible()
+    row, col = next((r, week.index(NFP.time.date())) for r, week in enumerate(view.grid.weeks)
+                    if NFP.time.date() in week)
+    assert "Non-Farm" in view.grid.table.cellWidget(row, col).toolTip()
+    view.grid.table.cellClicked.emit(row, col)
+    app.processEvents()
+    assert view.grid.card.isVisible() and view.grid.card_list.count() == 1
+    assert view.grid.rect().contains(view.grid.card.geometry()), "the card stays on the page"
+    view.grid.card_list.itemClicked.emit(view.grid.card_list.item(0))
+    assert view.picked == NFP and view.panel.isVisible() and not view.grid.card.isVisible()
+    view.close_btn.click()
+    assert view.picked is None and not view.panel.isVisible()
+    view.grid.next_button.click()
+    assert view.grid.title.text() == "January 2027"
+    view.list_button.click()
+    assert view.views.currentWidget() is view.table and view.panel.isVisible()

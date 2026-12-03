@@ -83,7 +83,8 @@ class MainWindow(QMainWindow):
         self.scanner.indicator_reloaded.connect(self.chart.reload_indicators)
         self.news = NewsView(themes, lambda: list(dict.fromkeys(self.chart.watchlists.all_symbols()
                                                                 + self.portfolio_symbols)))
-        self.calendar = CalendarView(engine, themes, lambda: self.chart.symbol.text().strip())  # #266
+        self.calendar = CalendarView(engine, themes, lambda: self.chart.symbol.text().strip(),
+                                     settings=settings)  # #266, #330
         self.pairs = PairView(engine, themes, symbols, search)
         self.basket = PortfolioBacktestView(engine, themes, symbols)  # #148
         self.portfolio = PortfolioView(engine, themes)

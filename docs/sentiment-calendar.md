@@ -58,6 +58,9 @@ high-impact one. Picking a release shows what it is and what it usually moves, i
 last releases, and how the charted symbol moved one hour and one day after earlier ones. **Show on chart** opens the
 chart at that time.
 
+Both have a **List** and a **Month** view. The month names each day's releases (desktop) or marks them with dots
+(phone); a clicked day opens beside it on the desktop and unfolds under its week on the phone.
+
 - **Actual values** exist for US consumer prices, producer prices, payrolls, unemployment and hourly earnings (US
   Bureau of Labor Statistics) and for euro-area inflation (Eurostat). Both are keyless. A past figure is the latest
   one published, so later revisions are included. Other releases show none.
