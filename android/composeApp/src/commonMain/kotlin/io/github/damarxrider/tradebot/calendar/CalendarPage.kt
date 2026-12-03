@@ -11,9 +11,10 @@ import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.ui.Triangle
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,7 +45,6 @@ import io.github.damarxrider.tradebot.TimeStyle
 import io.github.damarxrider.tradebot.account.CompanyDate
 import io.github.damarxrider.tradebot.account.calendarRows
 import io.github.damarxrider.tradebot.account.moneyIn
-import io.github.damarxrider.tradebot.backtest.ChipRow
 import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.EconCalendar
 import io.github.damarxrider.tradebot.data.EconEvent
@@ -54,8 +53,6 @@ import io.github.damarxrider.tradebot.data.Snapshot
 import io.github.damarxrider.tradebot.formatTime
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
-import io.github.damarxrider.tradebot.ui.FilterChip
-import io.github.damarxrider.tradebot.ui.Tip
 
 /** The stocks whose company dates the Calendar shows: their snapshots, and the shares held (absent for a watched stock). */
 data class CompanySymbols(val snapshots: Map<String, Snapshot>, val held: Map<String, Double>)
@@ -173,55 +170,7 @@ fun CalendarPage(
     }
     Column(modifier) {
         if (state.economic) NextRelease(state)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                "Economic", state.economic, onClick = { state.economic = !state.economic },
-                tip = "Releases that move whole markets: rate decisions, inflation (CPI), jobs data and more, from the Forex Factory calendar and the Fed. A ~ marks a time estimated from the usual schedule.",
-            )
-            FilterChip(
-                "Dividends", state.dividends, onClick = { state.dividends = !state.dividends },
-                tip = "Ex-dividend dates of the stocks you hold or watch. Own the shares before this date to get the payment. For holdings the row shows the expected amount.",
-            )
-            FilterChip(
-                "Earnings", state.earnings, onClick = { state.earnings = !state.earnings },
-                tip = "When the stocks you hold or watch report results. Prices often jump on these days.",
-            )
-        }
-        val aheads = listOf(7, 14, 30, 90)
-        ChipRow(aheads.map { "Next $it days" }, aheads.indexOf(state.ahead).coerceAtLeast(0), tips = aheads.map { "Shows what's due in the next $it days." }) { state.ahead = aheads[it] }
-        if (state.economic) {
-            val impacts = listOf("high" to "High impact", "medium" to "Medium and up", "low" to "All")
-            ChipRow(
-                impacts.map { it.second }, impacts.indexOfFirst { it.first == state.impact },
-                tips = listOf(
-                    "Only releases that often move markets sharply, such as rate decisions, CPI and payrolls.",
-                    "Adds releases that sometimes move markets.",
-                    "Every economic release, including minor ones.",
-                ),
-            ) { state.impact = impacts[it].first }
-        }
-        ChipRow(
-            listOf("Upcoming", "With the past week"), if (state.back == 0) 0 else 1,
-            tips = listOf("Only dates from today on.", "Also the last 7 days, to look back at recent releases and company dates."),
-        ) { state.back = if (it == 0) 0 else 7 }
-        if (state.economic) {
-            val topics = listOf("" to "All kinds", "inflation" to "Inflation", "rates" to "Rates", "jobs" to "Jobs", "growth" to "Growth")
-            ChipRow(
-                topics.map { it.second }, topics.indexOfFirst { it.first == state.topic },
-                tips = topics.map { (key, label) -> if (key.isEmpty()) "Releases of every kind." else "Only releases about ${label.lowercase()}." },
-            ) { state.topic = topics[it].first }
-        }
-        val countries = state.events.orEmpty().map { it.country.uppercase() }.filter { it.isNotEmpty() }.distinct().sorted()
-        if (state.economic && countries.size > 1) {
-            val labels = listOf<String?>(null) + countries
-            ChipRow(
-                labels.map { it ?: "All countries" }, labels.indexOf(state.country).coerceAtLeast(0),
-                tips = labels.map { it?.let { c -> "Only releases for $c (the currency or country they affect)." } ?: "Releases of every country." },
-            ) { state.country = labels[it] }
-        }
+        FilterLine(state)
         if (state.loading && state.events == null) CircularProgressIndicator(Modifier.padding(24.dp).size(28.dp), strokeWidth = 2.dp)
         val rows = (state.shown.map { CalRow.Econ(it) } + state.company.map { CalRow.Company(it) }).sortedBy { it.time }
         if (state.events != null && rows.isEmpty()) {
@@ -258,7 +207,7 @@ private fun rowKey(r: CalRow): String = when (r) {
     is CalRow.Company -> "c${r.c.day}|${r.c.symbol}|${r.c.kind}"
 }
 
-/** The next high-impact release and how long until it; tapping opens it. */
+/** The next high-impact release and how long until it, in one line; tapping opens it. */
 @Composable
 private fun NextRelease(state: CalendarState) {
     val colors = LocalTradebotColors.current
@@ -271,12 +220,15 @@ private fun NextRelease(state: CalendarState) {
         }
     }
     val next = EconDetail.nextHigh(state.events.orEmpty(), now) ?: return
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(10.dp))
-            .background(colors.accentContainer).clickable(onClickLabel = "Open ${next.title}") { state.picked = next }.padding(12.dp),
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+            .background(colors.accentContainer).clickable(onClickLabel = "Open ${next.title}, the next high-impact release") { state.picked = next }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Next high impact · ${EconDetail.countdown(next.time, now)}", color = colors.onAccentContainer, style = type.label)
-        Text("${next.country} ${next.title}", color = colors.onAccentContainer, style = type.body.copy(fontWeight = FontWeight.SemiBold))
+        Text("${next.country} ${next.title}", Modifier.weight(1f), color = colors.onAccentContainer, style = type.body.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(EconDetail.countdown(next.time, now), color = colors.onAccentContainer, style = type.secondary.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
     }
 }
 
