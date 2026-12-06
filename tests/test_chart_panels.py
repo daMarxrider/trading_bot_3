@@ -165,10 +165,34 @@ def test_time_is_linked_by_default(env):
     lo, hi = b.price.vb.viewRange()[0]
     assert lo == pytest.approx(a._x[100]) and hi == pytest.approx(a._x[150])
 
-    a.hovered.emit(float(a._x[120]))  # the cursor's time shows in the other panel
-    vline = b._cross[b.price][0]
+    a.hovered.emit(float(a._x[120]), 115.0, 0.25)  # the cursor's time and price show in the other panel
+    vline, hline = b._cross[b.price]
     assert b._hover == 120 and vline.isVisible() and vline.value() == pytest.approx(b._x[120])
-    a.hovered.emit(math.nan)
+    assert hline.isVisible() and hline.value() == pytest.approx(115.0)  # same symbol: the same price
+    a.hovered.emit(math.nan, math.nan, math.nan)  # the cursor left: the lines stay, the values go back to the last bar
+    assert b._hover is None and vline.isVisible() and hline.isVisible()
+
+
+def test_on_another_symbol_the_horizontal_line_is_at_the_same_height(env):
+    page = env.make()
+    page.set_grid(2, 1)
+    a, b = page.panels
+    b.open_symbol("OTHER")
+    a.hovered.emit(float(a._x[120]), 115.0, 0.25)
+    hline = b._cross[b.price][1]
+    y0, y1 = b.price.vb.viewRange()[1]
+    assert hline.isVisible() and hline.value() == pytest.approx(y0 + 0.25 * (y1 - y0))
+    a.hovered.emit(float(a._x[120]), math.nan, math.nan)  # cursor over an indicator pane: no price to show
+    assert not hline.isVisible() and b._cross[b.price][0].isVisible()
+
+
+def test_unlinking_removes_the_other_crosshairs(env):
+    page = env.make()
+    page.set_grid(2, 1)
+    a, b = page.panels
+    a.hovered.emit(float(a._x[120]), 115.0, 0.25)
+    page.link_actions[LINK_TIME_KEY].setChecked(False)
+    assert not any(line.isVisible() for pair in b._cross.values() for line in pair)
     assert b._hover is None
 
 
@@ -180,7 +204,7 @@ def test_unlinked_panels_keep_their_own_time(env):
     before = b.price.vb.viewRange()[0]
     a.price.vb.setXRange(a._x[100], a._x[150], padding=0)
     assert b.price.vb.viewRange()[0] == pytest.approx(before)
-    a.hovered.emit(float(a._x[120]))
+    a.hovered.emit(float(a._x[120]), 115.0, 0.25)
     assert b._hover is None
 
 
@@ -324,3 +348,44 @@ def test_panels_on_the_same_symbol_share_their_drawings(env):
     assert sorted(s["price"] for s in a.drawing_specs()) == [110.0, 120.0]
     stored = env.reopen().get(ChartView.DRAWINGS_KEY)["AAA"]
     assert sorted(s["price"] for s in stored) == [110.0, 120.0]
+
+
+def test_hovering_a_cell_previews_the_layout(env):
+    page = env.make()
+    page.set_grid(2, 1)
+    page.menu.popup(panels_button(page).mapToGlobal(QPoint(0, 0)))
+    env.app.processEvents()
+    page.picker._watch.stop()  # offscreen there is no cursor over the cells: it would "leave" at once
+    page.picker.cells[(3, 2)].defaultAction().hover()  # the cursor enters a cell
+    env.app.processEvents()
+    assert page.grid == (2, 1) and len(page.panels) == 2  # nothing changes until a click
+    assert len(page._ghosts) == 4 and all(g.isVisible() for g in page._ghosts)  # 6 slots: 2 charts, 4 new
+    assert all(p.isVisible() for p in page.panels)
+    assert "2 × 1 → 3 × 2" in page.picker.caption.text()
+
+    page.picker.cells[(1, 1)].defaultAction().hover()  # fewer: the panels that would close go
+    env.app.processEvents()
+    assert page._ghosts == [] and page.panels[0].isVisible() and not page.panels[1].isVisible()
+
+    page.picker._check_left()  # the cursor left the cells: the layout comes back
+    env.app.processEvents()
+    assert page._ghosts == [] and all(p.isVisible() for p in page.panels)
+    assert page.picker.caption.text().startswith("2 × 1 ·")
+
+    page.picker.cells[(3, 3)].defaultAction().hover()
+    page.menu.close()  # so does closing the menu
+    env.app.processEvents()
+    assert page._ghosts == [] and all(p.isVisible() for p in page.panels) and page.grid == (2, 1)
+
+
+def test_clicking_a_previewed_cell_applies_it(env):
+    page = env.make()
+    page.menu.popup(panels_button(page).mapToGlobal(QPoint(0, 0)))
+    env.app.processEvents()
+    page.picker._watch.stop()
+    cell = page.picker.cells[(2, 2)]
+    cell.defaultAction().hover()
+    cell.click()
+    env.app.processEvents()
+    assert page.grid == (2, 2) and len(page.panels) == 4 and page._ghosts == []
+    assert all(p.isVisible() and p.df is not None for p in page.panels)

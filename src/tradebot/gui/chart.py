@@ -6,6 +6,7 @@ algorithm buy/sell markers, crosshair, and drawing tools
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from html import escape
 
@@ -798,7 +799,9 @@ HOURLY_REACH_DAYS = 30
 class ChartView(QWidget):
     status = pyqtSignal(str)
     loading = pyqtSignal(str, str)  #: (symbol, timeframe) a load starts for, so other panels can follow (#334)
-    hovered = pyqtSignal(float)  #: the time (epoch s) of the bar under the cursor; NaN when it left the chart
+    #: (time of the bar under the cursor in epoch s, the price under it and its height in the price pane from 0 at the
+    #: bottom to 1 at the top, both NaN off the price pane); all NaN: the cursor left the chart
+    hovered = pyqtSignal(float, float, float)
     pressed = pyqtSignal()  #: a mouse button or a finger went down on the plot (makes a panel the active one, #334)
 
     def __init__(self, engine, themes: ThemeManager, watchlist: list[str], settings: Settings | None = None,
@@ -1970,26 +1973,54 @@ class ChartView(QWidget):
         if i != self._hover:
             self._hover = i
             self._show_values()
-            self.hovered.emit(float(self._x[i]))
+        price = height = math.nan
+        if plot is self.price:
+            y0, y1 = self.price.vb.viewRange()[1]
+            price, height = float(self.price_at(pt.y())), (pt.y() - y0) / (y1 - y0) if y1 > y0 else math.nan
+        self.hovered.emit(float(self._x[i]), price, height)
         row = self.df.iloc[i]
         chg = row.close / row.open - 1
         self.status.emit(f"{self.df.index[i]:%Y-%m-%d %H:%M}  O {row.open:.6g}  H {row.high:.6g}  "
                          f"L {row.low:.6g}  C {row.close:.6g}  ({chg * 100:+.2f}%)   "
                          f"cursor {self.price_at(pt.y()) if plot is self.price else pt.y():.6g}")
 
-    def show_cursor_time(self, t: float):
-        """Another panel's cursor is at time ``t`` (#334): the vertical line and the values at the bar there; NaN or a
-        time outside the loaded candles hides the line and shows the latest bar again."""
+    def show_cursor_time(self, t: float, price: float = math.nan, height: float = math.nan, symbol: str = ""):
+        """Another panel's cursor is at time ``t``, ``price`` and ``height`` (0 bottom .. 1 top of its price pane) on
+        ``symbol`` (#334): the crosshair and the values at the bar there. The horizontal line is at that price on the
+        same symbol, else at the same height, like a ruler laid across the panels.
+        A time outside the loaded candles hides the crosshair; NaN (the cursor left that panel) leaves the lines where
+        they are, as a single chart does, and shows the latest bar's values again."""
         if self.df is None or len(self._x) == 0:
             return
+        if math.isnan(t):
+            self._set_hover(None)
+            return
         step = float(np.median(np.diff(self._x))) if len(self._x) > 1 else 0.0
-        inside = bool(not np.isnan(t) and self._x[0] - step <= t <= self._x[-1] + step)
-        i = nearest_bar(self._x, t) if inside else None
+        if not self._x[0] - step <= t <= self._x[-1] + step:
+            self.clear_cursor()
+            return
+        i = nearest_bar(self._x, t)
+        if symbol == self._loaded_symbol:
+            y = float(self._ty(price)) if not math.isnan(price) else math.nan
+        else:
+            y0, y1 = self.price.vb.viewRange()[1]
+            y = y0 + height * (y1 - y0)
+        for plot, (vline, hline) in self._cross.items():
+            vline.setVisible(True)
+            vline.setPos(self._x[i])
+            hline.setVisible(plot is self.price and not math.isnan(y))
+        if not math.isnan(y):
+            self.hline.setPos(y)
+        self._set_hover(i)
+
+    def clear_cursor(self):
+        """No crosshair and the latest bar's values: another panel's cursor is outside this chart's time."""
         for vline, hline in self._cross.values():
-            vline.setVisible(inside)
+            vline.setVisible(False)
             hline.setVisible(False)
-            if inside:
-                vline.setPos(self._x[i])
+        self._set_hover(None)
+
+    def _set_hover(self, i: int | None):
         if i != self._hover:
             self._hover = i
             self._show_values()
@@ -2340,7 +2371,7 @@ class ChartView(QWidget):
             self._hover = None  # cursor left the chart: show the latest bar again
             self._hide_snap_marker()
             self._show_values()
-            self.hovered.emit(float("nan"))
+            self.hovered.emit(math.nan, math.nan, math.nan)
         return super().eventFilter(obj, event)
 
     def _type_to_search(self, event) -> bool:

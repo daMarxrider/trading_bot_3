@@ -11,13 +11,13 @@ and the visible time (on by default), and the active panel's symbol and timefram
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -71,14 +71,22 @@ def _repolish(widget: QWidget, name: str, value) -> None:
 
 
 class GridPicker(QWidget):
-    """3 × 3 cells, columns by rows: a click on a cell picks that many columns and rows; the cells
-    of the current layout are lit."""
+    """3 × 3 cells, columns by rows: a click on a cell picks that many columns and rows. The cells
+    of the current layout are lit; hovering a cell fills the layout it would pick and says so in
+    the caption (``hovered``), and ``left`` follows when the cursor leaves the cells."""
 
     picked = pyqtSignal(int, int)
+    hovered = pyqtSignal(int, int)
+    left = pyqtSignal()
 
     def __init__(self, touch: bool = False, parent=None):
         super().__init__(parent)
         self.current = (1, 1)
+        self.preview: tuple[int, int] | None = None
+        # a button tells its action when the cursor enters it; leaving the cells is polled while
+        # the menu is open, so no widget needs its own event handlers
+        self._watch = QTimer(self, interval=80)
+        self._watch.timeout.connect(self._check_left)
         self.cells: dict[tuple[int, int], QToolButton] = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 6)
@@ -92,9 +100,12 @@ class GridPicker(QWidget):
             for c in range(1, MAX_COLS + 1):
                 cell = QToolButton(objectName="GridCell",
                                    toolTip=f"{grid_label(c, r)}: {_panels(c * r)}")
+                action = QAction(cell, toolTip=cell.toolTip())
+                cell.setDefaultAction(action)
                 cell.setAccessibleName(grid_label(c, r))
                 cell.setFixedSize(size, size)
-                cell.clicked.connect(lambda _, c=c, r=r: self.picked.emit(c, r))
+                action.hovered.connect(lambda c=c, r=r: self._hover(c, r))
+                action.triggered.connect(lambda _, c=c, r=r: self.picked.emit(c, r))
                 grid.addWidget(cell, r - 1, c - 1)
                 self.cells[(c, r)] = cell
         lay.addWidget(block, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -104,9 +115,42 @@ class GridPicker(QWidget):
 
     def set_current(self, cols: int, rows: int):
         self.current = (cols, rows)
+        self.preview = None
+        self._show()
+
+    def watch(self, on: bool):
+        """Follow the cursor while the menu is open."""
+        if on:
+            self._watch.start()
+        else:
+            self._watch.stop()
+            self.preview = None
+            self._show()
+
+    def _hover(self, cols: int, rows: int):
+        if self.preview != (cols, rows):
+            self.preview = (cols, rows)
+            self._show()
+            self.hovered.emit(cols, rows)
+
+    def _check_left(self):
+        if self.preview is not None and not any(c.underMouse() for c in self.cells.values()):
+            self.preview = None
+            self._show()
+            self.left.emit()
+
+    def _show(self):
+        cols, rows = self.current
         for (c, r), cell in self.cells.items():
             _repolish(cell, "lit", c <= cols and r <= rows)
-        self.caption.setText(f"{grid_label(cols, rows)} · {_panels(cols * rows)}")
+            hov = self.preview is not None and c <= self.preview[0] and r <= self.preview[1]
+            _repolish(cell, "hov", hov)
+        if self.preview is None or self.preview == self.current:
+            self.caption.setText(f"{grid_label(cols, rows)} · {_panels(cols * rows)}")
+        else:
+            pc, pr = self.preview
+            self.caption.setText(f"{grid_label(cols, rows)} → {grid_label(pc, pr)} · "
+                                 f"{_panels(pc * pr)}")
 
 
 class ChartPanels(QWidget):
@@ -120,6 +164,8 @@ class ChartPanels(QWidget):
         self.themes, self.settings, self._factory = themes, settings, factory
         self.panels: list[ChartView] = []
         self.grid = (1, 1)
+        self._ghosts: list[QFrame] = []  # stand-ins for panels a hovered layout would add
+        self._snapshot = None  # the active chart, drawn faintly in those stand-ins
         self._syncing = False  # set while one panel's time is copied to the others
         self._restoring = False
         self._memory = dict(DEFAULTS)  # the link settings without a settings file (tests)
@@ -152,6 +198,8 @@ class ChartPanels(QWidget):
     def _build_menu(self):
         self.picker = GridPicker(self.themes.touch)
         self.picker.picked.connect(self._picked)
+        self.picker.hovered.connect(lambda c, r: self.preview_grid((c, r)))
+        self.picker.left.connect(lambda: self.preview_grid(None))
         self.menu = QMenu(self)
         holder = QWidgetAction(self.menu)
         holder.setDefaultWidget(self.picker)
@@ -165,7 +213,17 @@ class ChartPanels(QWidget):
             self.menu.addAction(action)
             self.link_actions[key] = action
         self.menu.setToolTipsVisible(True)
-        self.menu.aboutToShow.connect(lambda: self.picker.set_current(*self.grid))
+        self.menu.aboutToShow.connect(self._menu_shown)
+        self.menu.aboutToHide.connect(self._menu_hidden)
+
+    def _menu_shown(self):
+        self.picker.set_current(*self.grid)
+        self.picker.watch(True)
+
+    def _menu_hidden(self):
+        self.picker.watch(False)
+        self.preview_grid(None)
+        self._snapshot = None
 
     # -- the app's view of "the chart" -----------------------------------------------------------
     def __getattr__(self, name):
@@ -203,7 +261,7 @@ class ChartPanels(QWidget):
         panel = self._factory(host=self, shared=self.panels[0] if self.panels else None)
         panel.status.connect(self.status)
         panel.loading.connect(lambda symbol, tf, p=panel: self._followed(p, symbol, tf))
-        panel.hovered.connect(lambda t, p=panel: self._hovered(p, t))
+        panel.hovered.connect(lambda t, y, h, p=panel: self._hovered(p, t, y, h))
         panel.pressed.connect(lambda p=panel: self.activate(p))
         panel.price.vb.sigXRangeChanged.connect(lambda *_, p=panel: self._time_moved(p))
         first = not self.panels
@@ -228,20 +286,69 @@ class ChartPanels(QWidget):
             panel.restore_state(self.active.session_state())
             fresh.append(panel)
         self.grid = (cols, rows)
-        for panel in self.panels:
-            self.grid_layout.removeWidget(panel)
-        for i, panel in enumerate(self.panels):
-            self.grid_layout.addWidget(panel, i // cols, i % cols)
-            panel.show()
-        for k in range(MAX_COLS):
-            self.grid_layout.setColumnStretch(k, 1 if k < cols else 0)
-        for k in range(MAX_ROWS):
-            self.grid_layout.setRowStretch(k, 1 if k < rows else 0)
+        self._clear_ghosts()
+        self._place(self.panels, cols, rows)
         self._mark_active()
         if not self._restoring:
             for panel in fresh:
                 panel.load()
             self.remember()
+
+    def _place(self, widgets: list[QWidget], cols: int, rows: int):
+        for widget in [*self.panels, *self._ghosts]:
+            self.grid_layout.removeWidget(widget)
+        for i, widget in enumerate(widgets):
+            self.grid_layout.addWidget(widget, i // cols, i % cols)
+            widget.show()
+        for panel in self.panels:
+            if panel not in widgets:
+                panel.hide()
+        for k in range(MAX_COLS):
+            self.grid_layout.setColumnStretch(k, 1 if k < cols else 0)
+        for k in range(MAX_ROWS):
+            self.grid_layout.setRowStretch(k, 1 if k < rows else 0)
+
+    def preview_grid(self, grid: tuple[int, int] | None):
+        """Show the charts as ``cols`` × ``rows`` would arrange them, while the cursor is on a cell
+        of the picker: panels that would close are hidden, and new ones are faint copies of the
+        active chart marked "new". ``None`` puts the current layout back."""
+        had = len(self.visible_panels())
+        if grid is None:
+            if self._ghosts or any(p.isHidden() for p in self.visible_panels()):
+                self._clear_ghosts()
+                self._place(self.visible_panels(), *self.grid)
+            return
+        cols, rows = grid
+        n = cols * rows
+        self._clear_ghosts()
+        if self._snapshot is None:
+            self._snapshot = self.active.canvas.grab()
+        self._ghosts = [self._ghost() for _ in range(max(0, n - had))]
+        self._place([*self.visible_panels()[:n], *self._ghosts], cols, rows)
+
+    def _ghost(self) -> QFrame:
+        ghost = QFrame(objectName="PanelGhost")
+        lay = QVBoxLayout(ghost)
+        lay.setContentsMargins(2, 2, 2, 2)
+        picture = QLabel(scaledContents=True)
+        picture.setPixmap(self._snapshot)
+        picture.setMinimumSize(1, 1)
+        faint = QGraphicsOpacityEffect(picture)
+        faint.setOpacity(0.4)
+        picture.setGraphicsEffect(faint)
+        lay.addWidget(picture)
+        title = QLabel(f"{self.active._title or self.active.symbol.text()} · new",
+                       parent=ghost, objectName="PanelGhostTitle")
+        title.move(6, 6)  # over the copied title of the snapshot
+        title.adjustSize()
+        return ghost
+
+    def _clear_ghosts(self):
+        for ghost in self._ghosts:
+            self.grid_layout.removeWidget(ghost)
+            ghost.hide()
+            ghost.deleteLater()
+        self._ghosts = []
 
     def _close_panel(self, panel: ChartView):
         if panel is self.active:
@@ -279,8 +386,8 @@ class ChartPanels(QWidget):
             panel.frame.setAccessibleName(f"Chart panel {i + 1}" + (" (active)" if active else ""))
 
     def _picked(self, cols: int, rows: int):
-        self.menu.close()
         self.set_grid(cols, rows)
+        self.menu.close()
         n = cols * rows
         self.status.emit(f"{grid_label(cols, rows)} panels" if n > 1 else "one chart")
 
@@ -300,8 +407,10 @@ class ChartPanels(QWidget):
             self._followed(active, active.symbol.text().strip(), active.tf.currentText())
         elif on:
             self._time_moved(active)
-        else:
-            self._hovered(active, math.nan)
+        else:  # unlinked: the other panels' crosshairs go
+            for panel in self.visible_panels():
+                if panel is not active:
+                    panel.clear_cursor()
 
     def _followed(self, source: ChartView, symbol: str, tf: str):
         """The active panel loads ``symbol`` on ``tf``: the others follow, when set to."""
@@ -326,12 +435,12 @@ class ChartPanels(QWidget):
             if changed:
                 panel.load()
 
-    def _hovered(self, source: ChartView, t: float):
-        if not self.link(LINK_TIME_KEY) and not math.isnan(t):
+    def _hovered(self, source: ChartView, t: float, price: float, height: float):
+        if not self.link(LINK_TIME_KEY):
             return
         for panel in self.visible_panels():
             if panel is not source:
-                panel.show_cursor_time(t)
+                panel.show_cursor_time(t, price, height, source._loaded_symbol)
 
     def _time_moved(self, source: ChartView):
         """One panel scrolled or zoomed in time: the others show the same time. Panels on the same
