@@ -16,3 +16,6 @@ mockups/
 
 # your own broker exports (private: holdings, trades, dividends)
 exports/
+
+# local research notes and reports (not published)
+research/
