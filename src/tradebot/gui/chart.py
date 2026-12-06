@@ -6,6 +6,7 @@ algorithm buy/sell markers, crosshair, and drawing tools
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from html import escape
 
@@ -797,11 +798,22 @@ HOURLY_REACH_DAYS = 30
 
 class ChartView(QWidget):
     status = pyqtSignal(str)
+    loading = pyqtSignal(str, str)  #: (symbol, timeframe) a load starts for, so other panels can follow (#334)
+    #: (time of the bar under the cursor in epoch s, the price under it and its height in the price pane from 0 at the
+    #: bottom to 1 at the top, both NaN off the price pane); all NaN: the cursor left the chart
+    hovered = pyqtSignal(float, float, float)
+    pressed = pyqtSignal()  #: a mouse button or a finger went down on the plot (makes a panel the active one, #334)
 
     def __init__(self, engine, themes: ThemeManager, watchlist: list[str], settings: Settings | None = None,
-                 symbol_search: SymbolSearch | None = None, opengl: bool = False):
+                 symbol_search: SymbolSearch | None = None, opengl: bool = False, host=None,
+                 shared: ChartView | None = None):
+        """``host``: the :class:`~tradebot.gui.chart_panels.ChartPanels` page this chart is one panel of (#334); it
+        then shows this panel's toolbar and drawing rail while the panel is active, and the panel itself is only the
+        plot. ``shared``: another panel whose sidebar (news, watchlists, depth, fundamentals) this one uses."""
         super().__init__()
         self.engine, self.themes, self.settings = engine, themes, settings
+        self.host = host
+        self.drives_sidebar = shared is None  #: whether loads and fetches update the sidebar (the active panel's do)
         self.df: pd.DataFrame | None = None
         self.indicators: list = []
         self._market_errors: dict[tuple, str] = {}  #: (symbol, timeframe, column) -> why it can't be had (#166)
@@ -817,6 +829,7 @@ class ChartView(QWidget):
         self._frames: dict = {}  # indicator key -> (candles, its frame) of the last redraw
         self._adjusting = False  # set while the chart changes view ranges itself, as opposed to the user
         self._title = ""  # "SYMBOL · 1d" of the loaded data
+        self._name = ""  # the full instrument name of the loaded symbol, once known
         self._hover: int | None = None  # bar under the cursor; None = show the latest bar
         self._rows: dict = {}  # plot -> [(label, [(values, colour), …])] for the value lines (#45)
         self._legend: dict = {}  # plot -> LabelItem in its top-left corner
@@ -923,9 +936,11 @@ class ChartView(QWidget):
 
         # what is charted (left) and how (right); on a narrow window the second group wraps onto a row of its own
         bar = FlowLayout(spacing=12, last_right=True)
-        for group in ((self.symbol, self.tf, self.bars, self.dates, load, self.live.button),
-                      (self.type_box, self.versus, self.style_btn, self.events_btn, self.studies_btn, self.loadout_btn)):
-            bar.addWidget(toolbar_group(*group))
+        groups = [toolbar_group(*widgets) for widgets in (
+            (self.symbol, self.tf, self.bars, self.dates, load, self.live.button),
+            (self.type_box, self.versus, self.style_btn, self.events_btn, self.studies_btn, self.loadout_btn))]
+        for group in groups:
+            bar.addWidget(group)
         self.tool_rail = QFrame(objectName="ToolRail")
         rail = QVBoxLayout(self.tool_rail)
         rail.setContentsMargins(6, 8, 6, 8)
@@ -985,40 +1000,60 @@ class ChartView(QWidget):
         self.vol_btn.toggled.connect(self._volume_toggled)
         self.state = StateOverlay(themes, self.canvas)  # loading / error message over the plot (#191)
         self.canvas.installEventFilter(self)  # keeps the button in the bottom-left corner
+        self._viewport = None  # watched for presses on the plot when this is one panel of several (#334)
+        if host is not None:
+            self._viewport = self.canvas.viewport()
+            self._viewport.installEventFilter(self)
 
         # -- sidebar at the right (#41): news for the charted symbol, the watchlists (#67) ----------------
-        self.sidebar = ChartSidebar(settings, touch=themes.touch, themes=themes)
-        self.news = NewsPanel(themes)
-        self.sidebar.add_category("news", "news", "News", self.news)
-        self.watchlists = WatchlistPanel(engine, themes, settings, symbol_search)
-        self.watchlists.open_symbol.connect(self.open_symbol)
-        self.watchlists.status.connect(self.status)
-        self.sidebar.add_category("watchlists", "star", "Watchlists", self.watchlists)
-        self.depth = DepthPanel(engine, themes)  # the order book of a crypto pair (#166)
-        self.sidebar.add_category("depth", "depth", "Order book depth", self.depth)
-        self.info = InfoPanel(themes)  # last, so the pages that were there keep their place in the strip
-        self.sidebar.add_category("info", "info", "Fundamentals", self.info)
-        self.sidebar.shown.connect(self._sidebar_shown)
-        self.sidebar.toggle.clicked.connect(self._sidebar_toggled)
+        if shared is not None:  # one panel of several (#334): the first panel's sidebar serves them all
+            self.sidebar, self.news, self.watchlists = shared.sidebar, shared.news, shared.watchlists
+            self.depth, self.info = shared.depth, shared.info
+        else:
+            self.sidebar = ChartSidebar(settings, touch=themes.touch, themes=themes)
+            self.news = NewsPanel(themes)
+            self.sidebar.add_category("news", "news", "News", self.news)
+            self.watchlists = WatchlistPanel(engine, themes, settings, symbol_search)
+            self.watchlists.open_symbol.connect(self._open_from_sidebar)
+            self.watchlists.status.connect(self.status)
+            self.sidebar.add_category("watchlists", "star", "Watchlists", self.watchlists)
+            self.depth = DepthPanel(engine, themes)  # the order book of a crypto pair (#166)
+            self.sidebar.add_category("depth", "depth", "Order book depth", self.depth)
+            self.info = InfoPanel(themes)  # last, so the pages that were there keep their place in the strip
+            self.sidebar.add_category("info", "info", "Fundamentals", self.info)
+            self.sidebar.shown.connect(self._sidebar_page_shown)
+            self.sidebar.toggle.clicked.connect(self._sidebar_toggled)
 
+        self.toolbar = None  # on a page of panels (#334): a widget the page shows while the panel is active
+        if host is not None:
+            groups[-1].layout().addWidget(host.layout_button())  # the panel grid picker, last in "how"
+            self.toolbar = QWidget()
+            self.toolbar.setLayout(bar)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.addLayout(bar)
-        body = QHBoxLayout()
-        body.setSpacing(10)
-        chart_frame = QFrame(objectName="ChartFrame")  # the rail and the plot: one surface
-        cl = QHBoxLayout(chart_frame)
+        self.frame = QFrame(objectName="ChartFrame")  # the rail and the plot: one surface
+        cl = QHBoxLayout(self.frame)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(self.tool_rail)
-        cl.addWidget(self.canvas, 1)
-        body.addWidget(chart_frame, 1)
-        body.addWidget(self.sidebar)
-        lay.addLayout(body, 1)
+        if host is not None:  # the page shows the toolbar, the rail and the sidebar; a panel is only the plot
+            lay.setContentsMargins(0, 0, 0, 0)
+            cl.setContentsMargins(2, 2, 2, 2)  # room for the active panel's border
+            cl.addWidget(self.canvas, 1)
+            lay.addWidget(self.frame, 1)
+        else:
+            lay.setContentsMargins(16, 16, 16, 16)
+            lay.addLayout(bar)  # a widget around it makes PyQt crash at exit far more often
+            body = QHBoxLayout()
+            body.setSpacing(10)
+            cl.addWidget(self.tool_rail)
+            cl.addWidget(self.canvas, 1)
+            body.addWidget(self.frame, 1)
+            body.addWidget(self.sidebar)
+            lay.addLayout(body, 1)
         self.touch = TouchController(self.canvas.viewport(), PlotTouchHandler(
             self.canvas, self._plot_at, on_tap=self._tap, on_long_press=self._context_menu, on_reset=self.reset_view))
         themes.changed.connect(lambda _: self.redraw())
-        self._restore_session()
+        if host is None:  # a page of panels restores each of them itself
+            self.restore_state(settings.get(self.SESSION_KEY) if settings is not None else None)
 
     # -- data ------------------------------------------------------------------------------------
     def open_symbol(self, symbol: str):
@@ -1080,6 +1115,7 @@ class ChartView(QWidget):
         symbol, tf, bars = canonical_symbol(self.symbol.text()), self.tf.currentText(), int(self.bars.currentText())
         if not symbol:
             return
+        self.loading.emit(symbol, tf)
         start, end = self.dates.range()
         others = self._others()
         if self._type == "Ratio" and others:  # the engine builds "A:B" from both legs
@@ -1138,12 +1174,12 @@ class ChartView(QWidget):
         tf = self.tf.currentText()
         self._title = f"{display_symbol(symbol)} · {tf}"  # the ticker until the full name arrives
         self._hover = None
-        self.news.set_symbol(symbol)
-        self.watchlists.set_symbol(symbol)
-        self.depth.set_symbol(symbol)
         self._ensure_market()
-        self.info.set_symbol(symbol)
+        if symbol != self._info_for:
+            self._name = ""
         self._info, self._info_for = (self._info if self._info_for == symbol else None), symbol
+        if self.drives_sidebar:
+            self.push_sidebar(fetch=False)  # fetched just below
         self._fetch_info()
         self._fetch_econ()
         run_async(lambda: symbol_name(symbol), lambda name: self._named(symbol, tf, name))
@@ -1202,9 +1238,35 @@ class ChartView(QWidget):
         """Full instrument name for the price pane's title, if the chart still shows that symbol."""
         if name and self._title == f"{display_symbol(symbol)} · {tf}":
             self._title = f"{name} · {tf}"
+            self._name = name
             self._show_values()
-            self.news.set_symbol(symbol, name)
-            self.info.set_symbol(symbol, name)
+            if self.drives_sidebar:
+                self.news.set_symbol(symbol, name)
+                self.info.set_symbol(symbol, name)
+
+    def push_sidebar(self, fetch: bool = True):
+        """Show this panel's symbol in the sidebar: it became the active panel (``fetch``: and its fundamentals),
+        or loaded another symbol."""
+        symbol = self._loaded_symbol
+        if not symbol:
+            return
+        name = self._name or None
+        self.news.set_symbol(symbol, name)
+        self.watchlists.set_symbol(symbol)
+        self.depth.set_symbol(symbol)
+        self.info.set_symbol(symbol, name)
+        if fetch:
+            self._fetch_info()
+
+    def _sidebar_driver(self) -> ChartView:
+        """The panel the sidebar follows: the active one on a page of panels (#334), else this chart."""
+        return self.host.active if self.host is not None else self
+
+    def _open_from_sidebar(self, symbol: str):
+        self._sidebar_driver().open_symbol(symbol)
+
+    def _sidebar_page_shown(self, key: str):
+        self._sidebar_driver()._sidebar_shown(key)
 
     # -- sidebar ---------------------------------------------------------------------------------
     # -- fundamentals and events (#165) ------------------------------------------------------------
@@ -1219,7 +1281,7 @@ class ChartView(QWidget):
         the event markers need them."""
         symbol = self._loaded_symbol
         if not self._info_wanted() or (self._info is not None and self._info.symbol == symbol):
-            if self._info is not None and self._info.symbol == symbol:
+            if self._info is not None and self._info.symbol == symbol and self.drives_sidebar:
                 self.info.show_snapshot(self._info)
             return
         run_async(lambda: fundamentals.load(symbol), lambda snap: self._info_loaded(symbol, snap))
@@ -1228,7 +1290,8 @@ class ChartView(QWidget):
         if symbol != self._loaded_symbol:
             return
         self._info = snap
-        self.info.show_snapshot(snap)
+        if self.drives_sidebar:
+            self.info.show_snapshot(snap)
         if self.events_btn.isChecked():
             self.redraw()
 
@@ -1321,7 +1384,7 @@ class ChartView(QWidget):
         super().showEvent(event)
         # the keyboard to the chart, not its symbol field (the first field gets it by default): typing then searches
         QTimer.singleShot(0, lambda: QApplication.focusWidget() in (None, self.symbol) and self.canvas.setFocus())
-        if self.sidebar.is_open and self.sidebar.current:
+        if self.drives_sidebar and self.sidebar.is_open and self.sidebar.current:
             self._sidebar_shown(self.sidebar.current)
 
     def closeEvent(self, event):
@@ -1330,6 +1393,8 @@ class ChartView(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        if not self.drives_sidebar:
+            return  # a panel that isn't active: the sidebar stays with the active one
         self.news.set_visible(False)  # another page of the app is open
         self.watchlists.set_visible(False)
         self.depth.set_visible(False)
@@ -1901,17 +1966,64 @@ class ChartView(QWidget):
         i = nearest_bar(self._x, pt.x())
         for p, (vline, hline) in self._cross.items():
             vline.setPos(self._x[i])  # panes are x-linked: the same time everywhere, snapped to the bar
+            vline.setVisible(True)  # another panel's cursor may have hidden it (#334)
             hline.setVisible(p is plot)
             if p is plot:
                 hline.setPos(pt.y())
         if i != self._hover:
             self._hover = i
             self._show_values()
+        price = height = math.nan
+        if plot is self.price:
+            y0, y1 = self.price.vb.viewRange()[1]
+            price, height = float(self.price_at(pt.y())), (pt.y() - y0) / (y1 - y0) if y1 > y0 else math.nan
+        self.hovered.emit(float(self._x[i]), price, height)
         row = self.df.iloc[i]
         chg = row.close / row.open - 1
         self.status.emit(f"{self.df.index[i]:%Y-%m-%d %H:%M}  O {row.open:.6g}  H {row.high:.6g}  "
                          f"L {row.low:.6g}  C {row.close:.6g}  ({chg * 100:+.2f}%)   "
                          f"cursor {self.price_at(pt.y()) if plot is self.price else pt.y():.6g}")
+
+    def show_cursor_time(self, t: float, price: float = math.nan, height: float = math.nan, symbol: str = ""):
+        """Another panel's cursor is at time ``t``, ``price`` and ``height`` (0 bottom .. 1 top of its price pane) on
+        ``symbol`` (#334): the crosshair and the values at the bar there. The horizontal line is at that price on the
+        same symbol, else at the same height, like a ruler laid across the panels.
+        A time outside the loaded candles hides the crosshair; NaN (the cursor left that panel) leaves the lines where
+        they are, as a single chart does, and shows the latest bar's values again."""
+        if self.df is None or len(self._x) == 0:
+            return
+        if math.isnan(t):
+            self._set_hover(None)
+            return
+        step = float(np.median(np.diff(self._x))) if len(self._x) > 1 else 0.0
+        if not self._x[0] - step <= t <= self._x[-1] + step:
+            self.clear_cursor()
+            return
+        i = nearest_bar(self._x, t)
+        if symbol == self._loaded_symbol:
+            y = float(self._ty(price)) if not math.isnan(price) else math.nan
+        else:
+            y0, y1 = self.price.vb.viewRange()[1]
+            y = y0 + height * (y1 - y0)
+        for plot, (vline, hline) in self._cross.items():
+            vline.setVisible(True)
+            vline.setPos(self._x[i])
+            hline.setVisible(plot is self.price and not math.isnan(y))
+        if not math.isnan(y):
+            self.hline.setPos(y)
+        self._set_hover(i)
+
+    def clear_cursor(self):
+        """No crosshair and the latest bar's values: another panel's cursor is outside this chart's time."""
+        for vline, hline in self._cross.values():
+            vline.setVisible(False)
+            hline.setVisible(False)
+        self._set_hover(None)
+
+    def _set_hover(self, i: int | None):
+        if i != self._hover:
+            self._hover = i
+            self._show_values()
 
     # -- magnet (#197) ---------------------------------------------------------------------------
     MAGNET_KEY = "chart.magnet"
@@ -2242,6 +2354,8 @@ class ChartView(QWidget):
         self.fit_y(force=True)  # the old y-range means nothing on the other scale
 
     def eventFilter(self, obj, event):
+        if obj is self._viewport and obj is not None and event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.TouchBegin):
+            self.pressed.emit()
         if obj is self.canvas and event.type() == QEvent.Type.KeyPress and (
                 forward_key(self.symbols.dialog, event) or forward_key(self._studies, event)):
             return True  # typed while a picker opens: it gets the keys (#230)
@@ -2257,6 +2371,7 @@ class ChartView(QWidget):
             self._hover = None  # cursor left the chart: show the latest bar again
             self._hide_snap_marker()
             self._show_values()
+            self.hovered.emit(math.nan, math.nan, math.nan)
         return super().eventFilter(obj, event)
 
     def _type_to_search(self, event) -> bool:
@@ -2372,6 +2487,8 @@ class ChartView(QWidget):
         else:
             stored.pop(self._loaded_symbol, None)
         self.settings.set(self.DRAWINGS_KEY, stored)
+        if self.host is not None:  # other panels on this symbol show the same drawings (#334)
+            self.host.drawings_saved(self)
 
     def _switch_drawings(self, symbol: str):
         """Another symbol is shown: swap in its drawings (the old ones were saved as they changed)."""
@@ -2470,7 +2587,10 @@ class ChartView(QWidget):
         if name in self.loadouts.all() and not _confirm(self, "Replace loadout",
                                                         f"A loadout \u201c{name}\u201d exists. Replace it?"):
             return
-        self.loadouts.save(name, capture(self.indicators, self.algorithm, self.style_btn.isChecked()))
+        loadout = capture(self.indicators, self.algorithm, self.style_btn.isChecked())
+        if self.host is not None:  # with more than one panel, the grid and every panel's chart too (#334)
+            loadout = self.host.with_panels(loadout)
+        self.loadouts.save(name, loadout)
         self.status.emit(f"loadout \u201c{name}\u201d saved")
 
     def delete_loadout(self, name: str):
@@ -2480,7 +2600,10 @@ class ChartView(QWidget):
 
     def apply_loadout(self, name: str):
         data = self.loadouts.all().get(name)
-        if data is not None:
+        if data is not None and data.get("panels") and self.host is not None:
+            note = self.host.apply_panels(data["panels"])
+            self.status.emit(f"loadout \u201c{name}\u201d applied{note}")
+        elif data is not None:
             note = self._apply_setup(data)
             self.status.emit(f"loadout \u201c{name}\u201d applied{note}")
 
@@ -2495,17 +2618,25 @@ class ChartView(QWidget):
         self.redraw()
         return f" (skipped, not installed: {', '.join(skipped)})" if skipped else ""
 
+    def session_state(self) -> dict:
+        """The symbol, timeframe, bar count and setup on screen, as the session and panel layouts keep them."""
+        session = capture(self.indicators, self.algorithm, self.style_btn.isChecked())
+        session.update(symbol=self._loaded_symbol or self.symbol.text().strip(), tf=self.tf.currentText(), bars=self.bars.currentText())
+        return session
+
     def _remember_session(self):
         """The current symbol and setup become the default for the next start, saved or not."""
+        if self.host is not None:
+            self.host.remember()
+            return
         if self.settings is None or not self._loaded_symbol:
             return
-        session = capture(self.indicators, self.algorithm, self.style_btn.isChecked())
-        session.update(symbol=self._loaded_symbol, tf=self.tf.currentText(), bars=self.bars.currentText())
+        session = self.session_state()
         if self.settings.get(self.SESSION_KEY) != session:
             self.settings.set(self.SESSION_KEY, session)
 
-    def _restore_session(self):
-        session = self.settings.get(self.SESSION_KEY) if self.settings is not None else None
+    def restore_state(self, session: dict | None):
+        """Put a remembered :meth:`session_state` back, without loading (the caller loads once all is set)."""
         if not session:
             return
         for widget, value in ((self.tf, session.get("tf")), (self.bars, session.get("bars"))):
@@ -2515,7 +2646,7 @@ class ChartView(QWidget):
                 widget.blockSignals(False)
         if session.get("symbol"):
             self.symbol.setText(session["symbol"])
-        kind = self.settings.get("chart.type", "Standard")
+        kind = self.settings.get("chart.type", "Standard") if self.settings is not None else None
         if kind in CHART_TYPES and kind not in ("Compare", "Ratio"):
             self.type_box.blockSignals(True)
             self.type_box.setCurrentText(kind)
@@ -2540,4 +2671,9 @@ def _describe(loadout: dict) -> str:
     parts = [" ".join([i["name"], *(f"{v:g}" for v in i.get("params", {}).values())]) for i in loadout["indicators"]]
     if loadout.get("signal"):
         parts.append(f"signal: {loadout['signal']['name']}")
+    panels = loadout.get("panels")
+    if panels:
+        cols, rows = panels["grid"]
+        return f"{cols} × {rows} panels: " + "; ".join(
+            f"{p.get('symbol', '')} {p.get('tf', '')}".strip() for p in panels["panels"])
     return ", ".join(parts) or "no indicators"

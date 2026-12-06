@@ -125,6 +125,29 @@ Right-click a level and choose *Alert me at ...* to create a price alert; the si
 applies a saved set in one click; the ✕ next to a name deletes it after asking. Indicators or strategies that no longer
 exist (a removed plugin) are skipped and reported. Loadouts live in `settings.json`.
 
+With more than one panel (below), a loadout also keeps the grid and every panel's symbol, timeframe, indicators and
+signal, and applying it brings them all back. A loadout saved with one chart changes only the active panel.
+
+## Panels (desktop)
+
+**Panels** (top right) shows several charts at once: pick 1 to 3 columns by 1 to 3 rows in its grid. Each panel has
+its own symbol, timeframe, bar count, indicators and signal, so you can watch one stock on several timeframes,
+or several stocks side by side. New panels start as a copy of the active one. Drawings belong to the symbol, so
+they show in every panel that charts it.
+
+One panel is active, marked with an accent border: the toolbar, the drawing tools on the left, the sidebar and the
+symbol (type over the chart) and indicator (`/`) dialogs all act on it. Click a panel to make it active.
+
+The same menu has three settings, kept in `settings.json`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| Link crosshair and time | on | The cursor's time shows in every panel, and scrolling or zooming one panel moves the others to the same time. Panels on the same timeframe show the same range; panels on another timeframe keep their zoom and line up their right edge. |
+| Follow the active panel's symbol | off | A symbol opened in the active panel opens in every panel. |
+| Follow the active panel's timeframe | off | A timeframe picked in the active panel is picked in every panel. |
+
+The grid and every panel come back on the next start. The Android app keeps a single chart.
+
 ## Sidebar: watchlists and news
 
 A panel at the right of the chart with one page per category. The topmost button collapses it to a narrow strip (`»`)
