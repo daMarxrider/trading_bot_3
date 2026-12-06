@@ -146,6 +146,13 @@ QTabBar::tab:selected {{ color: {text}; font-weight: 500; border-bottom: 2px sol
 QFrame#Chip {{ border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
 QFrame#Chip QToolButton {{ background: transparent; border: none; padding: 3px 6px; }}
 QFrame#ChartFrame {{ background: {panel}; border: none; }}
+QFrame#ChartFrame[state="idle"] {{ border: 1px solid {panel_border}; }}
+QFrame#ChartFrame[state="active"] {{ border: 2px solid {accent}; }}
+QToolButton#GridCell {{ background: {input_bg}; border: 1px solid {panel_border};
+    border-radius: {radius_sm}px; padding: 0; min-height: 0; }}
+QToolButton#GridCell:hover {{ border-color: {accent}; }}
+QToolButton#GridCell[lit="true"] {{ background: {selection}; border-color: {accent}; }}
+QLabel#GridCaption {{ color: {muted}; }}
 QFrame#ToolRail {{ background: transparent; border: none; border-right: 1px solid {panel_border}; border-radius: 0; }}
 QFrame#ToolRail QToolButton {{ background: transparent; border: none; border-radius: {radius_sm}px; padding: 0;
     min-width: 32px; max-width: 32px; min-height: 32px; max-height: 32px; }}

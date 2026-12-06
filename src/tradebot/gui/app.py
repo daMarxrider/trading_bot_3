@@ -36,6 +36,7 @@ from tradebot.gui.about import AboutDialog
 from tradebot.gui.alerts import AlertsDialog, AlertWatcher
 from tradebot.gui.bots import BotsView
 from tradebot.gui.chart import ChartView
+from tradebot.gui.chart_panels import ChartPanels
 from tradebot.gui.calendar_page import CalendarView
 from tradebot.gui.common import run_async
 from tradebot.gui.evolve import EvolveView
@@ -72,7 +73,9 @@ class MainWindow(QMainWindow):
         # own symbols first, then crypto pairs and Yahoo, from the disk cache when they can (#63)
         search = disk_symbol_search(lambda: self.chart.watchlists.all_symbols() + self.portfolio_symbols,
                                     engine.disk.symbols_dir if engine.disk else None, yahoo=yahoo_search)
-        self.chart = ChartView(engine, themes, symbols, settings, search, opengl=opengl)  # opengl: #71
+        # the chart page: one or more chart panels (#334); opengl: #71
+        self.chart = ChartPanels(themes, settings, lambda **kw: ChartView(engine, themes, symbols, settings, search,
+                                                                          opengl=opengl, **kw))
         # what the symbol dialog shows besides search results: prices, recent symbols, the watchlists (#220)
         self.symbol_context = SymbolContext(engine, settings, themes, lambda: self.chart.watchlists.lists)
         QTimer.singleShot(1500, lambda: self.symbol_context.prewarm(search, self))  # ready before the first click
