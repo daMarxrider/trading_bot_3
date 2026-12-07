@@ -38,6 +38,21 @@ tradebot positions --broker kucoin      # balances at one broker
 Scalable Capital and Trade Republic have no trading API: their holdings come from a CSV
 (`symbol,quantity,avg_cost`), set with `holdings_csv` under `[brokers.scalable]`.
 
+The holdings file has no dates, which the [dividend history](#history-growth-and-projection) needs. A trades
+file adds them: one row per buy or sale with an ISO date, the symbol as in the holdings file and the quantity,
+negative for a sale. Set it with `trades_csv` (Trades CSV in Settings, Brokers) for either broker. Other columns,
+such as a price, are ignored.
+
+```csv
+date,symbol,quantity,price
+2021-03-02,KO,10,49.80
+2022-06-15,KO,5,61.20
+2024-01-10,KO,-15,59.90
+```
+
+Scalable's own transaction export (`transactions_csv`) already has the dates; a trades file there only adds
+trades the export doesn't have, so don't list the same trade in both.
+
 ## Dividends
 
 The **Dividends** tab has the dividend figures above, what you received this year against the same days of last year,
@@ -46,8 +61,9 @@ of the next 90 days with the expected payments (a dashed date is estimated), and
 
 The tab has three views. **Overview** is the above. **History** shows per year what the shares you held on each
 ex-date were entitled to (outlined bars) next to what the broker paid (filled), with gross, tax and net in a table.
-The shares held come from dated transactions: Scalable Capital's transaction export, and the stocks you bought and
-sold live through the app (the [journal](journal.md); paper trades don't count).
+The shares held come from dated transactions: Scalable Capital's transaction export, a trades file (see
+[Command line](#command-line)), and the stocks you bought and sold live through the app (the [journal](journal.md);
+paper trades don't count).
 **Growth & projection** lists each holding's dividend per share since its first payment with the average yearly
 growth over 5, 10 and 15 years, and projects your dividends 1 to 30 years ahead (10 by default) with each growing at
 its 5, 10 or 15-year average. The details are below.
@@ -81,7 +97,8 @@ tradebot dividends --broker scalable --days 365
 | `--growth` | Each holding's dividend per share by year, as far back as Yahoo has it, and its average yearly growth (compound) over the last 5, 10 and 15 complete years; the portfolio's average weighted by income |
 | `--project 10 --period 5` | The next 10 years of dividends from today's holdings, each growing at its own average of the last 5 (or 10, 15) years. A holding with less history grows at the portfolio's average |
 
-The history needs dated transactions, which only Scalable's export has so far (other sources: #277). A sold
+The history needs dated transactions: Scalable's export, a trades file or the journal. Trade Republic's own
+timeline waits for #4. A sold
 security is looked up by its ISIN on Yahoo (a euro listing first) and remembered in `isin_tickers.json` in the cache
 folder; one that isn't found is named and counts only with what was received. A projection is arithmetic on past
 growth, not a forecast: companies cut dividends.

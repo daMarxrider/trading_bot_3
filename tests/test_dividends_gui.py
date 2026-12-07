@@ -252,3 +252,22 @@ def test_an_accumulating_holding_says_so_instead_of_showing_dashes():
     assert (row["next ex-date"], row["expected"]) == ("accumulating", "no payouts")
     plain = income_row(h, None)
     assert (plain["next ex-date"], plain["expected"]) == (DASH, DASH), "a payer without a date stays a dash"
+
+
+def test_a_trades_file_dates_the_history_of_a_broker_without_an_export(app, tmp_path, monkeypatch):
+    """#277: Trade Republic's trades file counts like Scalable's export."""
+    holdings, trades = tmp_path / "h.csv", tmp_path / "f.csv"
+    holdings.write_text("symbol,quantity\nACME,10\n", encoding="utf-8")
+    trades.write_text(f"date,symbol,quantity\n{TODAY - timedelta(days=400)},ACME,10\n", encoding="utf-8")
+    v = make_view(tmp_path, monkeypatch, transactions=False)
+    try:
+        (tmp_path / "config.toml").write_text(
+            f'[brokers.traderepublic]\nholdings_csv = "{holdings.as_posix()}"\n'
+            f'trades_csv = "{trades.as_posix()}"\n', encoding="utf-8")
+        v._load_dividends(PF, ["traderepublic"])
+        h = v.dividends.history
+        assert h.currentIndex() == 1, "dated: the history shows"
+        df = h.model.df.set_index("year")
+        assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(5.0)
+    finally:
+        v.deleteLater()
