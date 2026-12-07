@@ -172,7 +172,14 @@ def test_without_transactions_history_explains_where_the_dates_come_from(app, tm
     v = make_view(tmp_path, monkeypatch, transactions=False)
     try:
         assert v.dividends.history.currentIndex() == 0
-        assert "Transactions CSV" in v.dividends.history.empty.text.text()
+        text = v.dividends.history.empty.text
+        assert "Transactions CSV" in text.text() and "Trades CSV" in text.text()
+        v.resize(1024, 640)
+        v.show()
+        v.pages.setCurrentWidget(v.dividends)
+        v.dividends.views.button(1).click()
+        QApplication.processEvents()
+        assert text.height() >= text.heightForWidth(text.width()), "the whole sentence shows, none cut off"
     finally:
         v.deleteLater()
 

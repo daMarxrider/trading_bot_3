@@ -40,8 +40,8 @@ Scalable Capital and Trade Republic have no trading API: their holdings come fro
 
 The holdings file has no dates, which the [dividend history](#history-growth-and-projection) needs. A trades
 file adds them: one row per buy or sale with an ISO date, the symbol as in the holdings file and the quantity,
-negative for a sale. Set it with `trades_csv` (Trades CSV in Settings, Brokers) for either broker. Other columns,
-such as a price, are ignored.
+negative for a sale. Set it with `trades_csv` (Trades CSV in Settings, Brokers) for either broker; on Android,
+import it next to the broker on the Holdings tab. Other columns, such as a price, are ignored.
 
 ```csv
 date,symbol,quantity,price

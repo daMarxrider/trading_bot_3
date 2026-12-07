@@ -104,8 +104,17 @@ class PortfolioState(
     var historySnapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
         private set
 
-    /** The history's share changes: the import's and the journal's live stock fills (#277), oldest first. */
-    val historyChanges: List<ShareChange> get() = (shareChanges + journalChanges(journal.fills("live"))).sortedBy { it.day }
+    /** Each broker's imported trades file (#277): the dates of shares its holdings file doesn't have. */
+    var tradeFiles by mutableStateOf(ManualBroker.entries.associateWith { readShareChanges(store.get(KEY_TRADES + it.id)) })
+        private set
+
+    fun saveTrades(b: ManualBroker, list: List<ShareChange>) {
+        tradeFiles = tradeFiles + (b to list)
+        store.put(KEY_TRADES + b.id, writeShareChanges(list))
+    }
+
+    /** The history's share changes: the export's, the trades files' and the journal's live stock fills (#277), oldest first. */
+    val historyChanges: List<ShareChange> get() = (shareChanges + tradeFiles.values.flatten() + journalChanges(journal.fills("live"))).sortedBy { it.day }
 
     /** The entitlements of the positions sold out long ago that were computed before and still hold (#322). */
     private fun keptClosed(): Map<String, List<Entitlement>> {
@@ -141,11 +150,11 @@ class PortfolioState(
         return unresolved(changes.filter { it.isin !in kept }, tickersOf(changes.map { it.isin }.distinct()), historySnapshots)
     }
 
-    /** ISIN -> ticker, as the import found or the user typed them; a journal symbol is its own ticker. */
+    /** ISIN -> ticker, as the import found or the user typed them; a journal or trades-file symbol is its own ticker. */
     fun tickersOf(isins: Collection<String>): Map<String, String> {
-        val journalSymbols = journalChanges(journal.fills("live")).map { it.isin }.toSet()
+        val ownTickers = (journalChanges(journal.fills("live")) + tradeFiles.values.flatten()).map { it.isin }.toSet()
         return isins.mapNotNull { i ->
-            (store.get("isin.$i")?.takeIf { it.isNotBlank() } ?: i.takeIf { it in journalSymbols })?.let { i to it }
+            (store.get("isin.$i")?.takeIf { it.isNotBlank() } ?: i.takeIf { it in ownTickers })?.let { i to it }
         }.toMap()
     }
 
@@ -430,6 +439,7 @@ class PortfolioState(
         const val KEY_TARGETS = "portfolio.targets"
         const val KEY_DISTRIBUTIONS = "portfolio.distributions.scalable"
         const val KEY_CHANGES = "portfolio.changes.scalable"
+        const val KEY_TRADES = "portfolio.trades."
         const val KEY_REALISED = "portfolio.realised.scalable"
         const val KEY_LEDGER = "portfolio.ledger.scalable"
 

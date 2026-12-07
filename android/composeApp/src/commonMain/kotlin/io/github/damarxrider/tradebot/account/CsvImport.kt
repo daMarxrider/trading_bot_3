@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.SymbolInfo
 import kotlin.math.abs
 
@@ -18,6 +19,7 @@ import kotlin.math.abs
 enum class CsvKind(val label: String) {
     ScalableTransactions("Scalable Capital transactions"),
     Holdings("Holdings file"),
+    Trades("Trades file"),
     JournalTrades("tradebot journal export"),
     Unknown("Unknown CSV"),
 }
@@ -34,10 +36,34 @@ fun detectCsv(text: String): Pair<CsvKind, List<String>> {
     val kind = when {
         listOf("isin", "shares", "type", "status", "amount").all { it in cols } -> CsvKind.ScalableTransactions
         listOf("time", "symbol", "side", "amount", "price").all { it in cols } -> CsvKind.JournalTrades
+        listOf("date", "symbol", "quantity").all { it in cols } -> CsvKind.Trades
         "symbol" in cols && "quantity" in cols -> CsvKind.Holdings
         else -> CsvKind.Unknown
     }
     return kind to cols
+}
+
+/**
+ * A trades file (desktop `read_trades`, #277): date,symbol,quantity with an ISO date (2024-01-10) and the quantity
+ * negative for a sale, as share changes keyed by the symbol (its own ticker), oldest first. Other columns (a price, a
+ * note) are ignored and rows without a date, symbol or quantity skipped; a bad date or number throws
+ * IllegalArgumentException naming the line.
+ */
+fun parseTrades(text: String): List<ShareChange> {
+    val rows = parseCsv(text.removePrefix("\uFEFF"), delimiterOf(text))
+    val head = rows.firstOrNull().orEmpty().map { it.trim().lowercase() }
+    val (iDate, iSymbol, iQty) = listOf("date", "symbol", "quantity").map { head.indexOf(it) }
+    require(iDate >= 0 && iSymbol >= 0 && iQty >= 0) { "A trades file needs the columns date, symbol and quantity." }
+    return rows.drop(1).mapIndexedNotNull { i, r ->
+        val cell = { at: Int -> r.getOrNull(at)?.trim().orEmpty() }
+        val (date, symbol, qty) = Triple(cell(iDate), cell(iSymbol), cell(iQty))
+        if (date.isEmpty() || symbol.isEmpty() || qty.isEmpty()) return@mapIndexedNotNull null
+        val day = Day.parse(date)?.takeIf { date.length == 10 }
+            ?: throw IllegalArgumentException("Line ${i + 2}: the date '$date' isn't a date like 2024-01-10.")
+        val shares = qty.toDoubleOrNull()?.takeIf { it.isFinite() }
+            ?: throw IllegalArgumentException("Line ${i + 2}: the quantity '$qty' isn't a number (use a dot as the decimal point).")
+        ShareChange(day, symbol, symbol, shares)
+    }.sortedBy { it.day }
 }
 
 /** "5.743,51" and "-74,989475" (comma decimals, dot thousands) or "74.98" (dot decimals); null when empty. */

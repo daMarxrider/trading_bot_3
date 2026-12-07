@@ -217,4 +217,40 @@ date;time;status;reference;description;assetType;type;isin;shares;price;amount;f
         assertEquals("Imported the holdings into Trade Republic.", importer.done)
         assertEquals("symbol;quantity\nAAPL;3\n", portfolio.holdingsText(ManualBroker.TradeRepublic))
     }
+
+    @Test
+    fun aTradesFileIsReadOldestFirstWithSalesNegative() {
+        val text = "\uFEFFdate;symbol;quantity;price\n2024-06-01;ACME;-15;31.5\n;;;\n2024-01-05;ACME;10;30\n2024-03-01;ACME;5;29\n"
+        assertEquals(CsvKind.Trades, detectCsv(text).first, "a date column makes it trades, not holdings")
+        assertEquals(
+            listOf(Triple(Day(2024, 1, 5), "ACME", 10.0), Triple(Day(2024, 3, 1), "ACME", 5.0), Triple(Day(2024, 6, 1), "ACME", -15.0)),
+            parseTrades(text).map { Triple(it.day, it.isin, it.shares) },
+        )
+        val bad = runCatching { parseTrades("date,symbol,quantity\n2024-01-05,ACME,10\n10.01.2024,ACME,5\n") }.exceptionOrNull()
+        assertEquals("Line 3: the date '10.01.2024' isn't a date like 2024-01-10.", bad?.message)
+        assertTrue(runCatching { parseTrades("date,symbol,quantity\n2024-01-05,ACME,ten\n") }.exceptionOrNull()?.message!!.startsWith("Line 2: the quantity 'ten'"))
+    }
+
+    @Test
+    fun aTradesFileDatesTheHistoryOfTheChosenBroker() = runTest {
+        val store = MapStore()
+        val market = Market()
+        val journal = JournalState(Journal(store))
+        val http = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) })
+        val portfolio = PortfolioState(market, store, BrokerKeys(store, store), http, journal.journal) { 0L }
+        val importer = ImportState(store, market, portfolio, journal, http)
+        importer.open("date,symbol,quantity\n2023-01-05,OLD,3\n2023-09-01,OLD,-3\n2024-01-05,ACME,10\n", ManualBroker.TradeRepublic)
+        assertEquals(CsvKind.Trades, importer.kind)
+        importer.import()
+        assertEquals("Imported 3 trades of 2 securities into Trade Republic's dividend history.", importer.done)
+        assertEquals(listOf("OLD", "OLD", "ACME"), portfolio.historyChanges.map { it.isin })
+        assertEquals(mapOf("ACME" to "ACME", "OLD" to "OLD"), portfolio.tickersOf(listOf("ACME", "OLD")), "a symbol is its own ticker")
+        assertEquals(null, portfolio.holdingsText(ManualBroker.TradeRepublic), "holdings stay as they are")
+
+        // a second file replaces the first; it survives a restart
+        importer.open("date,symbol,quantity\n2024-02-01,ACME,4\n", ManualBroker.TradeRepublic)
+        importer.import()
+        val again = PortfolioState(market, store, BrokerKeys(store, store), http, journal.journal) { 0L }
+        assertEquals(listOf(4.0), again.historyChanges.map { it.shares })
+    }
 }

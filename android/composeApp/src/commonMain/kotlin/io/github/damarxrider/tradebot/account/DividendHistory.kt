@@ -102,7 +102,7 @@ internal fun HistoryView(state: PortfolioState) {
     val changes = state.historyChanges
     if (changes.isEmpty()) {
         Text(
-            "The history rebuilds the shares you held on each ex-date from the dates of your transactions: share Scalable Capital's transaction export (web broker, Transactions, Export CSV) to tradebot, or use Import next to Scalable Capital on the Holdings tab.",
+            "The history rebuilds the shares you held on each ex-date from the dates of your transactions: share Scalable Capital's transaction export (web broker, Transactions, Export CSV) to tradebot, or import it or a trades file (date, symbol, quantity) next to the broker on the Holdings tab.",
             Modifier.padding(16.dp), color = colors.muted, style = type.secondary,
         )
         return
