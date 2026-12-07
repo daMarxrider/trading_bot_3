@@ -130,6 +130,28 @@ def test_a_429_waits_for_retry_after_and_tries_again(serve):
     assert 7.0 in slept
 
 
+def test_a_slow_explorer_gets_90_seconds():
+    """#339: Blockscout took 51 s for an address with a long history; 30 s cut it off."""
+    from tradebot.wallets.core import Request
+
+    seen = {}
+
+    class Session:
+        def request(self, method, url, **kw):
+            seen.update(kw)
+
+            class Response:
+                status_code, headers, text = 200, {}, "{}"
+
+                def json(self):
+                    return {}
+
+            return Response()
+
+    Transport(Session(), Pacing(sleep=lambda s: None)).send(Request("GET", "https://x.test/a"), 0.0)
+    assert seen["timeout"] == 90.0
+
+
 # ---------------------------------------------------------------- choosing decoys
 
 def btc_world(user_kind_outputs):

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.wallets
 
+import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.test.runTest
 import kotlin.random.Random
 import kotlin.test.Test
@@ -93,6 +94,23 @@ class WalletPrivacyTest {
         val answer = Transport(fake.http, time.pacing()).send(Request("GET", "$BASE_URL/x"), 0.0)
         assertEquals("true", answer.at("ok").text())
         assertTrue(7000L in time.slept)
+    }
+
+    @Test
+    fun aSlowExplorerGetsTheWalletsTimeoutNotTheAppsShorterOne() = runTest {
+        // the app's client gives up after 15 s; an explorer answering in 51 s must still get through (#339)
+        fun app(delayMs: Long) = io.ktor.client.HttpClient(
+            io.ktor.client.engine.mock.MockEngine(io.ktor.client.engine.mock.MockEngineConfig().apply {
+                dispatcher = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler) // virtual time
+                addHandler {
+                    kotlinx.coroutines.delay(delayMs)
+                    respond("""{"ok":true}""", io.ktor.http.HttpStatusCode.OK)
+                }
+            }),
+        ) { install(io.ktor.client.plugins.HttpTimeout) { requestTimeoutMillis = 15_000 } }
+        val answer = Transport(app(51_000), VirtualTime().pacing()).send(Request("GET", "$BASE_URL/x"), 0.0)
+        assertEquals("true", answer.at("ok").text())
+        assertFailsWith<TransportException> { Transport(app(100_000), VirtualTime().pacing()).send(Request("GET", "$BASE_URL/x"), 0.0) }
     }
 
     // ---------------------------------------------------------------- choosing decoys
