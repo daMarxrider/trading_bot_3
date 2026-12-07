@@ -27,8 +27,8 @@ from tradebot.gui.theme import ThemeManager, qcolor
 
 NO_HISTORY = (
     "The history rebuilds the shares you held on each ex-date from the dates of your "
-    "transactions. Set Scalable Capital's transaction export as Transactions CSV in "
-    "Settings, Brokers."
+    "transactions. In Settings, Brokers, set Scalable Capital's transaction export as "
+    "Transactions CSV, or a file of your trades (date, symbol, quantity) as Trades CSV."
 )
 DISCLAIMER = (
     "Arithmetic on past growth with today's holdings, not a forecast: companies cut dividends."

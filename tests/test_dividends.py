@@ -493,3 +493,78 @@ def test_dividends_and_the_cash_ledger_count_the_same_money_for_a_distribution()
     paid = sum(d.net for d in dv.distributions(rows))
     booked = sum(e.cash for e in ledger_events(rows) if e.kind == "income")
     assert paid == pytest.approx(booked), "one source of truth: the booked amount is what was paid"
+
+
+# -- a trades file as a dated source (#277) ---------------------------------------------------------
+
+def test_a_trades_file_dates_the_shares_and_ignores_the_price_column(tmp_path):
+    from tradebot.brokers.stocks import read_trades
+
+    path = tmp_path / "trades.csv"  # semicolons and Excel's BOM, newest first, a blank row
+    path.write_text("﻿date;symbol;quantity;price\n2024-06-01;ACME;-15;31.5\n;;;\n"
+                    "2024-01-05;ACME;10;30\n2024-03-01;ACME;5;29\n", encoding="utf-8")
+    changes = read_trades(path)
+    assert [(c.day, c.isin, c.shares) for c in changes] == [
+        (date(2024, 1, 5), "ACME", 10.0), (date(2024, 3, 1), "ACME", 5.0),
+        (date(2024, 6, 1), "ACME", -15.0)], "oldest first, a sale negative"
+    ents = dv.entitlements(changes, {"ACME": "ACME"}, {"ACME": snap(QUARTERLY)}, date(2025, 1, 1))
+    assert [(e.day, e.shares) for e in ents] == [(date(2024, 2, 9), 10.0), (date(2024, 5, 10), 15.0)]
+
+
+@pytest.mark.parametrize("text, message", [
+    ("date,symbol,quantity\n2024-01-05,ACME,10\n10.01.2024,ACME,5\n", "line 3: date '10.01.2024'"),
+    ("date,symbol,quantity\n2024-01-05,ACME,1,5\n", None),  # an extra cell is ignored
+    ("date,symbol,quantity\n2024-01-05,ACME,ten\n", "line 2: quantity 'ten'"),
+    ("symbol,quantity\nACME,10\n", "needs the columns date, symbol and quantity"),
+])
+def test_a_trades_file_names_what_is_wrong(tmp_path, text, message):
+    from tradebot.brokers.stocks import read_trades
+
+    path = tmp_path / "trades.csv"
+    path.write_text(text, encoding="utf-8")
+    if message is None:
+        assert len(read_trades(path)) == 1
+    else:
+        with pytest.raises(ValueError, match=message):
+            read_trades(path)
+
+
+def test_a_holdings_file_broker_takes_its_dates_and_tickers_from_the_trades_file(tmp_path):
+    from tradebot.brokers.stocks import TradeRepublicBroker
+
+    holdings, trades = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text("symbol,quantity,avg_cost,isin\nACME,10,30,US0000000001\n", encoding="utf-8")
+    trades.write_text("date,symbol,quantity\n2024-01-05,ACME,10\n2023-01-05,OLD,3\n2023-09-01,OLD,-3\n",
+                      encoding="utf-8")
+    b = TradeRepublicBroker({"holdings_csv": str(holdings), "trades_csv": str(trades)})
+    assert [(c.day, c.isin) for c in b.share_changes()] == [
+        (date(2023, 1, 5), "OLD"), (date(2023, 9, 1), "OLD"), (date(2024, 1, 5), "ACME")]
+    assert b.isin_tickers() == {"US0000000001": "ACME", "ACME": "ACME", "OLD": "OLD"}
+    assert TradeRepublicBroker({"holdings_csv": str(holdings)}).share_changes() == [], "optional"
+    with pytest.raises(FileNotFoundError, match="brokers.traderepublic.trades_csv"):
+        TradeRepublicBroker({"trades_csv": str(tmp_path / "gone.csv")}).share_changes()
+
+
+def test_scalable_adds_the_trades_file_to_its_export(tmp_path):
+    tx, trades = tmp_path / "t.csv", tmp_path / "f.csv"
+    tx.write_text(TRADES, encoding="utf-8")
+    trades.write_text("date,symbol,quantity\n2023-12-01,KO,4\n", encoding="utf-8")
+    b = ScalableCapitalBroker({"transactions_csv": str(tx), "trades_csv": str(trades)})
+    changes = b.share_changes()
+    assert changes[0].isin == "KO" and len(changes) == len(dv.share_changes(parse_scalable(TRADES))) + 1
+
+
+def test_the_history_command_reads_a_trades_file(config, tmp_path, monkeypatch):
+    from tradebot.cli.main import app
+
+    holdings, trades = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text("symbol,quantity\nACME,15\n", encoding="utf-8")
+    trades.write_text("date,symbol,quantity\n2024-01-05,ACME,10\n2024-03-01,ACME,5\n", encoding="utf-8")
+    config.write_text(f'[brokers.traderepublic]\nholdings_csv = "{holdings.as_posix()}"\n'
+                      f'trades_csv = "{trades.as_posix()}"\n', encoding="utf-8")
+    _offline_cli(monkeypatch, {"ACME": snap(QUARTERLY)})
+    out = CliRunner().invoke(app, ["dividends", "--broker", "traderepublic", "--history"],
+                             terminal_width=200)
+    assert out.exit_code == 0, out.output
+    assert "dividend history" in out.output
+    assert "13.65" in out.output, "10 x 0.24 + 3 x 15 x 0.25 in 2024"

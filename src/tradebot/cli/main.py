@@ -2071,8 +2071,9 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     years by the shares held on each ex-date, the dividend growth, and a projection.
 
     Received and the history need the broker's transaction export: Scalable Capital's (web broker, Transactions,
-    Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. Upcoming dates marked ~ are estimated
-    from the payment history, not announced. A projection is arithmetic on past growth, not a forecast."""
+    Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. The history also reads a trades file
+    (``trades_csv``: date,symbol,quantity, a sale negative) and the journal's live trades. Upcoming dates marked ~
+    are estimated from the payment history, not announced. A projection is arithmetic on past growth, not a forecast."""
     from tradebot import dividends as dv
     from tradebot import fundamentals
     from tradebot.core.models import AssetClass
@@ -2173,8 +2174,8 @@ def _dividend_history(brokers: list[str], engine, received: list) -> None:
     changes, known = changes + jc, known | jt
     if not changes:
         console.print("[dim]dividend history: needs the dated transactions; set transactions_csv "
-                      "under [brokers.scalable] to Scalable's transaction export, or trade live "
-                      "through the app (the journal)[/]")
+                      "under [brokers.scalable] to Scalable's transaction export, trades_csv to a "
+                      "trades file (date,symbol,quantity), or trade live through the app (the journal)[/]")
         return
     with console.status("looking up the dividends of every security held ..."):
         tickers = isin.resolve([c.isin for c in changes], known)

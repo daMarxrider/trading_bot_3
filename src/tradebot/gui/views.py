@@ -1079,10 +1079,16 @@ class PortfolioView(QWidget):
             dists, changes, sales, known, failed, dated = [], [], [], {}, [], False
             for name in brokers:
                 b = create_broker(name, data=self.engine)
+                if hasattr(b, "trade_changes"):  # a trades file dates the shares too (#277)
+                    try:
+                        changes += b.trade_changes()
+                        known |= b.isin_tickers()
+                    except (OSError, ValueError) as exc:
+                        failed.append(f"{name}: {exc}")
+                        continue
                 if hasattr(b, "transactions"):
                     try:
                         rows = b.transactions()  # read once: dividends, history, realised (#282)
-                        known |= b.isin_tickers()
                     except (OSError, ValueError) as exc:
                         failed.append(f"{name}: {exc}")
                         continue

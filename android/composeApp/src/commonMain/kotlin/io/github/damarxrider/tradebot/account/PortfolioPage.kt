@@ -264,7 +264,7 @@ private fun BrokersSection(state: PortfolioState, reload: () -> Unit) {
             }
             if (has) Tip("Forgets the imported ${b.title} holdings.") { TextButton(onClick = { state.removeHoldings(b); reload() }) { Text("Remove", color = colors.down) } }
             Tip(
-                "Pick a CSV file from ${b.title}: a holdings export, or Scalable Capital's transaction export, which also fills the journal and dividends." +
+                "Pick a CSV file from ${b.title}: a holdings export, a trades file (date, symbol, quantity) that dates the shares for the dividend history, or Scalable Capital's transaction export, which also fills the journal and dividends." +
                     if (has) " Replaces the file imported before." else "",
             ) { TextButton(onClick = open) { Text(if (has) "Replace" else "Import") } }
         }

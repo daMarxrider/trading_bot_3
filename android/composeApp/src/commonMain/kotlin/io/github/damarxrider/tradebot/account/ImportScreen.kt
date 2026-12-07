@@ -104,7 +104,19 @@ class ImportState(
                 error = e.message
             }
         }
+        trades = null
+        if (k == CsvKind.Trades) {
+            try {
+                trades = parseTrades(csv)
+            } catch (e: IllegalArgumentException) {
+                error = e.message
+            }
+        }
     }
+
+    /** The trades file's share changes (#277), read when it was opened. */
+    var trades by mutableStateOf<List<ShareChange>?>(null)
+        private set
 
     fun close() {
         text = null
@@ -229,6 +241,13 @@ class ImportState(
                 portfolio.importHoldings(broker, csv)?.let { error = it; return }
                 done = "Imported the holdings into ${broker.title}."
             }
+            CsvKind.Trades -> {
+                val list = trades ?: return
+                portfolio.saveTrades(broker, list) // replaces this broker's last trades file
+                val n = list.map { it.isin }.distinct().size
+                done = "Imported ${list.size} trade${if (list.size == 1) "" else "s"} of $n " +
+                    "${if (n == 1) "security" else "securities"} into ${broker.title}'s dividend history."
+            }
             CsvKind.JournalTrades -> try {
                 val (added, skipped) = journal.journal.importTrades(csv)
                 journal.changed()
@@ -265,15 +284,21 @@ fun ImportScreen(state: ImportState) {
                     CsvKind.ScalableTransactions -> ScalablePart(state)
                     CsvKind.Holdings -> {
                         Text("Positions with symbol, quantity and the average buy price. They replace the chosen broker's holdings.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
-                        SubHeader("Broker", tip = "The broker these positions are at. Its holdings in Portfolio are replaced by the file's.")
-                        ChipRow(
-                            ManualBroker.entries.map { it.title }, state.broker.ordinal,
-                            tips = ManualBroker.entries.map { "Import as the holdings at ${it.title}." },
-                        ) { state.broker = ManualBroker.entries[it] }
+                        BrokerChoice(state, "The broker these positions are at. Its holdings in Portfolio are replaced by the file's.") { "Import as the holdings at $it." }
+                    }
+                    CsvKind.Trades -> {
+                        val t = state.trades.orEmpty()
+                        val noon = { d: io.github.damarxrider.tradebot.data.Day -> formatTime(d.epochDay * 86_400_000L + 12 * 3_600_000L, TimeStyle.Date) }
+                        Text(
+                            (if (t.isEmpty()) "" else "${t.size} trade${if (t.size == 1) "" else "s"} from ${noon(t.first().day)} to ${noon(t.last().day)}. ") +
+                                "Buys and sales (a negative quantity) with their dates: the Dividends history counts the shares held on each ex-date from them. Holdings stay as they are.",
+                            Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary,
+                        )
+                        BrokerChoice(state, "The broker these trades were made at. Its earlier trades file is replaced by this one.") { "Import as the trades at $it." }
                     }
                     CsvKind.JournalTrades -> Text("Trades exported from tradebot's Journal. Fills that are already here are skipped.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
                     CsvKind.Unknown -> Text(
-                        "tradebot reads Scalable Capital's transaction export, holdings files (symbol, quantity, avg_cost) and its own journal export. This file has the columns " +
+                        "tradebot reads Scalable Capital's transaction export, holdings files (symbol, quantity, avg_cost), trades files (date, symbol, quantity) and its own journal export. This file has the columns " +
                             state.columns.filter { it.isNotEmpty() }.joinToString().ifEmpty { "none" } + ".",
                         Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary,
                     )
@@ -281,7 +306,7 @@ fun ImportScreen(state: ImportState) {
                 state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
             }) {
             Button(
-                enabled = !busy && !state.resolving && state.kind != CsvKind.Unknown,
+                enabled = !busy && !state.resolving && state.kind != CsvKind.Unknown && !(state.kind == CsvKind.Trades && state.trades == null),
                 onClick = {
                     if (state.done != null) { state.close(); return@Button }
                     busy = true
@@ -294,7 +319,7 @@ fun ImportScreen(state: ImportState) {
                         state.done != null -> "Done"
                         busy -> "Importing…"
                         state.kind == CsvKind.ScalableTransactions -> "Import into Scalable Capital"
-                        state.kind == CsvKind.Holdings -> "Import into ${state.broker.title}"
+                        state.kind == CsvKind.Holdings || state.kind == CsvKind.Trades -> "Import into ${state.broker.title}"
                         else -> "Import into the Journal"
                     },
                 )
@@ -302,6 +327,16 @@ fun ImportScreen(state: ImportState) {
             }
         }
     }
+}
+
+/** Which manual broker the file goes to; [chipTip] says what importing as that broker's does. */
+@Composable
+private fun BrokerChoice(state: ImportState, tip: String, chipTip: (String) -> String) {
+    SubHeader("Broker", tip = tip)
+    ChipRow(
+        ManualBroker.entries.map { it.title }, state.broker.ordinal,
+        tips = ManualBroker.entries.map { chipTip(it.title) },
+    ) { state.broker = ManualBroker.entries[it] }
 }
 
 @Composable
