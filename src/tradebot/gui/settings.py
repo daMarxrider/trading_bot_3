@@ -45,7 +45,11 @@ from tradebot.gui.theme import ThemeManager
 
 #: How a credential key is labelled; others read "Some key" from "some_key"
 KEY_LABELS = {"api_key": "API key", "secret": "Secret", "password": "Passphrase", "holdings_csv": "Holdings CSV",
-              "transactions_csv": "Transactions CSV", "phone_no": "Phone number", "pin": "PIN"}
+              "transactions_csv": "Transactions CSV", "trades_csv": "Trades CSV", "phone_no": "Phone number",
+              "pin": "PIN"}
+#: What an empty CSV field expects (#277)
+KEY_HINTS = {"holdings_csv": "symbol,quantity,avg_cost", "transactions_csv": "Scalable's transaction export",
+             "trades_csv": "date,symbol,quantity (a sale negative)"}
 SECRET_KEYS = {"secret", "password", "pin"}  #: shown as dots
 
 #: The channels the dialog edits: config table (``[notify.<key>]``) -> title
@@ -251,6 +255,7 @@ class SettingsDialog(QDialog):
             form.addRow(QLabel(f"<b>{escape(broker.title or broker.name.capitalize())}</b>"))
             for key in broker.credential_keys:
                 edit = QLineEdit(str(saved.get(broker.name, {}).get(key, "")))
+                edit.setPlaceholderText(KEY_HINTS.get(key, ""))
                 if key in SECRET_KEYS:
                     edit.setEchoMode(QLineEdit.EchoMode.Password)
                 env = f"TRADEBOT_{broker.name.upper()}_{key.upper()}"
@@ -532,7 +537,8 @@ class SettingsDialog(QDialog):
         folder = QLabel(escape(str(os_cache_dir())), wordWrap=True)
         folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         open_btn = QPushButton("Open folder")
-        open_btn.clicked.connect(lambda _: QDesktopServices.openUrl(QUrl.fromLocalFile(str(os_cache_dir()))))
+        open_btn.clicked.connect(
+            lambda _: QDesktopServices.openUrl(QUrl.fromLocalFile(str(os_cache_dir()))))
         row = QHBoxLayout()
         row.addWidget(folder, 1)
         row.addWidget(open_btn)

@@ -605,7 +605,13 @@ class EmptyState(QWidget):
         lay.addStretch(2)
         for w in (self.picture, self.title):
             lay.addWidget(w, 0, Qt.AlignmentFlag.AlignHCenter)
-        lay.addWidget(self.text, 0, Qt.AlignmentFlag.AlignHCenter)
+        # centred by stretches, not an alignment flag: an aligned word-wrapped label
+        # gets the height of one or two lines and the rest of the sentence is cut off
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(self.text)
+        row.addStretch(1)
+        lay.addLayout(row)
         lay.addStretch(3)
         themes.changed.connect(self._recolour)
         self._recolour()
