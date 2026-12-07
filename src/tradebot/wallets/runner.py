@@ -36,7 +36,8 @@ class Pacing:
     clock: Callable = time.monotonic
     rng: random.Random = field(default_factory=random.Random)
     jitter: float = 0.3  #: each gap is the interval times 1 .. 1 + jitter
-    timeout: float = 30.0
+    #: seconds; Blockscout has taken 51 s for an address with a long history (#339)
+    timeout: float = 90.0
     retries: int = 2
 
 

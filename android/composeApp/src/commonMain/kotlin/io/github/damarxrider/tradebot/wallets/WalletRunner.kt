@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.wallets
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.headers
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
@@ -38,10 +39,19 @@ class Pacing(
     /** Each gap is the interval times 1 .. 1 + jitter. */
     val jitter: Double = 0.3,
     val retries: Int = 2,
+    /** Milliseconds a request may take; Blockscout has taken 51 s for an address with a long history (#339). */
+    val timeoutMillis: Long = 90_000,
 )
 
 /** HTTP for the clients. The only place the wallets' requests leave the app (a proxy would go here, #315). */
-class Transport(private val http: HttpClient, val pacing: Pacing) {
+class Transport(http: HttpClient, val pacing: Pacing) {
+    /** [http] with the wallets' own timeout instead of the app's 15 s: explorers can be slow on a long history. */
+    private val http = http.config {
+        install(HttpTimeout) {
+            requestTimeoutMillis = pacing.timeoutMillis
+            socketTimeoutMillis = pacing.timeoutMillis
+        }
+    }
     private val nextOk = HashMap<String, Long>()
 
     private suspend fun waitFor(host: String, intervalSeconds: Double) {
