@@ -281,26 +281,29 @@ class PortfolioState(
                     syncs += BrokerSync(b.title, e.message ?: "unreadable", true)
                 }
             }
-            // by ISIN first (Tradegate, in euros: the exact security the broker books), else the ticker on Yahoo
+            // by ISIN (Tradegate, in euros: the exact security the broker books) and by ticker (Yahoo, else EODHD with a
+            // key; an ISIN without a ticker on EODHD alone): the one in euros wins, a gap between the two is flagged (#273)
             val tradegate = io.github.damarxrider.tradebot.data.TradegateClient(http)
             val byIsin = coroutineScope {
                 positions.map { it.isin }.filter { it.isNotEmpty() }.distinct().map { isin -> async { isin to tradegate.quote(isin) } }.awaitAll()
             }.mapNotNull { (isin, q) -> q?.let { isin to it } }.toMap()
             val isinOf = positions.filter { it.isin.isNotEmpty() }.associate { priceSymbol(it) to it.isin }
-            val symbols = positions.filter { it.symbol !in STABLECOINS && it.isin !in byIsin && !io.github.damarxrider.tradebot.data.isIsin(it.symbol) }.map { priceSymbol(it) }.distinct()
+            val symbols = positions.filter { it.symbol !in STABLECOINS && !(io.github.damarxrider.tradebot.data.isIsin(it.symbol) && it.isin in byIsin) }
+                .map { priceSymbol(it) }.distinct()
             val quotes = if (symbols.isEmpty()) emptyMap() else try {
                 market.quotes(symbols)
             } catch (e: MarketDataException) {
                 emptyMap()
             }
+            val chosen = (symbols + isinOf.keys).distinct().mapNotNull { sym -> choosePrice(isinOf[sym]?.let { byIsin[it] }, quotes[sym])?.let { sym to it } }.toMap()
             val (s, miss) = buildPortfolio(
                 positions,
                 price = { sym ->
-                    val q = isinOf[sym]?.let { byIsin[it] } ?: quotes[sym]
-                    q?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
+                    chosen[sym]?.quote?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
                 },
                 dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
                 describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
+                origin = { sym -> chosen[sym]?.let { it.quote.source to it.disagree } ?: ("" to null) },
             )
             brokerHoldings = s.holdings
             publish()

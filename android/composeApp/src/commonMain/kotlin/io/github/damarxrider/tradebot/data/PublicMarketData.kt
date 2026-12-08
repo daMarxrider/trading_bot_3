@@ -8,7 +8,8 @@ import kotlinx.coroutines.coroutineScope
 
 /**
  * The desktop's provider order (src/tradebot/data/engine.py): crypto from Binance first and Yahoo as the fallback
- * (a pair Binance lacks, or Binance blocked in the user's country), everything else from Yahoo.
+ * (a pair Binance lacks, or Binance blocked in the user's country), everything else from Yahoo and, with the user's
+ * key, EODHD as the fallback for days and weeks (#273). A security known only by its ISIN goes to EODHD alone.
  */
 class PublicMarketData(
     private val binance: BinanceClient,
@@ -16,6 +17,8 @@ class PublicMarketData(
     clock: () -> Long = monotonicClock(),
     /** ISIN and WKN lookups (#263); null: search by ticker and name only. */
     private val figi: OpenFigiClient? = null,
+    /** The second source for stocks (#273); null or without a key: Yahoo only. */
+    private val eodhd: EodhdClient? = null,
 ) : MarketData {
     /** Binance's pair list is ~150 kB, so search keeps it for a while instead of fetching it per keystroke. */
     private val pairs = TtlCache<Unit, List<SymbolInfo>>(PAIRS_TTL_MS, clock)
@@ -23,17 +26,23 @@ class PublicMarketData(
     /** Whether an ETF paid dividends in the last year, for its share class in search. */
     private val payouts = TtlCache<String, Boolean>(PAYOUTS_TTL_MS, clock)
 
-    override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> =
-        cryptoFirst(symbol) { crypto -> if (crypto) binance.candles(symbol, timeframe) else yahoo.candles(symbol, timeframe) }
+    override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> = cryptoFirst(symbol) { crypto ->
+        if (crypto) binance.candles(symbol, timeframe)
+        else stockFirst(symbol, timeframe, { yahoo.candles(symbol, timeframe) }) { it.candles(symbol, timeframe, spanDays(timeframe, 500)) }
+    }
 
-    override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> =
-        cryptoFirst(symbol) { crypto -> if (crypto) binance.candles(symbol, timeframe, limit = 3) else yahoo.candles(symbol, timeframe) }
+    override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = cryptoFirst(symbol) { crypto ->
+        if (crypto) binance.candles(symbol, timeframe, limit = 3)
+        else stockFirst(symbol, timeframe, { yahoo.candles(symbol, timeframe) }) { it.candles(symbol, timeframe, 14) }
+    }
 
     override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = cryptoFirst(symbol) { crypto ->
         when {
             crypto -> binance.history(symbol, timeframe, bars)
             // daily and weekly bars go back to the listing; intraday ranges are capped by Yahoo itself
-            timeframe == Timeframe.D1 || timeframe == Timeframe.W1 -> yahoo.candles(symbol, timeframe, "max").takeLast(bars)
+            timeframe == Timeframe.D1 || timeframe == Timeframe.W1 -> stockFirst(symbol, timeframe, { yahoo.candles(symbol, timeframe, "max").takeLast(bars) }) {
+                it.candles(symbol, timeframe, spanDays(timeframe, bars)).takeLast(bars)
+            }
             else -> yahoo.candles(symbol, timeframe)
         }
     }
@@ -42,7 +51,7 @@ class PublicMarketData(
         val results = symbols.distinct().map { symbol ->
             async {
                 try {
-                    Result.success(cryptoFirst(symbol) { crypto -> if (crypto) binance.quote(symbol) else yahoo.quote(symbol) })
+                    Result.success(cryptoFirst(symbol) { crypto -> if (crypto) binance.quote(symbol) else stockFirst(symbol, Timeframe.D1, { yahoo.quote(symbol) }) { it.quote(symbol) } })
                 } catch (e: MarketDataException) {
                     Result.failure(e)
                 }
@@ -77,7 +86,8 @@ class PublicMarketData(
     }
 
     override suspend fun recent(symbol: String, days: Int): List<Candle> = cryptoFirst(symbol) { crypto ->
-        if (crypto) binance.history(symbol, Timeframe.D1, days) else yahoo.candles(symbol, Timeframe.D1, yahooRange(days))
+        if (crypto) binance.history(symbol, Timeframe.D1, days)
+        else stockFirst(symbol, Timeframe.D1, { yahoo.candles(symbol, Timeframe.D1, yahooRange(days)) }) { it.candles(symbol, Timeframe.D1, days) }
     }
 
     override suspend fun name(symbol: String): String? = if (isCrypto(symbol)) null else yahoo.name(symbol)
@@ -121,6 +131,25 @@ class PublicMarketData(
         }
     }
 
+    /**
+     * Yahoo, else EODHD where it has a key and serves [timeframe]; both messages end up in the error if neither can. An
+     * ISIN (a position without a ticker) has no Yahoo symbol: EODHD only.
+     */
+    private suspend fun <T> stockFirst(symbol: String, timeframe: Timeframe, yahooFetch: suspend () -> T, eodhdFetch: suspend (EodhdClient) -> T): T {
+        val second = eodhd?.takeIf { it.serves(timeframe) }
+        if (isIsin(symbol)) return second?.let { eodhdFetch(it) } ?: throw MarketDataException("$symbol: no ticker, and no EODHD key to look up its ISIN")
+        return try {
+            yahooFetch()
+        } catch (first: MarketDataException) {
+            if (second == null) throw first
+            try {
+                eodhdFetch(second)
+            } catch (other: MarketDataException) {
+                throw MarketDataException("$symbol: ${first.message}; ${other.message}", other)
+            }
+        }
+    }
+
     private suspend fun <T> attempt(block: suspend () -> T): Pair<T?, MarketDataException?> = try {
         block() to null
     } catch (e: CancellationException) {
@@ -141,6 +170,9 @@ class PublicMarketData(
             days <= 1825 -> "5y"
             else -> "max"
         }
+
+        /** Calendar days that hold [bars] candles of [timeframe] (days: weekends and holidays left out). */
+        fun spanDays(timeframe: Timeframe, bars: Int): Int = if (timeframe == Timeframe.W1) bars * 7 + 7 else bars * 7 / 5 + 10
 
         const val PAIRS_TTL_MS = 30 * 60_000L
         const val PAYOUTS_TTL_MS = 24 * 60 * 60_000L

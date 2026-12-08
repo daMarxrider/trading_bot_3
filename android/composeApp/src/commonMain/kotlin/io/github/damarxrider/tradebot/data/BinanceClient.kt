@@ -61,7 +61,7 @@ class BinanceClient(private val http: HttpClient, private val baseUrl: String = 
         val last = json?.get("lastPrice").num()
         val open = json?.get("openPrice").num()
         if (last == null || open == null) throw MarketDataException("$SOURCE: no quote for $symbol")
-        return Quote(symbol, last, if (open > 0) (last / open - 1) * 100 else Double.NaN)
+        return Quote(symbol, last, if (open > 0) (last / open - 1) * 100 else Double.NaN, source = "Binance")
     }
 
     suspend fun orderBook(symbol: String, levels: Int): OrderBook {

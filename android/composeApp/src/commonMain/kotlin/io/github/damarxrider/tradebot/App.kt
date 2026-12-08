@@ -119,7 +119,8 @@ fun App(
         }
     }
     val brokerKeys = remember(secrets, store) { BrokerKeys(secrets, store) }
-    val markets = remember(http, store) { MarketsState(createMarketData(http), store) }
+    val dataKeys = remember(secrets) { io.github.damarxrider.tradebot.data.DataKeys(secrets) }
+    val markets = remember(http, store) { MarketsState(createMarketData(http) { dataKeys.eodhd }, store) }
     val studies = remember(store) { StudiesState(store) }
     val chartSettings = remember(store) { ChartSettings(store) }
     val drawings = remember(store) { DrawingsState(DrawingStore(store)) }
@@ -304,6 +305,7 @@ fun App(
                         now = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
                         updates = updates,
                         installer = updateInstaller,
+                        dataKeys = dataKeys,
                     )
                 },
             )

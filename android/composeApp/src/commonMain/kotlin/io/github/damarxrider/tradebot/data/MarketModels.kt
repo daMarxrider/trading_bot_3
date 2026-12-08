@@ -49,8 +49,11 @@ enum class Timeframe(
     }
 }
 
-/** Last price and its change in percent: over 24 h for crypto, against the previous close for the rest. */
-data class Quote(val symbol: String, val price: Double, val changePercent: Double)
+/**
+ * Last price and its change in percent: over 24 h for crypto, against the previous close for the rest. [source]: where
+ * the price came from ("Yahoo", "Tradegate"); [currency]: what it is in, "" when unknown.
+ */
+data class Quote(val symbol: String, val price: Double, val changePercent: Double, val source: String = "", val currency: String = "")
 
 data class BookLevel(val price: Double, val amount: Double)
 
