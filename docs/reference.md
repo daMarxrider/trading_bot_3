@@ -26,7 +26,7 @@ delete. Saved evolver results (`--save`) go to the first plugin folder.
 | `TRADEBOT_JOURNAL` | path of the trade journal database (default `journal.sqlite` in the config folder) |
 | `TRADEBOT_CACHE_DIR` | cache folder, overriding the OS default |
 | `TRADEBOT_<BROKER>_<KEY>` | a broker credential, e.g. `TRADEBOT_BINANCE_SECRET`, `TRADEBOT_KUCOIN_PASSWORD`; wins over `config.toml` |
-| `ALPHAVANTAGE_API_KEY`, `FMP_API_KEY` | keys of the optional data providers (without a key they are skipped) |
+| `EODHD_API_KEY`, `ALPHAVANTAGE_API_KEY`, `FMP_API_KEY` | keys of the optional data providers (without a key they are skipped) |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` | Linux base folders for `settings.json` and the cache |
 | `APPDATA`, `LOCALAPPDATA` | Windows base folders for `settings.json` and the cache |
 | `CUDA_VISIBLE_DEVICES` | the usual CUDA variable, honoured by the GPU optimizer |

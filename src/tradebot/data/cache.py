@@ -110,7 +110,23 @@ class DiskCache:
             return None
         return df, (pd.Timestamp(listed, tz="UTC") if listed >= 0 else None)
 
-    def save(self, symbol: str, timeframe: str, df: pd.DataFrame, listed: pd.Timestamp | None = None) -> None:
+    def origin(self, symbol: str, timeframe: str, df: pd.DataFrame) -> pd.Series | None:
+        """The provider of each candle of ``df`` (as :meth:`load` returned it), "" where unknown; None for a
+        file written before sources were kept (#273)."""
+        try:
+            with np.load(self.path(symbol, timeframe), allow_pickle=False) as data:
+                if "source" not in data.files:
+                    return None
+                names, codes = data["sources"], data["source"]
+        except Exception:
+            return None
+        if len(codes) != len(df):
+            return None
+        return pd.Series(np.asarray(names, dtype=object)[codes], index=df.index, dtype=object)
+
+    def save(self, symbol: str, timeframe: str, df: pd.DataFrame, listed: pd.Timestamp | None = None,
+             origin: pd.Series | None = None) -> None:
+        """``origin``: the provider of each candle (missing ones are saved as unknown)."""
         if df.empty:
             return
         df = df.iloc[-MAX_BARS:]
@@ -118,6 +134,10 @@ class DiskCache:
         arrays = {"time": df.index.asi8, "unit": np.str_(df.index.unit),  # the providers' resolution, kept
                   "listed": np.int64(listed.value if listed is not None else -1)}
         arrays.update({c: df[c].to_numpy(dtype=float) for c in COLUMNS if c in df})
+        if origin is not None:
+            per_bar = origin.reindex(df.index).fillna("").astype(str)
+            codes, names = pd.factorize(per_bar)
+            arrays["source"], arrays["sources"] = codes.astype(np.int16), np.asarray(names, dtype=str)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")

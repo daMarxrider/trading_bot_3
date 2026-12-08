@@ -205,3 +205,92 @@ class FMPProvider(BaseDataProvider):
         df.index = pd.to_datetime(df.index)
         df = normalize_ohlc(df)
         return df[(df.index >= start) & (df.index < end)]
+
+
+class EODHDProvider(BaseDataProvider):
+    """EODHD end-of-day candles (needs ``EODHD_API_KEY``; the free key allows 20 requests a day and a year of
+    history). A second source for stocks and ETFs behind Yahoo (#273), with the European exchanges Yahoo names
+    by suffix, and the one source for securities known only by their ISIN: those take a euro listing, as the
+    broker books them in euros, or none.
+
+    Licence: the user's own key, for personal use (see #279)."""
+
+    name = "eodhd"
+    asset_classes = frozenset({AssetClass.STOCK})
+    timeframes = frozenset({"1d", "1w", "1mo"})
+    URL = "https://eodhd.com/api"
+    #: Yahoo suffix -> EODHD exchange code; a plain ticker is a US one
+    EXCHANGES = {".DE": "XETRA", ".F": "F", ".SG": "STU", ".MU": "MU", ".DU": "DU", ".BE": "BE", ".HM": "HM",
+                 ".HA": "HA", ".PA": "PA", ".AS": "AS", ".MI": "MI", ".BR": "BR", ".MC": "MC", ".LS": "LS",
+                 ".VI": "VI", ".HE": "HE", ".IR": "IR", ".L": "LSE", ".SW": "SW", ".TO": "TO"}
+    #: euro venues for an ISIN, best first (as :data:`tradebot.isin.EURO_VENUES`: Xetra, Germany, then the EU)
+    EURO_EXCHANGES = ("XETRA", "F", "STU", "MU", "DU", "BE", "HM", "HA", "PA", "AS", "MI", "BR", "MC", "LS", "VI",
+                      "HE", "IR")
+    #: an exchange's time zone: a day's candle starts at its local midnight, as Yahoo's do, so the two stitch
+    TIME_ZONES = {"US": "America/New_York", "LSE": "Europe/London", "SW": "Europe/Zurich", "TO": "America/Toronto",
+                  "PA": "Europe/Paris", "AS": "Europe/Amsterdam", "MI": "Europe/Rome", "BR": "Europe/Brussels",
+                  "MC": "Europe/Madrid", "LS": "Europe/Lisbon", "VI": "Europe/Vienna", "HE": "Europe/Helsinki",
+                  "IR": "Europe/Dublin"}  # the German venues: Europe/Berlin
+
+    def __init__(self, api_key: str | None = None, get=None):
+        self.api_key = api_key or os.environ.get("EODHD_API_KEY")
+        self._get = get or (lambda url, params: requests.get(url, params=params, timeout=30))
+        self._listings: dict[str, str | None] = {}  # ISIN -> code, per session (a search costs a request)
+
+    def supports(self, asset_class, timeframe):
+        return bool(self.api_key) and timeframe in self.timeframes and super().supports(asset_class, timeframe)
+
+    def map_symbol(self, symbol: str) -> str | None:
+        """``SAP.DE`` -> ``SAP.XETRA``, ``AAPL`` -> ``AAPL.US``, an ISIN -> its euro listing; None: not on EODHD
+        (indices, currencies, exchanges it doesn't cover, an ISIN without a euro listing)."""
+        from tradebot.symbols import is_isin
+
+        if is_isin(symbol):
+            if symbol not in self._listings:
+                self._listings[symbol] = self.euro_listing(self._json("search/" + symbol))
+            return self._listings[symbol]
+        if symbol.startswith("^") or "=" in symbol or "/" in symbol:
+            return None
+        ticker, dot, suffix = symbol.rpartition(".")
+        if not dot:
+            return f"{symbol}.US"
+        code = self.EXCHANGES.get("." + suffix.upper())
+        return f"{ticker}.{code}" if code else None
+
+    @classmethod
+    def euro_listing(cls, results) -> str | None:
+        """The best euro listing among search results (``[{"Code", "Exchange", "Currency"}, ...]``)."""
+        euro = {r.get("Exchange"): r.get("Code") for r in results or [] if isinstance(r, dict)
+                and str(r.get("Currency", "")).upper() == "EUR" and r.get("Code")}
+        return next((f"{euro[ex]}.{ex}" for ex in cls.EURO_EXCHANGES if ex in euro), None)
+
+    def _json(self, path: str, **params):
+        r = self._get(f"{self.URL}/{path}", {**params, "api_token": self.api_key, "fmt": "json"})
+        if r.status_code != 200:  # 402: the day's requests are used up; 404: unknown symbol
+            raise DataUnavailable(f"eodhd: HTTP {r.status_code} {r.text[:120]}")
+        return r.json()
+
+    def fetch(self, symbol, timeframe, start, end):
+        code = self.map_symbol(symbol)
+        if code is None:
+            raise DataUnavailable(f"eodhd: no listing for {symbol}")
+        tz = self.TIME_ZONES.get(code.rpartition(".")[2], "Europe/Berlin")
+        if timeframe == "1mo":  # months and weeks from days, as the free key serves days only
+            return resample(self.fetch(symbol, "1d", month_start(start), end), "1mo")
+        if timeframe == "1w":  # weeks from the local Monday, as Yahoo's and the exchanges' are
+            local = start.tz_convert(tz)
+            days = self.fetch(symbol, "1d", (local - pd.Timedelta(days=local.day_of_week)).normalize(), end)
+            day = days.index.tz_convert(tz)
+            monday = (day - pd.to_timedelta(day.day_of_week, unit="D")).tz_convert("UTC")
+            weeks = days.groupby(monday).agg({"open": "first", "high": "max", "low": "min", "close": "last",
+                                              "volume": "sum"})
+            weeks.index.name = "timestamp"
+            return weeks[weeks.index >= start]
+        first, last = start.tz_convert(tz).date(), (end.tz_convert(tz) - pd.Timedelta(days=1)).date()
+        rows = self._json(f"eod/{code}", **{"from": first.isoformat(), "to": last.isoformat()})
+        if not rows or not isinstance(rows, list):
+            raise DataUnavailable(f"eodhd: no candles for {symbol}")
+        df = pd.DataFrame(rows).set_index("date")[["open", "high", "low", "close", "volume"]]
+        df.index = pd.to_datetime(df.index).tz_localize(tz)
+        df = normalize_ohlc(df)
+        return df[(df.index >= start) & (df.index < end)]

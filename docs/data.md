@@ -26,12 +26,22 @@ Providers are tried in this order, and the first that has the data wins:
 
 1. ccxt exchanges: Binance, KuCoin, Kraken (public market data, no key needed)
 2. Yahoo Finance (`yfinance`): stocks, ETFs, indices, currencies
-3. Alpha Vantage (needs `ALPHAVANTAGE_API_KEY`) and Financial Modeling Prep (needs `FMP_API_KEY`), skipped without
-   a key
+3. EODHD (needs `EODHD_API_KEY`; a free key allows 20 requests a day and one year of daily history): stocks and
+   ETFs, also on the European exchanges, and the only source for securities known just by their ISIN (a
+   broker's position without a ticker). For those it takes a euro listing, Xetra first.
+4. Alpha Vantage (needs `ALPHAVANTAGE_API_KEY`) and Financial Modeling Prep (needs `FMP_API_KEY`)
+
+Keyed providers are skipped without a key. Each key is your own and under that provider's terms, which mostly
+allow personal use only.
 
 When a provider covers only part of the requested range, only the missing head or tail is requested from the next
 one. Because prices are assumed identical across venues, the pieces are stitched together: Yahoo history fills in
 before a coin was listed on Binance, for example.
+
+Every candle remembers where it came from, also in the cache, and the chart's status line names the sources
+("data: Binance + Yahoo"). Where one source's candles meet another's, the engine asks for a few candles of overlap
+and compares the closes. If they differ by more than 2% (a listing in another currency, for example), the status
+line says so and the log warns, instead of stitching the two together silently.
 
 Prices of different currencies are converted into one currency where it matters (the pair symbols `A:B`, the
 portfolio), (intraday: only with a fresh exchange rate, see [Pairs](pairs.md)). Stablecoins count as the dollar.
