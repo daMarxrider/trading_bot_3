@@ -93,6 +93,7 @@ class PortfolioSummary:
     #: money from sold securities and deposits waiting on the account (#309), from the broker's
     #: transaction export; part of the value and of the allocation
     cash: float = 0.0
+    currency: str = "EUR"  #: what every amount is in (#347)
 
     @property
     def total_value(self) -> float:

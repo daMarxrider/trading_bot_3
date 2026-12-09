@@ -111,3 +111,24 @@ def test_a_period_change_reads_nothing_again_but_analyze_does(view, monkeypatch)
     assert len(asked) == first
     view.analyze_btn.click()
     assert len(asked) == 2 * first
+
+
+def test_journal_fills_get_the_currency_rules_too(tmp_path, monkeypatch):
+    # #345: the rules (quote currency -> euros) were only built with a transactions export
+    from tradebot.gui.views import _analysis_inputs
+    from tradebot.portfolio_account import Account
+
+    monkeypatch.setattr("tradebot.portfolio_account.load_account", lambda *a: Account())
+    made = []
+    monkeypatch.setattr("tradebot.portfolio_account.price_rules",
+                        lambda engine, names, by_coin=False: made.append(names) or "rules")
+    out = _analysis_inputs(["scalable"], object(), lambda: Journal(tmp_path / "j.sqlite"))
+    assert out["rules"] == "rules" and made == [{}]
+
+
+def test_the_holdings_figures_name_the_portfolio_currency(view):
+    view._load_dividends = lambda *a: None
+    view._loaded(PortfolioSummary([Holding("AAA", 1, 10.0, 8.0, DividendInfo(), AssetClass.STOCK)],
+                                  currency="USD"))
+    assert view.kpis["value"].label.text() == "Total equity (USD)"
+    assert view.kpis["total"].label.text() == "Total return since purchase (USD)"

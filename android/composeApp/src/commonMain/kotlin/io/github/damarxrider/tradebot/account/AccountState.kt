@@ -192,8 +192,15 @@ class PortfolioState(
         get() {
             val s = summary ?: return null
             if (shareChanges.isEmpty()) return null
-            return totalReturn(s.holdings.mapNotNull { h -> h.cost?.let { h.value to it } }, realisations, distributions.sumOf { it.net })
+            return totalReturn(s.holdings.mapNotNull { h -> h.cost?.let { h.value to it } }, money.realisations(realisations), shownDistributions.sumOf { it.net })
         }
+
+    /** Converts the dividends and sales into [currency] (#347), with the rates fetched at the last [load]. */
+    var money by mutableStateOf(Money(BASE_CURRENCY, emptyMap()))
+        private set
+
+    /** The booked dividends in [currency], each at its pay day's rate. */
+    val shownDistributions: List<Distribution> get() = money.distributions(distributions)
 
     fun saveShareChanges(list: List<ShareChange>) {
         shareChanges = list
@@ -243,10 +250,31 @@ class PortfolioState(
     /** Every broker's positions, priced (crypto against USDT, stablecoins at 1), with stock dividends. */
     private var brokerHoldings: List<Holding> = emptyList()
 
-    /** The brokers' holdings and the wallets' (priced in EUR) as the summary. */
+    /** The portfolio currency (#347) the summary is in: the brokers' prices, costs and dividends converted at [load]. */
+    var currency by mutableStateOf(BASE_CURRENCY)
+        private set
+
+    /** One euro in [currency] at the last [load] (the wallets and the cash account are in euros); null without a rate. */
+    var eurToBase by mutableStateOf<Double?>(1.0)
+        private set
+
+    /** The brokers' holdings, the wallets' and the cash account, all in [currency], as the summary. */
     private fun publish() {
-        val hs = brokerHoldings + wallets?.holdings().orEmpty()
-        summary = if (cash > 0) PortfolioSummary(hs, cash) else PortfolioSummary(hs)
+        val k = eurToBase
+        val hs = brokerHoldings + if (k == null) emptyList() else wallets?.holdings().orEmpty().map { it.copy(price = it.price * k) }
+        val c = if (k == null) 0.0 else cash * k
+        summary = if (c > 0) PortfolioSummary(hs, c) else PortfolioSummary(hs)
+    }
+
+    /** The price rules of one load or analysis: everything in the portfolio currency, rates as `<base><code>=X` closes (#347). */
+    private fun priceRules(names: Map<String, String> = emptyMap(), byCoin: Boolean = false): PriceRules {
+        val base = io.github.damarxrider.tradebot.settings.AppSettings.portfolioCurrency(store)
+        val rates = HashMap<String, Closes?>()
+        return PriceRules(
+            currencyOf = { currencyOf(it) },
+            fx = { unit -> if (rates.containsKey(unit)) rates[unit] else dailyCloses("$base$unit=X").also { rates[unit] = it } },
+            names = names, byCoin = byCoin, base = base,
+        )
     }
 
     suspend fun load(refreshWallets: Boolean = false) {
@@ -296,18 +324,32 @@ class PortfolioState(
                 emptyMap()
             }
             val chosen = (symbols + isinOf.keys).distinct().mapNotNull { sym -> choosePrice(isinOf[sym]?.let { byIsin[it] }, quotes[sym])?.let { sym to it } }.toMap()
+            // every amount in the portfolio currency (#347): a price by its quote's currency, a cost by the broker's, dividends by the listing's
+            val rules = priceRules()
+            currency = rules.base
+            eurToBase = rules.amount(1.0, "EUR")
+            val costs = positions.map { p -> p.copy(avgCost = rules.amount(p.avgCost, rules.bookedIn(priceSymbol(p), p.broker))) }
             val (s, miss) = buildPortfolio(
-                positions,
+                costs,
                 price = { sym ->
-                    chosen[sym]?.quote?.let { it.price to it.changePercent.takeIf { c -> c.isFinite() } } ?: throw MarketDataException("no quote")
+                    val q = chosen[sym]?.quote ?: throw MarketDataException("no quote")
+                    val cur = if ('/' in sym) rules.quoteOf(sym) else q.currency.ifEmpty { rules.quoteOf(sym) }
+                    val px = rules.amount(q.price, cur) ?: throw MarketDataException("no ${rules.base} rate for $cur")
+                    px to q.changePercent.takeIf { c -> c.isFinite() }
                 },
-                dividends = { sym -> fundamentals?.load(sym)?.let { dividendInfo(it, today()) } ?: DividendInfo() },
+                dividends = { sym ->
+                    fundamentals?.load(sym)?.let { snap ->
+                        val d = dividendInfo(snap, today())
+                        val cur = snap.fundamentals.currency
+                        DividendInfo(rules.amount(d.forwardAnnual, cur) ?: 0.0, rules.amount(d.trailingAnnual, cur) ?: 0.0)
+                    } ?: DividendInfo()
+                },
                 describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
                 origin = { sym -> chosen[sym]?.let { it.quote.source to it.disagree } ?: ("" to null) },
             )
             brokerHoldings = s.holdings
             publish()
-            missing = miss
+            missing = if (eurToBase == null) miss + ("EUR" to "no ${rules.base} rate: the wallets and the cash account are left out") else miss
             val f = fundamentals
             snapshots = if (f == null) emptyMap() else coroutineScope {
                 s.holdings.filter { it.assetClass == AssetClass.Stock }.map { it.symbol }.distinct()
@@ -320,6 +362,10 @@ class PortfolioState(
                 held.map { sym -> async { sym to (snapshots[sym] ?: f.load(sym)) } }.awaitAll().toMap()
             }
             keepClosed(kept.keys)
+            // the rates the dividends and sales are converted with, fetched now so the screens convert without waiting (#347)
+            val units = (listOf("EUR") + (snapshots.values + historySnapshots.values).map { it.fundamentals.currency } + keptClosed().values.flatten().map { it.currency })
+                .map { unitOf(it).first }.filter { it.isNotEmpty() && it != rules.base }.distinct()
+            money = Money(rules.base, units.mapNotNull { u -> rules.fx(u)?.takeIf { it.isNotEmpty() }?.let { u to daily(it) } }.toMap())
             sync = syncs
             wallets?.takeIf { it.hasWallets }?.let { w ->
                 // after the brokers are shown: reading the wallets can take a while (decoys are throttled)
@@ -356,32 +402,23 @@ class PortfolioState(
         val tickers = if (events.isEmpty()) emptyMap() else tickersOf(events.map { it.isin }.filter { it.isNotEmpty() }.distinct())
         val account = if (events.isEmpty()) null else accountInputs(events, tickers)
         val wallet = wallets?.takeIf { it.hasWallets }?.history()
-        val fills = (account?.fills ?: journal.fills("real")) + wallet?.fills.orEmpty()
+        val names = if (account == null) emptyMap() else events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
+        // journal fills as much as an export's: everything in the portfolio currency, as the closes will be (#347)
+        val rules = priceRules(names, byCoin = store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS) == "true")
+        val fills = rules.fills((account?.fills ?: journal.fills("real")) + wallet?.fills.orEmpty())
         // with a transaction export only the cash account's external entries are flows: a wallet's deposits are added there too
-        val cashEntries = account?.cash?.let { it + wallet?.cashEntries().orEmpty() }
+        val cashEntries = rules.cash(account?.cash?.let { it + wallet?.cashEntries().orEmpty() })
         val moves = account?.moves.orEmpty()
         val symbols = (fills.map { it.symbol } + moves.map { it.symbol } + summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingSymbol(it) }).distinct()
             .filter { !it.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) } // priced in EUR by the wallets, below
         val raw = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap().toMutableMap()
         wallet?.let { raw.putAll(it.closes) }
-        val rules = account?.let {
-            val names = events.filter { it.isin.isNotEmpty() && it.name.isNotEmpty() }.associate { (tickers[it.isin]?.takeIf { t -> t.isNotBlank() } ?: it.isin) to it.name }
-            val currencies = HashMap<String, String>()
-            symbols.filter { s -> s in raw }.forEach { s -> currencies[s] = currencyOf(s) }
-            val rates = HashMap<String, Closes?>()
-            PriceRules(
-                currencyOf = { currencies[it].orEmpty() },
-                fx = { cur ->
-                    val unit = when (cur) { "GBp", "GBX" -> "GBP"; "ZAc" -> "ZAR"; "ILA" -> "ILS"; else -> cur.uppercase() }
-                    if (unit == BASE_CURRENCY) null else rates.getOrPut(unit) { dailyCloses("EUR$unit=X") }
-                },
-                names = names, byCoin = store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS) == "true",
-            )
-        }
-        val closes = if (rules == null) raw else {
+        val closes = run {
             val out = LinkedHashMap<String, Closes>()
+            val traded = fills.map { it.symbol }.toSet() + moves.map { it.symbol }
             for ((s, c) in raw.toMap()) {
-                if (s.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) || (s !in fills.map { it.symbol }.toSet() && s !in moves.map { it.symbol }.toSet())) { out[s] = c; continue }
+                if (s.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX)) { rules.plain(s, c)?.let { out[s] = it }; continue } // euros
+                if (s !in traded) { out[s] = c; continue }
                 val priced = rules.apply(s, c) { other -> raw[other] ?: dailyCloses(other)?.also { raw[other] = it } } ?: continue
                 val (aligned, note) = rebaseToFills(priced, fills.filter { it.symbol == s })
                 if (note != null) rules.notes[s] = listOfNotNull(rules.notes[s], note).joinToString("; ")
@@ -389,11 +426,11 @@ class PortfolioState(
             }
             out
         }
-        val bench = dailyCloses(benchmark)
+        val bench = rules.plain(benchmark, dailyCloses(benchmark))
         perf = if (fills.isEmpty() && moves.isEmpty() && cashEntries.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, cashEntries)
         inputs = Inputs(fills, closes, bench, moves, cashEntries)
         priceNotes = perf?.let { p ->
-            priceNotes(p.summary, rules?.notes.orEmpty(), if (account == null) emptyList() else checkPrices(fills, closes, p.history.days.last()))
+            priceNotes(p.summary, rules.notes, if (account == null) emptyList() else checkPrices(fills, closes, p.history.days.last(), base = rules.base))
         }.orEmpty() + wallet?.notes.orEmpty()
         if (perf == null) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
@@ -422,6 +459,7 @@ class PortfolioState(
         benchmark, ledger, journal.fills("real").size, journal.fills("live").size,
         summary?.holdings.orEmpty().map { it.symbol to it.quantity },
         store.get(io.github.damarxrider.tradebot.settings.AppSettings.KEY_ETPS),
+        io.github.damarxrider.tradebot.settings.AppSettings.portfolioCurrency(store),
     ).hashCode()
 
     /** The rebalancing plan for the typed targets, or null. */

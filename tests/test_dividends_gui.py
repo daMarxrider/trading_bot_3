@@ -278,3 +278,46 @@ def test_a_trades_file_dates_the_history_of_a_broker_without_an_export(app, tmp_
         assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(5.0)
     finally:
         v.deleteLater()
+
+
+class _UsdEngine:
+    """Two dollars per euro on every day (#347); no other rate."""
+
+    def get_ohlc(self, symbol, timeframe):
+        import pandas as pd
+
+        if symbol != "USDEUR=X":
+            raise LookupError(symbol)
+        days = pd.date_range("2020-01-01", periods=2600, freq="D", tz="UTC")
+        return pd.DataFrame({"close": [0.5] * len(days)}, index=days)
+
+
+def test_in_a_dollar_portfolio_the_booked_euro_dividends_are_shown_in_dollars(
+        app, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+    config = tmp_path / "config.toml"
+    tx = tmp_path / "t.csv"
+    tx.write_text(EXPORT + TRADES.split("\n", 1)[1], encoding="utf-8")
+    config.write_text(f'[portfolio]\ncurrency = "USD"\n\n[brokers.scalable]\n'
+                      f'transactions_csv = "{tx.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(config))
+    monkeypatch.setattr("tradebot.gui.views.run_async", lambda work, done, err=None: done(work()))
+    monkeypatch.setattr(fund, "load_many",
+                        lambda symbols, *a, **k: {s: SNAPS[s] for s in symbols if s in SNAPS})
+    monkeypatch.setattr(isin_mod, "yahoo_search", lambda i: {"US0000000001": ["ACME"]}.get(i, []))
+    monkeypatch.setattr(isin_mod, "openfigi_listings", lambda isins: {})
+    themes = ThemeManager(user_dir=tmp_path / "themes")
+    v = PortfolioView(_UsdEngine(), themes)
+    for name, cb in v.checks.items():
+        cb.setChecked(name == "scalable")
+    pf = PortfolioSummary(PF.holdings, currency="USD")
+    try:
+        v._loaded(pf)
+        d = v.dividends
+        assert d.kpis["income"].label.text() == "Income per year (USD)"
+        d.by.button(1).click()
+        _, bars = d.chart.bars()
+        assert bars[1][1] == pytest.approx(2 * (40 + 40 + 10 + 1234.5)), "2024's net, in dollars"
+        assert "(USD)" in v.kpis["value"].label.text()
+    finally:
+        v.deleteLater()

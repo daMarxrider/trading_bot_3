@@ -116,7 +116,7 @@ fun PortfolioPage(
             1 -> Allocation(state)
             2 -> PerformanceView(state, markets)
             3 -> DividendsView(state, onOpenSymbol, onOpenAt)
-            else -> state.wallets?.let { io.github.damarxrider.tradebot.wallets.WalletsView(it) }
+            else -> state.wallets?.let { io.github.damarxrider.tradebot.wallets.WalletsView(it, currency = state.currency, perEuro = state.eurToBase) }
         }
     }
 }
@@ -130,7 +130,7 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 val brokers = s?.holdings?.map { it.broker }?.distinct()?.size ?: 0
-                Text("Total · $brokers broker${if (brokers == 1) "" else "s"}", color = colors.muted, style = type.label)
+                Text("Total (${state.currency}) · $brokers broker${if (brokers == 1) "" else "s"}", color = colors.muted, style = type.label)
                 val shown = state.shown
                 Text(money(shown.sumOf { it.value } + state.shownCash), color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
                 val day = PortfolioSummary(shown).dayChange

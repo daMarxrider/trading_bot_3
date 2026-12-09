@@ -11,7 +11,7 @@ import io.github.damarxrider.tradebot.news.SourceScope
 import io.github.damarxrider.tradebot.theme.ThemeChoice
 
 /** The settings sub-screens (mockup A's rows). */
-enum class SettingsPage { Main, Theme, Keys, News, Cache, Notifications, LiveTrading, Sync, Glossary, About }
+enum class SettingsPage { Main, Theme, Currency, Keys, News, Cache, Notifications, LiveTrading, Sync, Glossary, About }
 
 /** App-wide settings kept in the [KeyValueStore] (the desktop keeps the same choices in config.toml). */
 class AppSettings(private val store: KeyValueStore) {
@@ -30,6 +30,16 @@ class AppSettings(private val store: KeyValueStore) {
     /** "Price crypto ETPs by the coin itself" (#309, desktop `[portfolio] etps_by_coin`): off keeps every product's own quote. */
     var etpsByCoin by mutableStateOf(store.get(KEY_ETPS) == "true")
         private set
+
+    /** The portfolio currency (#347, desktop `[portfolio] currency`): every amount on the Portfolio tab is converted into it. */
+    var portfolioCurrency by mutableStateOf(portfolioCurrency(store))
+        private set
+
+    fun choosePortfolioCurrency(code: String) {
+        if (code !in io.github.damarxrider.tradebot.account.PORTFOLIO_CURRENCIES) return
+        portfolioCurrency = code
+        store.put(KEY_CURRENCY, code)
+    }
 
     fun chooseEtpsByCoin(on: Boolean) {
         etpsByCoin = on
@@ -109,6 +119,12 @@ class AppSettings(private val store: KeyValueStore) {
         const val KEY_THEME = "settings.theme"
         const val KEY_DYNAMIC = "settings.material_you"
         const val KEY_ETPS = "portfolio.etps_by_coin"
+        const val KEY_CURRENCY = "portfolio.currency"
+
+        /** The saved portfolio currency; euros when unset or unknown. */
+        fun portfolioCurrency(store: KeyValueStore): String =
+            store.get(KEY_CURRENCY)?.uppercase()?.takeIf { it in io.github.damarxrider.tradebot.account.PORTFOLIO_CURRENCIES }
+                ?: io.github.damarxrider.tradebot.account.BASE_CURRENCY
         const val KEY_SOURCES = "news.sources"
         const val KEY_CUSTOM = "news.custom"
         const val KEY_RISK = "risk.accepted"

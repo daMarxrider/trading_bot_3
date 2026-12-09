@@ -168,3 +168,122 @@ def test_analyse_rebases_and_says_so():
     out = pa.analyse(lambda s: _recapitalised(), Summary(), [fill(5, "X", 10.0), _late(10.5)])
     assert "scaled" in out["price_notes"]["X"]
     assert out["quality"][0].deviation < 0.1
+
+
+class _RateEngine:
+    def __init__(self, asked):
+        self.asked = asked
+
+    def get_ohlc(self, symbol, tf, **kw):
+        self.asked.append(symbol)
+        return pd.DataFrame({"close": series([160.0] * 10)})
+
+
+def test_journal_fills_in_euros_are_valued_in_euros_not_in_the_listings_yen(monkeypatch):
+    # #345: without a transactions export no rules were built, so a Tokyo share bought at 20 EUR
+    # was valued at its 3200 JPY close, and the time-weighted return jumped by hundreds of percent
+    from tradebot.portfolio_account import Account, price_rules
+
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "JPY")
+    asked = []
+    rules = price_rules(_RateEngine(asked), Account().names)
+    close = series([3200.0] * 10)
+    euros = rules.apply("XYZ.T", close, lambda s: None)
+    assert euros.round(6).unique().tolist() == [20.0]
+    assert asked == ["EURJPY=X"]
+    fills = [fill(2, "XYZ.T", 20.0, amount=100)]
+    value = pa.value_history(fills, {"XYZ.T": euros})["total"]
+    twr = pa.time_weighted_return(value, pa.cash_flows(fills))
+    assert abs(twr.iloc[-1]) < 1e-9, "a flat price is no return"
+
+
+def test_a_pair_and_its_fills_are_converted_from_its_quote_without_asking_yahoo(monkeypatch):
+    # #347: BTC/USDT is quoted and booked in USDT, which counts as USD
+    from tradebot.portfolio_account import price_rules
+
+    def no(sym, ask):
+        raise AssertionError(f"asked for the currency of {sym}")
+
+    monkeypatch.setattr("tradebot.symbols.kept_currency", no)
+
+    class Usd:
+        def get_ohlc(self, symbol, tf, **kw):
+            assert symbol == "EURUSD=X"
+            return pd.DataFrame({"close": series([1.25] * 5)})
+
+    rules = price_rules(Usd(), {}, base="EUR")
+    assert list(rules.apply("BTC/USDT", series([60000.0] * 5), lambda s: None)) == [48000.0] * 5
+    [f] = rules.fills([{**fill(2, "BTC/USDT", 60000.0), "broker": "binance"}])
+    assert f["price"] == 48000.0
+
+
+class _Fx:
+    """Yahoo's ``<base><code>=X``: units of ``code`` per one ``base``."""
+
+    def __init__(self, base, **per_base):
+        self.base, self.per_base, self.asked = base, per_base, []
+
+    def get_ohlc(self, symbol, tf, **kw):
+        self.asked.append(symbol)
+        code = symbol[len(self.base):-2]
+        return pd.DataFrame({"close": series([self.per_base[code]] * 40, start="2024-12-01")})
+
+
+def test_the_portfolio_currency_is_the_setting_and_euros_without_one(monkeypatch):
+    from tradebot import config
+
+    for given, want in [({}, "EUR"), ({"currency": "usd"}, "USD"), ({"currency": "XYZ"}, "EUR")]:
+        monkeypatch.setattr(config, "load_config", lambda g=given: {"portfolio": g})
+        assert config.portfolio_currency() == want
+
+
+def test_everything_is_converted_into_the_chosen_currency(monkeypatch):
+    from tradebot.portfolio_account import price_rules
+
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "JPY")
+    fx = _Fx("USD", EUR=0.8, JPY=150.0)
+    rules = price_rules(fx, {}, base="USD")
+    close = rules.apply("XYZ.T", series([3000.0] * 5), lambda s: None)
+    assert list(close) == pytest.approx([20.0] * 5), "yen close in dollars"
+    [f] = rules.fills([{**fill(2, "XYZ.T", 16.0), "broker": "scalable", "fee": 0.8}])
+    assert (f["price"], f["fee"]) == pytest.approx((20.0, 1.0)), "booked in euros, now dollars"
+    [c] = rules.cash([{"time": "2025-01-02T00:00:00+00:00", "amount": 80.0, "external": True}])
+    assert c["amount"] == pytest.approx(100.0)
+    assert rules.amount(4.0, "EUR") == pytest.approx(5.0)
+    assert rules.amount(4.0, "USDT") == 4.0 and rules.amount(4.0, "USD") == 4.0
+    assert rules.booked_in("wallet:ETH") == "EUR" and rules.quote_of("wallet:ETH") == "EUR"
+
+
+def test_an_amount_without_a_rate_is_not_guessed():
+    from tradebot.portfolio_prices import PriceRules
+
+    rules = PriceRules(fx=lambda unit: None, base="USD")
+    assert rules.amount(10.0, "EUR") is None
+    [f] = rules.fills([{**fill(2, "X", 10.0), "broker": "scalable"}])
+    assert f["price"] == 10.0 and "no exchange rate" in rules.notes["X"]
+
+
+def test_holdings_are_valued_in_the_portfolio_currency(monkeypatch):
+    from tradebot.core.models import AssetClass, Position
+    from tradebot.portfolio import DividendInfo
+    from tradebot.portfolio_account import price_rules, value_holdings
+
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "JPY")
+    fx = _Fx("USD", EUR=0.8, JPY=150.0)
+
+    class Engine(_Fx):
+        def latest_price(self, sym):
+            return {"XYZ.T": 3000.0, "BTC/USDT": 50000.0}[sym]
+
+    engine = Engine("USD", EUR=0.8, JPY=150.0)
+    rules = price_rules(engine, {}, base="USD")
+    positions = {"scalable": [Position("XYZ.T", 10, 16.0)],
+                 "binance": [Position("BTC", 1, 40000.0, AssetClass.CRYPTO)]}
+    pf = value_holdings(positions, engine, rules, describe=lambda s: ("", ""),
+                        dividends=lambda s: DividendInfo(30.0, 15.0))
+    jp, btc = pf.holdings
+    assert (jp.price, jp.avg_cost) == pytest.approx((20.0, 20.0))
+    assert jp.dividends.forward_annual == pytest.approx(0.2)
+    assert jp.current_yield == pytest.approx(0.01), "both in dollars"
+    assert (btc.price, btc.avg_cost) == (50000.0, 40000.0), "USDT is dollars already"
+    assert fx.asked == []

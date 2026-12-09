@@ -2,9 +2,11 @@
 package io.github.damarxrider.tradebot.account
 
 import kotlin.math.abs
+import io.github.damarxrider.tradebot.data.Day
 
 /*
- * The price of a holding on every day (#309; desktop portfolio_prices.py and portfolio_quality.py): quotes in euros, physical
+ * The price of a holding on every day (#309; desktop portfolio_prices.py and portfolio_quality.py): quotes, fills and cash in the
+ * portfolio currency (#347, Settings, euros by default), physical
  * crypto products priced by their coin (setting "Price crypto ETPs by the coin itself", off by default), and a data-quality
  * check of the prices against the trades the portfolio is rebuilt from.
  *
@@ -13,7 +15,20 @@ import kotlin.math.abs
  * close over the trailing days both have data (the median shrugs off a bad quote, the trailing window follows the fee's decay).
  */
 
+/** The portfolio currency when none is set (the currency of the supported brokers). */
 const val BASE_CURRENCY = "EUR"
+
+/** The currencies the portfolio can be shown in (#347; desktop `PORTFOLIO_CURRENCIES`): Yahoo has `<base><code>=X` of each. */
+val PORTFOLIO_CURRENCIES = listOf("EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "PLN")
+
+/** The currency a broker books trades, fees and cash in; an exchange books a pair in its quote. */
+val ACCOUNT_CURRENCY = mapOf("scalable" to "EUR", "traderepublic" to "EUR")
+
+/** `(unit, divisor)`: Yahoo's `GBp` is `GBP` / 100; a stablecoin counts as USD. */
+fun unitOf(currency: String): Pair<String, Double> {
+    val (unit, divisor) = SUBUNITS[currency] ?: (currency.uppercase() to 1.0)
+    return (if (unit in STABLECOINS) "USD" else unit) to divisor
+}
 
 /** Days of overlap the entitlement is the median over, and the fewest days before it is trusted. */
 const val ENTITLEMENT_WINDOW = 30
@@ -81,16 +96,16 @@ fun priceByCoin(product: Closes, coin: Closes): Closes? {
 }
 
 /**
- * [close] in euros. [currency] is Yahoo's code (`GBp` is pence); [rate] the units of that currency per euro on each day (Yahoo's
- * `EURUSD=X`), carried over weekends. A subunit is divided into its unit first. Null when the currency is not euro and no rate is
- * given: the price is then not used rather than guessed.
+ * [close] in [base]. [currency] is Yahoo's code (`GBp` is pence); [rate] the units of that currency per [base] unit on each day
+ * (Yahoo's `EURUSD=X` for euros), carried over weekends. A subunit is divided into its unit first. Null when the currency is not
+ * [base] and no rate is given: the price is then not used rather than guessed.
  */
-fun toBase(close: Closes, currency: String, rate: Closes? = null): Closes? {
-    if (currency.isEmpty() || currency.uppercase() == BASE_CURRENCY) return close
-    val (unit, divisor) = SUBUNITS[currency] ?: (currency.uppercase() to 1.0)
+fun toBase(close: Closes, currency: String, rate: Closes? = null, base: String = BASE_CURRENCY): Closes? {
+    if (currency.isEmpty() || currency.uppercase() == base) return close
+    val (unit, divisor) = unitOf(currency)
     val c = daily(close).mapValues { it.value / divisor }
     val millis = 86_400_000L
-    if (unit == BASE_CURRENCY) return c.map { (d, v) -> d * millis to v }
+    if (unit == base) return c.map { (d, v) -> d * millis to v }
     if (rate == null || rate.isEmpty()) return null
     val r = daily(rate)
     val keys = r.keys.toList()
@@ -103,25 +118,75 @@ fun toBase(close: Closes, currency: String, rate: Closes? = null): Closes? {
 }
 
 /**
- * How the closes of an analysis become euro prices, with a note per symbol where it mattered: [currencyOf] is the quote
- * currency, [fx] its units per euro (null: no rate), [names] the product names by symbol and [byCoin] the setting "Price crypto
- * ETPs by the coin itself" (off: every product by its own quote). [notes] fills as [apply] runs.
+ * How the closes, fills and cash of an analysis become prices in [base], the portfolio currency (#347), with a note per symbol
+ * where it mattered: [currencyOf] is a listing's quote currency, [fx] a unit's units per [base] unit (null: no rate), [names] the
+ * product names by symbol and [byCoin] the setting "Price crypto ETPs by the coin itself" (off: every product by its own quote).
+ * [notes] fills as [apply] runs.
  */
 class PriceRules(
     val currencyOf: suspend (String) -> String = { "" },
     val fx: suspend (String) -> Closes? = { null },
     val names: Map<String, String> = emptyMap(),
     val byCoin: Boolean = false,
+    val base: String = BASE_CURRENCY,
 ) {
     val notes = LinkedHashMap<String, String>()
 
-    /** The euro price series of [sym] from its raw [close] ([load] gets other symbols). */
+    private suspend fun rate(currency: String): Closes? = unitOf(currency).first.let { if (it == base) null else fx(it) }
+
+    /** The currency [sym]'s prices are in: a pair's quote asset, a wallet token's euros, else its listing's. */
+    suspend fun quoteOf(sym: String): String = when {
+        '/' in sym -> sym.substringAfter('/').substringBefore(':')
+        sym.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) -> "EUR"
+        else -> currencyOf(sym)
+    }
+
+    /** The currency a fill of [sym] at [broker] was paid in: a pair's quote, a wallet's euros, else the broker account's. */
+    suspend fun bookedIn(sym: String, broker: String = ""): String = when {
+        '/' in sym || sym.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) -> quoteOf(sym)
+        broker == "paper" -> quoteOf(sym).ifEmpty { BASE_CURRENCY }
+        else -> ACCOUNT_CURRENCY[broker] ?: BASE_CURRENCY
+    }
+
+    /** [value] in [currency] as [base] on the day of [atMillis] (null: the latest rate); null without a rate, not a guess. */
+    suspend fun amount(value: Double?, currency: String, atMillis: Long? = null): Double? {
+        if (value == null || currency.isEmpty()) return value
+        val (unit, divisor) = unitOf(currency)
+        if (unit == base) return value / divisor
+        val r = rate(unit)?.takeIf { it.isNotEmpty() }?.let { daily(it) } ?: return null
+        val day = atMillis?.let { Day.ofMillis(it).epochDay.toLong() }
+        val at = if (day == null) r.values.last() else (r.entries.lastOrNull { it.key <= day } ?: r.entries.first()).value
+        return value / divisor / at
+    }
+
+    /** The fills with price and fee in [base] at each fill's day; one whose currency has no rate is kept and named in [notes]. */
+    suspend fun fills(fills: List<Fill>): List<Fill> = fills.map { f ->
+        val cur = bookedIn(f.symbol, f.broker)
+        val px = amount(f.price, cur, f.time)
+        if (px == null) {
+            notes[f.symbol] = "booked in $cur and no exchange rate: not converted"
+            f
+        } else f.copy(price = px, fee = amount(f.fee, cur, f.time) ?: 0.0)
+    }
+
+    /** An export's cash account (booked in [currency]) in [base] at each entry's day. */
+    suspend fun cash(cash: List<CashEntry>?, currency: String = BASE_CURRENCY): List<CashEntry>? =
+        if (cash == null || unitOf(currency).first == base) cash else cash.map { c -> amount(c.amount, currency, c.time)?.let { c.copy(amount = it) } ?: c }
+
+    /** [close] of [sym] in [base] by its quote currency only (a benchmark, a wallet token). */
+    suspend fun plain(sym: String, close: Closes?): Closes? {
+        if (close == null || close.isEmpty()) return close
+        val cur = quoteOf(sym)
+        return if (cur.isEmpty()) close else toBase(close, cur, rate(cur), base)
+    }
+
+    /** The price series of [sym] in [base] from its raw [close] ([load] gets other symbols). */
     suspend fun apply(sym: String, close: Closes?, load: suspend (String) -> Closes?): Closes? {
         if (close == null || close.isEmpty()) return close
         var c: Closes = close
-        val cur = currencyOf(sym)
-        if (cur.isNotEmpty() && cur != BASE_CURRENCY) {
-            c = toBase(c, cur, fx(cur)) ?: run {
+        val cur = quoteOf(sym)
+        if (cur.isNotEmpty() && unitOf(cur).first != base) {
+            c = toBase(c, cur, rate(cur), base) ?: run {
                 notes[sym] = "quoted in $cur and no exchange rate: valued at its trade price"
                 return null
             }
@@ -129,7 +194,7 @@ class PriceRules(
         val name = names[sym].orEmpty()
         if (byCoin && mentionsCoin(name)) {
             val pair = underlyingCoin(name)
-            val coin = pair?.let { load(it) }
+            val coin = pair?.let { plain(it, load(it)) }
             val derived = if (coin != null && coin.isNotEmpty()) priceByCoin(c, coin) else null
             if (derived != null) {
                 notes[sym] = "priced by $pair x entitlement"
@@ -195,15 +260,15 @@ fun checkSymbol(symbol: String, fills: List<Fill>, close: Closes?, end: Long, cu
             issues += "a fill is ${kotlin.math.round(deviation * 100).toInt()}% off that day's close: another listing, currency or an unadjusted split?"
         }
     }
-    if (currency.isNotEmpty() && currency != BASE_CURRENCY) issues += "quoted in $currency, not $BASE_CURRENCY: convert before valuing"
+    if (currency.isNotEmpty()) issues += "quoted in $currency, not the portfolio's currency: convert first" // the caller passes a foreign one only (#347)
     return SymbolQuality(symbol, first, firstClose, lastClose, gap, deviation, currency, issues)
 }
 
 /** [checkSymbol] for every traded symbol, the ones with problems first. */
-fun checkPrices(fills: List<Fill>, closes: Map<String, Closes>, end: Long? = null, currencies: Map<String, String> = emptyMap()): List<SymbolQuality> {
+fun checkPrices(fills: List<Fill>, closes: Map<String, Closes>, end: Long? = null, currencies: Map<String, String> = emptyMap(), base: String = BASE_CURRENCY): List<SymbolQuality> {
     val last = closes.values.filter { it.isNotEmpty() }.maxOfOrNull { daily(it).keys.last() }
     val stop = end ?: last ?: fills.maxOfOrNull { it.time.floorDiv(86_400_000L) } ?: 0L
-    return fills.groupBy { it.symbol }.map { (s, fs) -> checkSymbol(s, fs, closes[s], stop, currencies[s].orEmpty()) }
+    return fills.groupBy { it.symbol }.map { (s, fs) -> checkSymbol(s, fs, closes[s], stop, currencies[s].orEmpty().takeIf { it != base }.orEmpty()) }
         .sortedWith(compareBy({ it.ok }, { it.symbol }))
 }
 

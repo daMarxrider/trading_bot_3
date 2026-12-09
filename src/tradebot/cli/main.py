@@ -1988,11 +1988,11 @@ def positions(broker: Broker = "binance"):
     console.print(t)
 
 
-def _positions(brokers: list[str], engine) -> list:
-    """The holdings of ``brokers``; a missing or broken holdings file (or a broker without holdings) is reported as
-    an error message, not a traceback."""
+def _positions(brokers: list[str], engine) -> dict[str, list]:
+    """The holdings of ``brokers`` by broker; a missing or broken holdings file (or a broker
+    without holdings) is reported as an error message, not a traceback."""
     try:
-        return [p for name in brokers for p in create_broker(name, data=engine).get_positions()]
+        return {name: create_broker(name, data=engine).get_positions() for name in brokers}
     except KeyError as exc:  # an unknown broker name
         raise typer.BadParameter(str(exc.args[0] if exc.args else exc), param_hint="--broker") from None
     except (OSError, ValueError, NotImplementedError) as exc:
@@ -2005,12 +2005,13 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                                                        autocompletion=complete.brokers)] = ["scalable"]):
     """Portfolio value, allocation and dividend metrics (current yield, annual yield, yield on cost)."""
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import KINDS, build_portfolio, yf_describe
+    from tradebot.portfolio import KINDS
+    from tradebot.portfolio_account import price_rules, value_holdings
 
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings ..."):
-        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
+        pf = value_holdings(positions_, engine, price_rules(engine, {}))
     t = Table(title="portfolio")
     cols = ["symbol", "type", "quantity", "price", "value", "weight", "current yield", "annual yield", "YoC",
             "income/yr"]
@@ -2078,7 +2079,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     from tradebot import fundamentals
     from tradebot.core.models import AssetClass
     from tradebot.data import MarketDataEngine
-    from tradebot.portfolio import build_portfolio, yf_describe
+    from tradebot.portfolio_account import price_rules, value_holdings
 
     if by not in ("year", "month", "holding"):
         raise typer.BadParameter("use year, month or holding", param_hint="--by")
@@ -2087,11 +2088,13 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     with console.status("pricing holdings and fetching their dividends ..."):
-        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
+        # every amount in the portfolio currency (#347)
+        pf = value_holdings(positions_, engine, rules := price_rules(engine, {}))
         stocks = [h for h in pf.holdings if h.asset_class is AssetClass.STOCK]
         snaps = fundamentals.load_many([h.symbol for h in stocks if fundamentals.supported(h.symbol)])
     pct = lambda v: "–" if v is None else f"{v * 100:.2f}%"  # noqa: E731
-    nexts = {u.symbol: u for u in dv.upcoming([(h.symbol, h.quantity) for h in stocks], snaps, days=366)}
+    nexts = {u.symbol: u for u in dv.in_currency(
+        dv.upcoming([(h.symbol, h.quantity) for h in stocks], snaps, days=366), rules)}
     t = Table(title="dividend income")
     for c in ("symbol", "shares", "yield", "trailing", "YoC", "income/yr", "next ex-date", "expected"):
         t.add_column(c, justify="left" if c == "symbol" else "right", no_wrap=c == "next ex-date",
@@ -2103,7 +2106,8 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
                   f"{u.next.ex_day:%Y-%m-%d}" + ("~" if u.next.estimated else "") if u else "–",
                   f"{u.amount:,.2f}" if u and u.amount else "–")
     console.print(t)
-    console.print(f"income/yr [bold]{pf.annual_income:,.2f}[/] · yield {pct(pf.current_yield)} · "
+    console.print(f"income/yr [bold]{pf.annual_income:,.2f} {pf.currency}[/] · "
+                  f"yield {pct(pf.current_yield)} · "
                   f"trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
 
     received = []
@@ -2111,7 +2115,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
         b = create_broker(name, data=engine)
         if hasattr(b, "distributions"):
             try:
-                received += b.distributions()
+                received += dv.in_currency(b.distributions(), rules)
             except (OSError, ValueError) as exc:
                 console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
     if received:
@@ -2141,7 +2145,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     else:
         console.print(f"[dim]no ex-dividend dates in the next {days} days[/]")
     if history:
-        _dividend_history(broker, engine, received)
+        _dividend_history(broker, engine, received, rules)
     if growth or project:
         growths = {s: dv.growth(snap) for s, snap in snaps.items()}
         if growth:
@@ -2150,7 +2154,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
             _dividend_projection({h.symbol: h.annual_income for h in stocks}, growths, period, project)
 
 
-def _dividend_history(brokers: list[str], engine, received: list) -> None:
+def _dividend_history(brokers: list[str], engine, received: list, rules) -> None:
     """Per year: entitled by the shares held on each ex-date (sold securities too) against received."""
     from tradebot import dividends as dv
     from tradebot import fundamentals, isin
@@ -2180,7 +2184,7 @@ def _dividend_history(brokers: list[str], engine, received: list) -> None:
     with console.status("looking up the dividends of every security held ..."):
         tickers = isin.resolve([c.isin for c in changes], known)
         snaps = fundamentals.load_many([t for t in set(tickers.values()) if fundamentals.supported(t)])
-    ents = dv.entitlements(changes, tickers, snaps)
+    ents = dv.in_currency(dv.entitlements(changes, tickers, snaps), rules)
     t = Table(title="dividend history (by the shares held on each ex-date)")
     for c in ("year", "entitled", "received gross", "received net"):
         t.add_column(c, justify="right")
@@ -2188,7 +2192,7 @@ def _dividend_history(brokers: list[str], engine, received: list) -> None:
         t.add_row(str(r.year), f"{r.entitled:,.2f}", f"{r.received_gross:,.2f}", f"{r.received_net:,.2f}")
     console.print(t)
     console.print("[dim]entitled: Yahoo's dividend per share x the shares held the day before each ex-date, gross, "
-                  "in the listing's currency; received: what the broker booked[/]")
+                  f"in {rules.base} at each ex-date's rate; received: what the broker booked[/]")
     if missing := dv.unresolved(changes, tickers, snaps):
         what = "1 security" if len(missing) == 1 else f"{len(missing)} securities"
         console.print(f"[yellow]no dividend data for {what}, counted by what was received only:[/] "
@@ -2265,7 +2269,7 @@ def portfolio_analytics(
     rebalancing suggestions toward a target allocation."""
     from tradebot.data import MarketDataEngine
     from tradebot.journal import Journal
-    from tradebot.portfolio import build_portfolio, yf_describe
+    from tradebot.portfolio_account import price_rules, value_holdings
     from tradebot.portfolio_analytics import analyse, parse_targets
 
     try:  # before any broker is contacted: a typo fails at once
@@ -2277,7 +2281,7 @@ def portfolio_analytics(
     engine = MarketDataEngine()
     positions_ = _positions(broker, engine)
     from tradebot.config import load_config
-    from tradebot.portfolio_account import load_account, price_rules
+    from tradebot.portfolio_account import load_account
 
     account = load_account(broker, engine)  # the export's trades, transfers and cash (#309)
     for failed in account.failed:
@@ -2287,13 +2291,13 @@ def portfolio_analytics(
     journal.close()
     if etps_by_coin is None:
         etps_by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
-    rules = price_rules(engine, account.names, etps_by_coin) if account else None
+    rules = price_rules(engine, account.names if account else {}, etps_by_coin)
     first = min((pd.Timestamp(f["time"]) for f in fills), default=None)
     first = first.tz_localize("UTC") if first is not None and first.tzinfo is None else first
     since = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
     start = min(since, first - pd.Timedelta(days=5)) if first is not None else since
     with console.status("pricing holdings and loading history ..."):
-        pf = build_portfolio(positions_, engine.latest_price, describe=yf_describe)
+        pf = value_holdings(positions_, engine, rules)
         out = analyse(lambda s: engine.get_ohlc(s, "1d", start=start)["close"], pf, fills, benchmark, targets,
                       tolerance / 100, period=period, moves=account.moves or None,
                       cash=account.cash if account else None, rules=rules)
@@ -2622,7 +2626,8 @@ def _company_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str]
     from tradebot.config import watchlists
     from tradebot.data import MarketDataEngine
 
-    held = [p.symbol for p in _positions(brokers, MarketDataEngine())] if brokers else []
+    by_broker = _positions(brokers, MarketDataEngine()) if brokers else {}
+    held = [p.symbol for ps in by_broker.values() for p in ps]
     symbols = [s for s in dict.fromkeys(held + [s for w in watchlists().values() for s in w])
                if fundamentals.supported(s)]
     if not symbols:

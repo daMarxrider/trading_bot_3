@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 import pandas as pd
 
+from tradebot.portfolio_prices import BASE as BASE_BOOKED
 from tradebot.portfolio_prices import PriceRules
 
 log = logging.getLogger(__name__)
@@ -66,8 +67,15 @@ def load_account(brokers: list[str], data=None, resolve=None) -> Account:
     return out
 
 
-def price_rules(engine, names: dict[str, str], by_coin: bool = False) -> PriceRules:
-    """The rules of one analysis: quote currencies from Yahoo, rates as ``EUR<code>=X`` daily closes."""
+def price_rules(engine, names: dict[str, str], by_coin: bool = False, base: str | None = None
+                ) -> PriceRules:
+    """The rules of one analysis: everything in ``base`` (default: the portfolio currency, #347),
+    quote currencies from Yahoo, rates as ``<base><code>=X`` daily closes. For the journal's fills
+    as much as an export's: a share bought in euros but listed in yen is worth its yen close in
+    euros."""
+    from tradebot.config import portfolio_currency
+
+    base = (base or portfolio_currency()).upper()
     currencies: dict[str, str] = {}
     rates: dict[str, pd.Series | None] = {}
 
@@ -87,19 +95,16 @@ def price_rules(engine, names: dict[str, str], by_coin: bool = False) -> PriceRu
                 currencies[sym] = ""
         return currencies[sym]
 
-    def fx(currency: str) -> pd.Series | None:
-        unit = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ILA": "ILS"}.get(currency, currency.upper())
-        if unit == "EUR":
-            return None
+    def fx(unit: str) -> pd.Series | None:
         if unit not in rates:
             try:
-                rates[unit] = engine.get_ohlc(f"EUR{unit}=X", "1d")["close"]
+                rates[unit] = engine.get_ohlc(f"{base}{unit}=X", "1d")["close"]
             except Exception as exc:
-                log.warning("no EUR%s rate: %s", unit, exc)
+                log.warning("no %s%s rate: %s", base, unit, exc)
                 rates[unit] = None
         return rates[unit]
 
-    return PriceRules(currency_of=currency_of, fx=fx, names=names, by_coin=by_coin)
+    return PriceRules(currency_of=currency_of, fx=fx, names=names, by_coin=by_coin, base=base)
 
 
 def cash_of(brokers: list[str], data=None) -> float:
@@ -118,3 +123,61 @@ def cash_of(brokers: list[str], data=None) -> float:
         except (OSError, ValueError) as exc:
             log.warning("no cash balance for %s: %s", name, exc)
     return max(total, 0.0)
+
+
+def value_holdings(positions: dict[str, list], engine, rules: PriceRules, describe=None,
+                   dividends=None):
+    """The :class:`~tradebot.portfolio.PortfolioSummary` of ``positions`` (broker -> its positions)
+    with every amount in the portfolio currency (#347): the price by its quote currency, the cost
+    by the currency the broker booked it in, the dividends per share by the listing's. A holding
+    whose currency has no rate is left out and logged, not valued at a guess. ``describe``
+    defaults to Yahoo's quote type and name (:func:`~tradebot.portfolio.yf_describe`)."""
+    from dataclasses import replace
+
+    from tradebot.portfolio import (
+        DividendInfo,
+        build_portfolio,
+        cached_dividends,
+        price_symbol,
+        yf_describe,
+    )
+
+    dividends, describe = dividends or cached_dividends, describe or yf_describe
+
+    def price(sym: str) -> float:
+        px = rules.amount(engine.latest_price(sym), rules.quote_of(sym))
+        if px is None:
+            raise LookupError(f"no {rules.base} rate for {rules.quote_of(sym)}")
+        return px
+
+    def dividends_of(sym: str) -> DividendInfo:
+        d = dividends(sym)
+        cur = rules.quote_of(sym)
+        fwd, trail = rules.amount(d.forward_annual, cur), rules.amount(d.trailing_annual, cur)
+        return DividendInfo(fwd or 0.0, trail or 0.0)
+
+    converted = []
+    for broker, held in positions.items():
+        for p in held:
+            cost = rules.amount(p.avg_cost, rules.booked_in(price_symbol(p), broker))
+            converted.append(replace(p, avg_cost=cost))
+    pf = build_portfolio(converted, price, dividends_of, describe)
+    pf.currency = rules.base
+    return pf
+
+
+def realisations_in(rules: PriceRules, sales: list | None, currency: str = BASE_BOOKED
+                    ) -> list | None:
+    """Realised sales (:class:`~tradebot.ledger.Realisation`, booked in ``currency``) in the
+    portfolio currency at each sale's day; one without a rate stays as booked."""
+    from dataclasses import replace
+
+    if sales is None:
+        return None
+    out = []
+    for s in sales:
+        proceeds = rules.amount(s.proceeds, currency, s.day)
+        cost = rules.amount(s.cost, currency, s.day)
+        missing = proceeds is None or cost is None
+        out.append(s if missing else replace(s, proceeds=proceeds, cost=cost))
+    return out

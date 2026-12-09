@@ -107,8 +107,8 @@ internal fun HistoryView(state: PortfolioState) {
         )
         return
     }
-    val ents = state.historyEntitlements()
-    val rows = history(ents, state.distributions)
+    val ents = state.money.entitlements(state.historyEntitlements())
+    val rows = history(ents, state.shownDistributions)
     SubHeader(
         "Dividends by year",
         tip = "Outlined: what the shares you held on each ex-date were entitled to. Filled: what the broker paid after tax. A gap means tax, or a payment that never arrived. Touch a bar for the amounts.",

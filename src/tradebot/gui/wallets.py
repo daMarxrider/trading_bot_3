@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""The Wallets tab of the Portfolio page (#312): watch-only crypto wallets, their balances in EUR,
-the optional decoy queries and the explorer keys. The logic is in :mod:`tradebot.wallets`."""
+"""The Wallets tab of the Portfolio page (#312): watch-only crypto wallets, their balances in the
+portfolio currency (#347), the optional decoy queries and the explorer keys. The logic is in
+:mod:`tradebot.wallets`."""
 
 from __future__ import annotations
 
@@ -232,6 +233,7 @@ class WalletsView(QWidget):
         super().__init__()
         self.engine, self.themes = engine, themes
         self.service = service or default_service()
+        self.currency = "EUR"  #: of the prices :meth:`fetch` gave last (#347)
         self.model = DataFrameModel(formats={
             "quantity": lambda v: f"{v:,.6g}", "price": lambda v: f"{v:,.2f}",
             "value": lambda v: f"{v:,.2f}"})
@@ -280,7 +282,12 @@ class WalletsView(QWidget):
         return self.engine.get_ohlc(symbol, "1d", start=start)["close"]
 
     def fetch(self) -> tuple[list[Position], list[str]]:
-        """The positions priced in EUR and a note for every chain that failed."""
+        """The positions priced in the portfolio currency (#347: euros converted at today's rate)
+        and a note for every chain that failed."""
+        from tradebot.portfolio_account import price_rules
+
+        rules = price_rules(self.engine, {})
+        self.currency = rules.base
         store, notes, balances = self.service.store, [], []
         for chain in Chain:
             if not (store.enabled(chain) and store.wallets(chain)):
@@ -293,7 +300,7 @@ class WalletsView(QWidget):
 
         def price(symbol: str):
             if symbol not in cache:
-                cache[symbol] = latest_eur(self._close, symbol)
+                cache[symbol] = rules.amount(latest_eur(self._close, symbol), "EUR")
             return cache[symbol]
 
         return self.service.positions(balances, price, store.show_hidden_tokens), notes
@@ -348,7 +355,7 @@ class WalletsView(QWidget):
         self.model.set_frame(frame(positions).sort_values("value", ascending=False,
                                                           na_position="last"))
         total = sum(p.value or 0.0 for p in positions)
-        self.total.setText(f"{total:,.2f}")
+        self.total.setText(f"{total:,.2f} {self.currency}")
         self.note.setText("\n".join(notes))
         self.status.emit(f"wallets: {len(positions)} positions")
 
