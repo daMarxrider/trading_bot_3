@@ -225,6 +225,13 @@ class Journal:
         self._db.commit()
         return True
 
+    def delete(self, fill_id: int) -> bool:
+        """Remove a fill; False when there is no such fill. (A sync deletes through
+        :meth:`tradebot.sync.DesktopSide.delete_fill`, which also keeps the tombstone.)"""
+        cur = self._db.execute("DELETE FROM fills WHERE id = ?", (fill_id,))
+        self._db.commit()
+        return cur.rowcount > 0
+
     def lots(self, mode: str | None = None, year: int | None = None) -> list[Lot]:
         return [lot for lot in fifo_lots(self.fills(mode))[0] if year is None or lot.year == year]
 

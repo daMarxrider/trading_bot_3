@@ -32,6 +32,12 @@ expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
 /** SHA-256 of [data] (address checksums of the watched wallets). */
 expect fun sha256(data: ByteArray): ByteArray
 
+/** zlib (RFC 1950, Python's `zlib.compress`) at the best ratio: the synced documents (#336). */
+expect fun zlibCompress(data: ByteArray): ByteArray
+
+/** The bytes of [zlibCompress]'s output; throws [IllegalArgumentException] on anything else. */
+expect fun zlibDecompress(data: ByteArray): ByteArray
+
 /** Confirms an action with the fingerprint, face or screen lock (every order placed from the phone). */
 interface Authenticator {
     /** Why confirming isn't possible here (no screen lock, Android too old), or null. */

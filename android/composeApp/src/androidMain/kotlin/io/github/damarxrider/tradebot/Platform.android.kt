@@ -78,6 +78,39 @@ actual fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
 
 actual fun sha256(data: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-256").digest(data)
 
+actual fun zlibCompress(data: ByteArray): ByteArray {
+    val deflater = java.util.zip.Deflater(java.util.zip.Deflater.BEST_COMPRESSION)
+    return try {
+        deflater.setInput(data)
+        deflater.finish()
+        val out = java.io.ByteArrayOutputStream(data.size / 4 + 64)
+        val buf = ByteArray(8192)
+        while (!deflater.finished()) out.write(buf, 0, deflater.deflate(buf))
+        out.toByteArray()
+    } finally {
+        deflater.end()
+    }
+}
+
+actual fun zlibDecompress(data: ByteArray): ByteArray {
+    val inflater = java.util.zip.Inflater()
+    return try {
+        inflater.setInput(data)
+        val out = java.io.ByteArrayOutputStream(data.size * 4 + 64)
+        val buf = ByteArray(8192)
+        while (!inflater.finished()) {
+            val n = inflater.inflate(buf)
+            if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) throw IllegalArgumentException("truncated zlib data")
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    } catch (e: java.util.zip.DataFormatException) {
+        throw IllegalArgumentException("not zlib data: ${e.message}", e)
+    } finally {
+        inflater.end()
+    }
+}
+
 @Composable
 actual fun rememberAuthenticator(): Authenticator {
     val context = LocalContext.current

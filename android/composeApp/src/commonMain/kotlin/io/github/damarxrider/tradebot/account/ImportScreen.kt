@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.sync.saveDocument
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
@@ -208,6 +209,7 @@ class ImportState(
                 portfolio.saveLedger(ledgerEvents(s.rows)) // trades, transfers and the cash account: the performance page's source (#309)
                 portfolio.saveShareChanges(changes)
                 portfolio.saveRealisations(s.realisations)
+                saveDocument(store, ManualBroker.Scalable.id, "transactions", csv) // packed, for a sync (#336)
                 var added = 0
                 var trades = 0
                 var noTicker = 0
@@ -244,6 +246,7 @@ class ImportState(
             CsvKind.Trades -> {
                 val list = trades ?: return
                 portfolio.saveTrades(broker, list) // replaces this broker's last trades file
+                saveDocument(store, broker.id, "trades", csv)
                 val n = list.map { it.isin }.distinct().size
                 done = "Imported ${list.size} trade${if (list.size == 1) "" else "s"} of $n " +
                     "${if (n == 1) "security" else "securities"} into ${broker.title}'s dividend history."
