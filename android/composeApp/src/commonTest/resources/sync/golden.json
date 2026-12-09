@@ -248,5 +248,21 @@
    "take": [],
    "conflicts": []
   }
+ ],
+ "pairing": [
+  {
+   "fingerprint": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+   "phone": "00000000000000000000000000000000",
+   "desktop": "11111111111111111111111111111111",
+   "code": "252636",
+   "commit": "92cc0d702f21ce542775f16cb0d1cd0148a0682ba26fc2a5f774e3189ecb9ea1"
+  },
+  {
+   "fingerprint": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+   "phone": "a1b2c3",
+   "desktop": "d4e5f6",
+   "code": "122171",
+   "commit": "60302e114ac130d405db3ce595be325653babf944d820cff4b142e105c9a5863"
+  }
  ]
 }

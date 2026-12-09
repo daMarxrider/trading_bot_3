@@ -27,6 +27,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -194,7 +195,8 @@ def describe(record: Record) -> str:
 
 class SyncState:
     """What sync remembers on this device, in ``sync.json`` beside the config: the tombstones of
-    deleted fills and, per paired device, the digests both had after the last sync (the base)."""
+    deleted fills, the paired ``devices`` (id -> name, the hash of its token, when it was paired
+    and last synced) and, per device, the digests both had after the last sync (the base)."""
 
     def __init__(self, path: Path | str | None = None):
         if path is None:
@@ -210,12 +212,22 @@ class SyncState:
         self.tombstones: dict[str, int] = dict(raw.get("tombstones", {}))
         bases = raw.get("bases", {})
         self.bases: dict[str, dict[str, str]] = {k: dict(v) for k, v in bases.items()}
+        self.devices: dict[str, dict] = {k: dict(v) for k, v in raw.get("devices", {}).items()}
+
+    def forget(self, device: str) -> None:
+        """Unpairs a device: its token stops working and the next pairing starts from scratch."""
+        self.devices.pop(device, None)
+        self.bases.pop(device, None)
+        self.save()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        data = {"tombstones": self.tombstones, "bases": self.bases}
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
+        data = {"tombstones": self.tombstones, "bases": self.bases, "devices": self.devices}
+        # the paired devices' token hashes: readable by the user only
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, indent=1, sort_keys=True))
         tmp.replace(self.path)
 
 
@@ -259,16 +271,21 @@ class DesktopSide:
         self.state.tombstones[fill_key(fill_data(row))] = _now()
         self.state.save()
 
-    def apply(self, records: list[Record]) -> None:
+    def apply(self, records: list[Record]) -> dict[str, str]:
         """Writes received records: fills added, replaced or deleted by key; documents saved and
-        the broker's setting pointed at them."""
+        the broker's setting pointed at them. Returns key -> why, of those that couldn't be
+        written (their base stays as it was, so the next sync offers them again)."""
         local = {fill_key(fill_data(f)): f["id"] for f in self.journal.fills()}
+        errors = {}
         for r in records:
             if r.key.startswith("fill:"):
                 self._apply_fill(r, local.get(r.key))
             elif r.key.startswith("doc:") and r.data is not None:
-                self._apply_doc(r)
+                error = self._apply_doc(r)
+                if error:
+                    errors[r.key] = error
         self.state.save()
+        return errors
 
     def _apply_fill(self, r: Record, local_id: int | None) -> None:
         if local_id is not None:
@@ -284,19 +301,22 @@ class DesktopSide:
             status=d["status"], note=d["note"], tags=d["tags"],
             time=datetime.fromtimestamp(int(d["time"]) / 1000, UTC))
 
-    def _apply_doc(self, r: Record) -> None:
+    def _apply_doc(self, r: Record) -> str | None:
         _, broker, kind = r.key.split(":", 2)
         if kind not in DOCUMENTS.get(broker, ()):
             log.warning("sync: ignoring unknown document %s", r.key)
-            return
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.folder / f"{broker}-{kind}.csv"
+            return None
+        title = describe(r)
         try:
-            text = unpack(r.data["packed"])
+            text = unpack(r.data.get("packed", ""))
         except ValueError as e:
             log.warning("sync: %s not written: %s", r.key, e)
-            return
+            return f"{title}: {e}"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / f"{broker}-{kind}.csv"
         path.write_text(text, encoding="utf-8")
         current = self._credentials(broker).get(f"{kind}_csv") or ""
         if Path(current).expanduser() != path:
-            self._save_setting(f"{kind}_csv", str(path), table=f"brokers.{broker}")
+            if not self._save_setting(f"{kind}_csv", str(path), table=f"brokers.{broker}"):
+                return f"{title}: saved as {path}, but the settings couldn't point at it"
+        return None

@@ -186,10 +186,10 @@ class PhoneSide(
         return out
     }
 
-    /** Writes received records; the errors of documents that couldn't be imported. */
-    suspend fun apply(records: List<Record>): List<String> {
+    /** Writes received records; key -> why, of the documents that couldn't be imported. */
+    suspend fun apply(records: List<Record>): Map<String, String> {
         val local = journal.fills.associateBy { fillKey(fillData(it)) }
-        val errors = mutableListOf<String>()
+        val errors = LinkedHashMap<String, String>()
         for (r in records) {
             when {
                 r.key.startsWith("fill:") -> applyFill(r, local[r.key])
@@ -199,11 +199,11 @@ class PhoneSide(
                     val text = try {
                         unpack(r.data.getValue("packed"))
                     } catch (e: IllegalArgumentException) {
-                        errors += "${r.key}: ${e.message}"
+                        errors[r.key] = "${r.key}: ${e.message}"
                         continue
                     }
                     val error = importDocument(broker, kind, text)
-                    if (error != null) errors += error else if (kind != "holdings") saveDocument(store, broker, kind, text)
+                    if (error != null) errors[r.key] = error else if (kind != "holdings") saveDocument(store, broker, kind, text)
                 }
             }
         }

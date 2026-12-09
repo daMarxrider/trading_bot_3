@@ -57,6 +57,14 @@ class SyncTest {
     }
 
     @Test
+    fun thePairingCodeIsTheDesktops() {
+        for (g in golden["pairing"].list().map { it.obj() }) {
+            assertEquals(g["code"], pairingCode(g["fingerprint"] as String, g["phone"] as String, g["desktop"] as String))
+            assertEquals(g["commit"], commitment(g["phone"] as String))
+        }
+    }
+
+    @Test
     fun aDeletedFillLeavesATombstoneThatIsSent() = runTest {
         val store = MapStore()
         val journal = Journal(store)
@@ -89,8 +97,8 @@ class SyncTest {
             Record(docKey("traderepublic", "trades"), mapOf("packed" to "broken")),
             Record(docKey("scalable", "passwords"), mapOf("packed" to pack("no"))),
         ))
-        assertEquals("bad file", errors[0])
-        assertTrue(errors[1].startsWith("doc:traderepublic:trades: not a packed document"), errors[1])
+        assertEquals("bad file", errors.getValue("doc:scalable:trades"))
+        assertTrue(errors.getValue("doc:traderepublic:trades").startsWith("doc:traderepublic:trades: not a packed document"))
         assertEquals(2, errors.size)
         assertEquals(docDigest("the export"), side.records().getValue(docKey("scalable", "transactions")).digest, "kept for the next sync")
         assertTrue(docKey("scalable", "trades") !in side.records(), "a file the import refused isn't kept")

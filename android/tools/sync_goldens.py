@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 from tradebot.sync import DELETED, digest, fill_data, fill_key, pack, plan
+from tradebot.sync_server import commitment, pairing_code
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "android/composeApp/src/commonTest/resources/sync/golden.json"
@@ -61,7 +62,11 @@ def main():
         merges.append({"name": name, "mine": mine, "theirs": theirs, "base": base,
                        "give": p.give, "take": p.take, "conflicts": p.conflicts})
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    data = {"fills": fills, "docs": docs, "merges": merges}
+    fp = "9f" * 32
+    pairing = [{"fingerprint": fp, "phone": p, "desktop": d, "code": pairing_code(fp, p, d),
+                "commit": commitment(p)}
+               for p, d in (("0" * 32, "1" * 32), ("a1b2c3", "d4e5f6"))]
+    data = {"fills": fills, "docs": docs, "merges": merges, "pairing": pairing}
     OUT.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}")
 
