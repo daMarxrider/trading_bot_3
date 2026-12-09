@@ -139,6 +139,13 @@ fun loadDocument(store: KeyValueStore, broker: String, kind: String): Pair<Strin
     return packed to (o["digest"]?.jsonPrimitive?.contentOrNull ?: return null)
 }
 
+/**
+ * True when a Scalable export was imported here before the phone kept exports for a sync (v2.46.0): its ledger and
+ * dividends are here, but there is no file to send, so the computer can't rebuild them until it is imported again.
+ */
+fun scalableExportMissing(store: KeyValueStore): Boolean =
+    !store.get(io.github.damarxrider.tradebot.account.PortfolioState.KEY_LEDGER).isNullOrBlank() && loadDocument(store, "scalable", "transactions") == null
+
 /** Deleted fills' keys -> when, in the store, so a deletion reaches the desktop. */
 class Tombstones(private val store: KeyValueStore) {
     fun all(): Map<String, Long> = runCatching {

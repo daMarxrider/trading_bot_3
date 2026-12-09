@@ -119,4 +119,14 @@ class SyncSettingsTest {
         side(store).apply(listOf(Record("set:watchlist:Main", null)))
         assertEquals(listOf("Main"), (Watchlists.fromJson(store.get(MarketsState.KEY_WATCHLISTS) ?: Watchlists.Default.toJson()) ?: Watchlists.Default).lists.map { it.name })
     }
+
+    @Test
+    fun aScalableLedgerWithoutItsExportAsksForTheExport() {
+        val store = MapStore()
+        assertTrue(!scalableExportMissing(store), "nothing imported: nothing to ask")
+        store.put("portfolio.ledger.scalable", "[[0,\"deposit\",100.0,true,\"\",\"\",0.0,null,0.0]]")
+        assertTrue(scalableExportMissing(store), "imported before v2.46.0: no export kept")
+        saveDocument(store, "scalable", "transactions", "the export")
+        assertTrue(!scalableExportMissing(store))
+    }
 }

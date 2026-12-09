@@ -168,6 +168,7 @@ fun App(
             deviceName = io.github.damarxrider.tradebot.sync.deviceName(),
             scope = syncScope,
             now = wallNow,
+            exportMissing = { io.github.damarxrider.tradebot.sync.scalableExportMissing(store) },
         )
     }
     LaunchedEffect(syncDevices.revision) {

@@ -47,7 +47,11 @@ class SyncDevicesState(
     private val clientFor: (pin: String?, seen: (String) -> Unit) -> HttpClient = ::createPinnedHttpClient,
     private val discover: suspend () -> List<FoundDesktop> = { discoverDesktops() },
     private val poll: suspend () -> Unit = { kotlinx.coroutines.delay(1_000) },
+    /** The Scalable ledger is here without its export ([scalableExportMissing]): the screen asks for the export again. */
+    private val exportMissing: () -> Boolean = { false },
 ) {
+    val scalableExportMissing: Boolean get() = exportMissing()
+
     var paired by mutableStateOf(pairings.all())
         private set
     var step by mutableStateOf<SyncStep>(SyncStep.Idle)
