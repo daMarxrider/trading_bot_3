@@ -5,6 +5,7 @@ does what the phone does (pins the certificate, commits to its nonce, polls)."""
 
 import http.client
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -93,7 +94,12 @@ def paired(desk) -> Phone:
 def test_the_identity_is_made_once_and_its_key_kept_private(tmp_path):
     a = Identity(tmp_path)
     assert Identity(tmp_path).fingerprint == a.fingerprint
-    assert (a.key_path.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":  # Windows has no such mode bits; the file is in the user's own AppData
+        assert (a.key_path.stat().st_mode & 0o777) == 0o600
+
+
+def test_a_long_host_name_still_makes_a_certificate(tmp_path):
+    assert len(Identity(tmp_path, "a-very-long-host-name-" * 4).fingerprint) == 64
 
 
 def test_pairing_by_code_shows_the_same_code_on_both_screens(desk):

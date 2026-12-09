@@ -88,7 +88,9 @@ class Identity:
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
         key = ec.generate_private_key(ec.SECP256R1())
-        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"tradebot sync {name}")])
+        # a common name holds at most 64 characters; host names can be longer (a Mac's often is)
+        common = f"tradebot sync {name}"[:64]
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common)])
         now = dt.datetime.now(dt.UTC)
         cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
