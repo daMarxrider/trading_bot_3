@@ -166,7 +166,8 @@ class ApiError(Exception):
 class SyncService:
     """What the HTTPS handler calls; owns the pairing and sync sessions. ``on_request`` is called
     (from a server thread) with each :class:`Request` the user has to answer; ``on_synced`` after a
-    sync was applied, with the device name and the errors."""
+    sync was applied, with the device name and the errors; ``on_paired`` (an attribute) once a
+    phone is saved as paired (by code, after the phone fetches its token; by QR code, at once)."""
 
     def __init__(self, identity: Identity, side: DesktopSide, state: SyncState,
                  on_request: Callable[[Request], None],
@@ -176,6 +177,7 @@ class SyncService:
         self.state = state
         self.on_request = on_request
         self.on_synced = on_synced or (lambda name, errors: None)
+        self.on_paired: Callable[[], None] = lambda: None  #: set by whoever shows the list
         self.qr_secret = secrets.token_urlsafe(16)  #: one-time, in the QR code; new per window
         self._pairings: dict[str, _Pairing] = {}
         self._sessions: dict[str, _Session] = {}
@@ -234,6 +236,7 @@ class SyncService:
         self.state.devices[device] = {"name": name, "token": token_hash(token), "paired": now}
         self.state.bases.pop(device, None)
         self.state.save()
+        self.on_paired()
         return token
 
     def device_of(self, token: str) -> str:
@@ -440,21 +443,25 @@ class SyncServer:
                 self._udp.close()
                 self._udp = None
                 return
-            u = threading.Thread(target=self._answer_discovery, name="sync-discovery", daemon=True)
+            self._udp.settimeout(0.5)  # closing it doesn't wake recvfrom on Linux: look again
+            u = threading.Thread(target=self._answer_discovery, args=(self._udp,),
+                                 name="sync-discovery", daemon=True)
             u.start()
             self._threads.append(u)
 
-    def _answer_discovery(self) -> None:
+    def _answer_discovery(self, udp: socket.socket) -> None:
         reply = json.dumps({"service": "tradebot-sync", "name": socket.gethostname(),
                             "port": self.port, "fingerprint": self.service.identity.fingerprint})
-        while self._udp is not None:
+        while self._udp is udp:  # stop() clears it
             try:
-                data, addr = self._udp.recvfrom(512)
+                data, addr = udp.recvfrom(512)
+            except TimeoutError:
+                continue
             except OSError:
                 return  # closed by stop()
             if data.strip() == DISCOVERY_ASK:
                 try:
-                    self._udp.sendto(reply.encode(), addr)
+                    udp.sendto(reply.encode(), addr)
                 except OSError as e:
                     log.debug("sync discovery reply to %s failed: %s", addr, e)
 
@@ -462,6 +469,9 @@ class SyncServer:
         if self._udp is not None:
             udp, self._udp = self._udp, None
             udp.close()
+            for t in self._threads:
+                if t.name == "sync-discovery":
+                    t.join(2)
         self.http.shutdown()
         self.http.server_close()
 

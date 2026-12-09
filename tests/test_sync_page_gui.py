@@ -9,7 +9,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("segno")
-from PyQt6.QtWidgets import QApplication, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
 
 from tradebot.gui.settings import SettingsDialog
 from tradebot.gui.sync_page import SyncPage
@@ -35,7 +35,7 @@ def page(tmp_path):
     app = QApplication.instance() or QApplication([])
     calls = []
 
-    def start(side, state, on_request, on_synced):
+    def start(side, state, on_request, on_synced, on_paired):
         calls.append("start")
         return FakeServer(calls)
 
@@ -147,3 +147,16 @@ def test_the_link_hides_the_qr_code_again(page):
     assert not page.qr.isHidden() and "Hide" in page.qr_link.text()
     page.qr_link.linkActivated.emit("qr")
     assert page.qr.isHidden() and "Use a QR code instead" in page.qr_link.text()
+
+
+def test_a_phone_is_listed_as_soon_as_its_pairing_is_saved(page, monkeypatch):
+    monkeypatch.setattr(page, "_ask", lambda *a: True)
+    page._answer(Request("pair", "phone-1", "Pixel", code="123456"))
+    page.state.devices["phone-1"] = {"name": "Pixel", "token": "h", "paired": 1_772_442_900_000}
+    page._paired.emit()  # what the server does once the phone has fetched its token
+    QApplication.processEvents()
+    shown = [page.devices_lay.itemAt(i).widget() for i in range(page.devices_lay.count())]
+    names = [lab.text() for w in shown
+             for lab in ([w] if isinstance(w, QLabel) else w.findChildren(QLabel))]
+    assert "Pixel" in names
+    assert not any("No phone yet" in n for n in names)

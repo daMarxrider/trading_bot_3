@@ -46,6 +46,7 @@ class SyncPage(QWidget):
     synced = pyqtSignal()  #: a sync wrote the journal or a broker file: reload what shows them
     _incoming = pyqtSignal(object)  # a Request, from a server thread
     _finished = pyqtSignal(str, list)  # device name, errors, from a server thread
+    _paired = pyqtSignal()  # a phone was saved as paired, from a server thread
 
     def __init__(self, state: SyncState | None = None, journal_factory=Journal, side_factory=None,
                  server_factory=None, parent=None):
@@ -59,6 +60,7 @@ class SyncPage(QWidget):
         self._failed = False  # didn't start: not retried until the page is shown again
         self._incoming.connect(self._answer)
         self._finished.connect(self._done)
+        self._paired.connect(self._list_devices)
         self._watch = QTimer(self, interval=500)
         self._watch.timeout.connect(self._follow_visibility)
         self._watch.start()
@@ -148,7 +150,8 @@ class SyncPage(QWidget):
             side = self._side_factory(self._journal, self.state)
             self._server = self._server_factory(side, self.state, self._incoming.emit,
                                                 lambda name, errors: self._finished.emit(name,
-                                                                                         errors))
+                                                                                         errors),
+                                                self._paired.emit)
         except Exception as e:  # the page still lists the devices; say why syncing can't start
             log.exception("sync server didn't start")
             self.status.setText(f"Syncing isn't available right now: {e}")
@@ -212,9 +215,7 @@ class SyncPage(QWidget):
         if request.expired:
             self.message.emit("The phone stopped waiting; start again from the phone.")
             return
-        request.accept() if ok else request.decline()
-        if request.kind == "pair" and ok:
-            self._list_devices()
+        request.accept() if ok else request.decline()  # a pairing is listed once it is saved
 
     def _ask(self, title: str, text: str, yes: str, no: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.Question, title, text, parent=self)
@@ -253,10 +254,11 @@ def qr_pixmap(payload: str) -> QPixmap:
     return pix
 
 
-def _start_server(side, state, on_request, on_synced):
+def _start_server(side, state, on_request, on_synced, on_paired):
     from tradebot.config import os_config_dir
     from tradebot.sync_server import Identity, SyncServer, SyncService
     service = SyncService(Identity(os_config_dir() / "sync"), side, state, on_request, on_synced)
+    service.on_paired = on_paired
     try:
         server = SyncServer(service, port=PORT)
     except OSError:  # taken: any port, the phone finds it by the search

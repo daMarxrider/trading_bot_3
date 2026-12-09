@@ -9,6 +9,7 @@ import os
 import secrets
 import socket
 import ssl
+import threading
 from datetime import UTC, datetime
 
 import pytest
@@ -72,13 +73,15 @@ def desk(tmp_path):
                        lambda k, v, table: brokers.setdefault(table[8:], {}).update({k: v}) or True)
     asked = []
     synced = []
+    paired_calls = []
     svc = SyncService(Identity(tmp_path), side, state, asked.append,
                       lambda name, errors: synced.append((name, errors)))
+    svc.on_paired = lambda: paired_calls.append(set(state.devices))
     server = SyncServer(svc, host="127.0.0.1", discovery_port=None)
     server.start()
     yield type("Desk", (), {"svc": svc, "server": server, "journal": journal, "state": state,
-                            "asked": asked, "synced": synced, "brokers": brokers,
-                            "tmp": tmp_path})
+                            "asked": asked, "synced": synced, "paired": paired_calls,
+                            "brokers": brokers, "tmp": tmp_path})
     server.stop()
     journal.close()
 
@@ -227,3 +230,38 @@ def test_a_record_the_desktop_cannot_write_keeps_its_old_base(desk):
     status, out = phone.call("POST", "/sync/apply", body)
     assert status == 200 and out["errors"][0].startswith("Scalable Capital trades file")
     assert desk.state.bases[phone.device] == {"doc:scalable:trades": "old", "fill:a": "1"}
+
+
+def test_the_desktop_hears_of_a_pairing_by_code_once_it_is_saved(desk):
+    phone = Phone(desk.server.port, desk.svc.identity.fingerprint)
+    phone.pair_by_code(desk.svc)
+    desk.asked[-1].accept()
+    assert desk.paired == [], "accepted, but the phone hasn't fetched its token yet"
+    phone.call("GET", f"/pair/status?device={phone.device}")
+    assert desk.paired == [{phone.device}], "told after the device is in the state"
+
+
+def test_the_desktop_hears_of_a_pairing_by_qr_code(desk):
+    secret = qr_payload(["192.168.1.5"], desk.server.port, desk.svc).split("&s=")[1]
+    phone = Phone(desk.server.port, desk.svc.identity.fingerprint)
+    phone.call("POST", "/pair/start", {"device": phone.device, "name": "Pixel", "secret": secret})
+    assert desk.paired == [{phone.device}]
+
+
+def test_stopping_the_server_ends_discovery_cleanly(tmp_path):
+    errors = []
+    old = threading.excepthook
+    threading.excepthook = errors.append
+    try:
+        for _ in range(20):  # the old loop read self._udp after stop() had cleared it
+            svc = SyncService(Identity(tmp_path), None, SyncState(tmp_path / "s.json"),
+                              lambda r: None)
+            server = SyncServer(svc, host="127.0.0.1", discovery_port=0)
+            server.start()
+            thread = server._threads[-1]
+            server.stop()
+            thread.join(5)
+            assert not thread.is_alive()
+    finally:
+        threading.excepthook = old
+    assert errors == []
