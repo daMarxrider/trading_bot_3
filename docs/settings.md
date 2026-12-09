@@ -52,6 +52,32 @@ Switch the disk cache on or off and set its maximum size (50 to 50,000 MB). The 
 how many symbol lists are cached, and where (**Open folder**). *Clear chart data*, *Clear symbol lists* and *Clear
 all* delete them after asking. See [Data providers, timeframes and the cache](data.md#the-cache).
 
+## Sync Devices
+
+Syncs the portfolio between the desktop and the Android app on the same network: the Journal's trades, and the
+broker files set under *Integrations* (holdings, trades, Scalable's transactions). Nothing else crosses: no API keys,
+passwords, wallets or settings. There is no cloud or relay; the phone talks to the computer directly.
+
+* **The computer is found while this page is open.** Only then does it answer the phone's search (UDP port 47811)
+  and run its HTTPS server (port 47812, or any free one). Leaving the page stops both.
+* **Pairing.** On the phone, open *Settings → Sync Devices → Add a computer* and pick this computer from the list.
+  Both screens show the same six-digit code; pair only if they match. Or click *Use a QR code instead* here and scan
+  it with the phone, which needs no code. The connection is encrypted with this computer's own certificate (kept in
+  the `sync` folder beside the config); the phone pins it, so another device on the network can't pose as this one.
+  Paired phones are listed here, with when they last synced, and *Remove* unpairs one.
+* **Syncing.** Start it with *Sync* on the phone. This computer asks first and says how many changes each side gets;
+  the phone shows them in detail, lets you choose a version where a record changed on both, and asks for the
+  device unlock before anything is written.
+* **How it merges.** A trade is the same record on both devices (by broker and order id, or by time, symbol, side,
+  amount and price), so nothing is imported twice and a second sync with nothing new does nothing. A change made on
+  one side since the last sync wins; one made on both is a conflict you settle. A deleted trade is deleted on the
+  other side too. A broker file is exchanged whole and imported as if you had chosen it, so holdings, cost and
+  dividends are rebuilt rather than copied. Files travel compressed.
+* **Where received files go.** A broker file from the phone is written to the `sync` folder beside the config, and
+  that broker's setting under *Integrations* points at it. Your own file is left as it was.
+* **On the phone**, a Scalable export imported before Sync Devices existed has to be imported once more before it
+  can be sent; the phone keeps it, compressed, from then on.
+
 ## Other buttons
 
 * **Kill switch** (bottom right, in the status bar next to a chip that says the app only analyses and places no orders):
