@@ -11,8 +11,8 @@ import kotlinx.serialization.json.JsonElement
 
 /**
  * EODHD, the desktop's `EODHDProvider` (src/tradebot/data/providers.py, #273): end-of-day candles with the user's own
- * key, a second source for stocks and ETFs when Yahoo fails, and the only one for a security known just by its ISIN
- * (a broker position without a ticker), which takes a euro listing, Xetra first. The free key allows 20 requests a
+ * key, a second source for stocks and ETFs when Yahoo fails, also for a security known just by its ISIN (a broker
+ * position without a ticker), which takes a euro listing, Xetra first. The free key allows 20 requests a
  * day and serves days only, so weeks are built from days and there are no intraday bars.
  */
 class EodhdClient(

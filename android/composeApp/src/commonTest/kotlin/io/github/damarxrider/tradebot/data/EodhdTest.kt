@@ -24,6 +24,14 @@ private val DAYS = (0 until 10).joinToString(",", "[", "]") { i ->
     """{"date":"$d","open":${10 + i},"high":${11 + i},"low":${9 + i},"close":${10.5 + i},"volume":100}"""
 }
 
+private const val CHART = """{"chart":{"result":[{"meta":{"currency":"EUR","regularMarketPrice":12.5,"chartPreviousClose":10.5},
+  "timestamp":[1700000000,1700086400],"indicators":{"quote":[{"open":[10.0,12.0],"high":[11.0,13.0],"low":[9.0,11.5],
+  "close":[10.5,12.5],"volume":[100,200]}]}}],"error":null}}"""
+
+/** OpenFIGI's listings of [ISIN]: the US line first, as it answers; the app wants Xetra's. */
+private const val FIGI = """[{"data":[{"exchCode":"US","ticker":"XYZ","name":"XYZ INC","securityType":"Common Stock"},
+  {"exchCode":"GY","ticker":"XYZ","name":"XYZ INC","securityType":"Common Stock"}]}]"""
+
 private const val YAHOO_FAILS = """{"chart":{"result":null,"error":{"code":"Not Found","description":"No data found, symbol may be delisted"}}}"""
 
 /** Answers by path fragment, records the paths asked for; Yahoo's chart always fails. */
@@ -93,12 +101,22 @@ class EodhdTest {
     }
 
     @Test
-    fun anIsinWithoutATickerGoesToEodhdOnly() = runTest {
+    fun anIsinIsAskedOfYahooByItsXetraListingWithoutAKey() = runTest {
+        val api = Api(mapOf("openfigi" to FIGI, "/v8/finance/chart/XYZ.DE" to CHART))
+        val market = PublicMarketData(BinanceClient(api.client), YahooClient(api.client), figi = OpenFigiClient(api.client), eodhd = EodhdClient(api.client, { null }))
+        assertEquals(listOf(10.5, 12.5), market.candles(ISIN, Timeframe.D1).map { it.close })
+        val quote = market.quotes(listOf(ISIN)).getValue(ISIN)
+        assertEquals(Triple(12.5, "Yahoo", "EUR"), Triple(quote.price, quote.source, quote.currency))
+        assertEquals(1, api.asked.count { "mapping" in it }, "the listing is looked up once")
+    }
+
+    @Test
+    fun anIsinOpenFigiCantPlaceGoesToEodhd() = runTest {
         val api = Api(mapOf("/api/search/$ISIN" to """[{"Code":"XYZ","Exchange":"XETRA","Currency":"EUR"}]""", "/api/eod/XYZ.XETRA" to DAYS))
         val market = PublicMarketData(BinanceClient(api.client), YahooClient(api.client), eodhd = EodhdClient(api.client, { "k" }))
         assertEquals(10, market.candles(ISIN, Timeframe.D1).size)
         market.candles(ISIN, Timeframe.W1)
-        assertTrue(api.asked.none { "chart" in it }, "no Yahoo symbol to ask for")
+        assertTrue(api.asked.none { "chart" in it }, "no Yahoo symbol to ask for without OpenFIGI")
         assertEquals(1, api.asked.count { it == "/api/search/$ISIN" }, "the listing is looked up once")
         assertFailsWith<MarketDataException> { market.candles(ISIN, Timeframe.H1) }
     }
