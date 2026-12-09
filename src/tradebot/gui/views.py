@@ -733,8 +733,13 @@ def _analysis_inputs(brokers: list[str], engine, journal_factory) -> dict:
         first = first.tz_localize("UTC") if first.tzinfo is None else first
         since = min(since, first - pd.Timedelta(days=5))
     by_coin = bool(load_config().get("portfolio", {}).get("etps_by_coin", False))
-    rules = price_rules(engine, account.names, by_coin) if account else None
+    rules = price_rules(engine, account.names if account else {}, by_coin)
     return {"account": account, "fills": fills, "since": since, "rules": rules, "closes": {}}
+
+
+#: the Holdings tab's figures, labelled with the portfolio currency once loaded (#347)
+KPI_LABELS = {"value": "Total equity", "cost": "Cost basis", "gain": "Unrealised gain",
+              "total": "Total return since purchase"}
 
 
 class PortfolioView(QWidget):
@@ -784,11 +789,10 @@ class PortfolioView(QWidget):
 
     def _holdings_page(self) -> QWidget:
         # the dividend figures moved to the Dividends tab (#270); Holdings keeps value and gain
-        self.kpis = {k: Kpi(label) for k, label in (
-            ("value", "Total equity"), ("cost", "Cost basis"), ("gain", "Unrealised gain"))}
+        self.kpis = {k: Kpi(label) for k, label in list(KPI_LABELS.items())[:3]}
         self.kpis["gain"].value.setTextFormat(Qt.TextFormat.RichText)
         # as Scalable's "since purchase" counts it (#282): unrealised + realised + dividends
-        self.kpis["total"] = Kpi("Total return since purchase", DASH)
+        self.kpis["total"] = Kpi(KPI_LABELS["total"], DASH)
         self.kpis["total"].value.setTextFormat(Qt.TextFormat.RichText)
         self.kpis["total"].setToolTip(TOTAL_RETURN_TIP)
         self.donut = DonutChart(self.themes, names=True)
@@ -1001,23 +1005,24 @@ class PortfolioView(QWidget):
         self.status.emit("portfolio analysis done")
 
     def load(self):
-        from tradebot.portfolio import build_portfolio, yf_describe
-
         names = [n for n, cb in self.checks.items() if cb.isChecked()]
         self.status.emit(f"loading portfolio from {', '.join(names)} …")
 
         def work():
-            from tradebot.portfolio_account import cash_of
+            from tradebot.portfolio_account import cash_of, price_rules, value_holdings
 
-            positions = [p for n in names for p in create_broker(n, data=self.engine).get_positions()]
-            pf = build_portfolio(positions, self.engine.latest_price, describe=yf_describe)
-            pf.cash = cash_of(names, self.engine)  # sales kept as cash count (#309)
+            rules = price_rules(self.engine, {})  # everything in the portfolio currency (#347)
+            positions = {n: create_broker(n, data=self.engine).get_positions() for n in names}
+            pf = value_holdings(positions, self.engine, rules)
+            cash = cash_of(names, self.engine)  # sales kept as cash count (#309)
+            pf.cash = rules.amount(cash, "EUR") or 0.0
             return self._add_wallets(pf)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
 
     def _add_wallets(self, pf):
-        """The watched wallets' positions, priced in EUR, as holdings of the portfolio (#312)."""
+        """The watched wallets' positions, priced in the portfolio currency (#312, #347), as
+        holdings of the portfolio."""
         from tradebot.core.models import AssetClass
         from tradebot.portfolio import DividendInfo, Holding
 
@@ -1035,6 +1040,9 @@ class PortfolioView(QWidget):
     def _loaded(self, pf):
         self._pf = pf
         t = self.themes.current
+        cur = pf.currency  # every figure here is in it (#347)
+        for key, label in KPI_LABELS.items():
+            self.kpis[key].label.setText(f"{label} ({cur})")
         self.kpis["value"].set(f"{pf.total_value:,.2f}")
         with_cost = [h for h in pf.holdings if h.cost]
         cost = sum(h.cost for h in with_cost)
@@ -1071,6 +1079,7 @@ class PortfolioView(QWidget):
         from tradebot import dividends as dv
         from tradebot import fundamentals, isin
         from tradebot.ledger import Ledger, ledger_events
+        from tradebot.portfolio_account import price_rules, realisations_in
 
         stocks = [h.symbol for h in pf.holdings
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
@@ -1112,13 +1121,16 @@ class PortfolioView(QWidget):
             tickers = isin.resolve([c.isin for c in changes], known)
             symbols = {*stocks, *(t for t in tickers.values() if fundamentals.supported(t))}
             snaps = fundamentals.load_many(sorted(symbols))
-            return snaps, dists, (changes, tickers), (sales if dated else None), failed
+            rules = price_rules(self.engine, {}, base=pf.currency)  # the holdings' currency (#347)
+            sales = realisations_in(rules, sales if dated else None)
+            return snaps, dists, (changes, tickers), sales, failed, rules
 
         def done(out):
-            snaps, dists, timeline, sales, failed = out
+            snaps, dists, timeline, sales, failed, rules = out
             name_feed().changed.emit()
+            self.dividends.rules = rules
             self.dividends.set_data(pf, snaps, dists, timeline=timeline)
-            self._show_total_return(pf, sales, dists)
+            self._show_total_return(pf, sales, dv.in_currency(dists, rules))
             if failed:
                 self.status.emit("transactions: " + "; ".join(failed))
 

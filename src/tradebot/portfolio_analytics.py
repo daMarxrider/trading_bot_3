@@ -379,6 +379,16 @@ def rebalance(values: dict[str, float], prices: dict[str, float], targets: dict[
     return pd.DataFrame(rows)
 
 
+def _in_base(rules, fills: list[dict], cash: list[dict] | None):
+    """Fills and cash in the portfolio's currency (#347), as ``rules`` makes the closes."""
+    return (fills, cash) if rules is None else (rules.fills(fills), rules.cash(cash))
+
+
+def _in_base_close(rules, sym: str, close: pd.Series | None) -> pd.Series | None:
+    """A plain close (the benchmark) in the portfolio's currency, by its quote currency only."""
+    return close if rules is None else rules.plain(sym, close)
+
+
 def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets: dict[str, float] | None = None,
             tolerance: float = 0.0, period: str = "all", moves: list[dict] | None = None,
             cash: list[dict] | None = None, rules=None) -> dict:
@@ -386,10 +396,12 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
     that symbol is then skipped), ``summary`` is a :class:`~tradebot.portfolio.PortfolioSummary`, ``fills`` the
     journal fills (``moves`` and ``cash``: an export's quantity moves and cash account, see
     :func:`tradebot.ledger.account_inputs`). ``rules`` (:class:`~tradebot.portfolio_prices.PriceRules`)
-    converts quotes to euros and optionally prices crypto ETPs by their coin. Keys: ``performance``,
+    converts quotes, fills and cash to the portfolio currency (#347) and optionally prices crypto
+    ETPs by their coin. Keys: ``performance``,
     ``correlation``, ``risk``, ``rebalance`` (None when not computable), ``quality`` (per symbol, see
     :mod:`tradebot.portfolio_quality`) and ``price_notes`` (symbol -> how its price was made).
     Holdings are named as the journal does: stocks bare, crypto ``BTC/USDT``."""
+    fills, cash = _in_base(rules, fills, cash)
     cache: dict[str, pd.Series | None] = {}
 
     def close(sym: str):
@@ -429,7 +441,7 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
                  "quality": []}
     syms = {f["symbol"] for f in fills} | {m["symbol"] for m in moves or []}
     closes = {s: c for s in syms if (c := priced(s)) is not None}
-    bench = close(benchmark) if benchmark else None
+    bench = _in_base_close(rules, benchmark, close(benchmark)) if benchmark else None
     if fills or moves or cash:
         history = value_history(fills, closes, moves=moves, cash=cash)
         if len(history):
@@ -437,7 +449,8 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
                                              moves, cash)
             from tradebot.portfolio_quality import check_prices
 
-            out["quality"] = check_prices(fills, closes, history.index[-1])
+            out["quality"] = check_prices(fills, closes, history.index[-1],
+                                          base=getattr(rules, "base", "EUR"))
     notes = dict(rules.notes) if rules else {}
     out["price_notes"] = {s: "; ".join(filter(None, [notes.get(s), rebased.get(s)])) for s in notes.keys() | rebased.keys()}
     held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}

@@ -251,6 +251,8 @@ class DividendsView(QWidget):
         super().__init__()
         self.themes = themes
         self._last: tuple | None = None
+        #: :class:`~tradebot.portfolio_prices.PriceRules` of the loaded portfolio (#347)
+        self.rules = None
         self.kpis = {k: Kpi(label, note) for k, label, note in (
             ("income", "Income per year", "expected, before tax"),
             ("current", "Current yield", "forward dividend / price"),
@@ -382,11 +384,15 @@ class DividendsView(QWidget):
                  timeline: tuple[list[dv.ShareChange], dict[str, str]] | None = None):
         """``pf``: the loaded PortfolioSummary; ``snaps``: fundamentals by symbol of its stocks (and
         of every security in the timeline); ``dists``: the cash distributions the brokers booked;
-        ``timeline``: the dated share changes and ISIN -> symbol."""
+        ``timeline``: the dated share changes and ISIN -> symbol. :attr:`rules` converts every
+        amount to the portfolio currency (#347; None: as booked)."""
         today = today or date.today()
         changes, tickers = timeline or ([], {})
         self._last = (pf, snaps, dists, today, (changes, tickers))
-        ents = dv.entitlements(changes, tickers, snaps, today)
+        rules = self.rules
+        conv = (lambda items: dv.in_currency(items, rules, today)) if rules else list
+        dists = conv(dists)
+        ents = conv(dv.entitlements(changes, tickers, snaps, today))
         self.history.set_data(dv.history(ents, dists), dv.unresolved(changes, tickers, snaps),
                               bool(changes))
         stock_income = {h.symbol: h.annual_income for h in pf.holdings
@@ -400,7 +406,7 @@ class DividendsView(QWidget):
         self._refresh_legend()
         stocks = [h for h in pf.holdings if h.asset_class.value == "stock"]
         held = [(h.symbol, h.quantity) for h in stocks]
-        nexts = {u.symbol: u for u in dv.upcoming(held, snaps, today, days=366)}
+        nexts = {u.symbol: u for u in conv(dv.upcoming(held, snaps, today, days=366))}
         self.upcoming.set_items([u for u in nexts.values() if (u.next.ex_day - today).days <= 90])
         by_income = sorted(stocks, key=lambda h: -h.annual_income)
         rows = [income_row(h, nexts.get(h.symbol), dv.is_accumulating(h.symbol, snaps.get(h.symbol)))
@@ -412,13 +418,15 @@ class DividendsView(QWidget):
 
     def _set_kpis(self, pf, dists, today: date):
         t = self.themes.current
+        labels = (("income", "Income per year"), ("received", f"Received {today.year}, net"))
+        for key, label in labels:
+            self.kpis[key].label.setText(f"{label} ({pf.currency})")  # #347
         self.kpis["income"].set(f"{pf.annual_income:,.2f}")
         self.kpis["current"].set(pct(pf.current_yield))
         self.kpis["trailing"].set(pct(pf.annual_yield))
         self.kpis["yoc"].set(pct(pf.yield_on_cost))
         now, before = dv.received_so_far(dists, today)
         received = self.kpis["received"]
-        received.label.setText(f"Received {today.year}, net")
         if dists:
             received.set(f"{now:,.2f}", change_html(now, before, t, str(today.year - 1)))
         else:

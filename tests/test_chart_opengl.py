@@ -88,3 +88,15 @@ def test_etps_by_coin_setting_is_saved_in_the_config(themes, tmp_path, monkeypat
     dialog.etps_by_coin.setChecked(True)
     assert load_config()["portfolio"]["etps_by_coin"] is True
     assert SettingsDialog(themes, "dark").etps_by_coin.isChecked()
+
+
+def test_the_portfolio_currency_is_picked_in_settings_and_saved(themes, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    from tradebot.config import portfolio_currency
+    from tradebot.gui.settings import SettingsDialog
+
+    dialog = SettingsDialog(themes, "dark")
+    assert dialog.portfolio_currency.currentData() == "EUR"  # euros by default (#347)
+    dialog.portfolio_currency.setCurrentIndex(dialog.portfolio_currency.findData("USD"))
+    assert portfolio_currency() == "USD"
+    assert SettingsDialog(themes, "dark").portfolio_currency.currentData() == "USD"

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from itertools import pairwise
 from statistics import median
@@ -454,3 +454,29 @@ __all__ = [
     "received_by",
     "upcoming",
 ]
+
+
+# -- the portfolio currency (#347) ----------------------------------------------------------------
+
+def in_currency(items: Iterable, rules, today: date | None = None) -> list:
+    """Distributions, entitlements and upcoming payments in the portfolio currency of ``rules``
+    (:class:`~tradebot.portfolio_prices.PriceRules`), each at its own day's rate: the payment day,
+    the ex-date, today for what is still to come. One without a rate keeps its own currency, which
+    the page then names, rather than a guessed amount. Growth stays in the listing's currency."""
+    today = today or date.today()
+    out = []
+    for x in items:
+        if isinstance(x, Distribution):
+            paid, tax, fee = (rules.amount(v, x.currency, x.day) for v in (x.paid, x.tax, x.fee))
+            ok = None not in (paid, tax, fee)
+            out.append(replace(x, paid=paid, tax=tax, fee=fee, currency=rules.base) if ok else x)
+        elif isinstance(x, Entitlement):
+            per = rules.amount(x.per_share, x.currency, x.day)
+            out.append(x if per is None else replace(x, per_share=per, currency=rules.base))
+        elif isinstance(x, Upcoming):
+            per = rules.amount(x.next.per_share, x.currency, today)
+            out.append(x if per is None and x.next.per_share else
+                       replace(x, next=replace(x.next, per_share=per), currency=rules.base))
+        else:
+            out.append(x)
+    return out

@@ -28,7 +28,7 @@ MAX_GAP_DAYS = 7
 DEVIATION = 0.15
 #: closes more than this many days before a fill are no comparison for it
 NEAR_DAYS = 4
-#: the currency the portfolio is valued in
+#: the currency the portfolio is valued in, unless one is given (#347)
 BASE = "EUR"
 
 
@@ -84,13 +84,18 @@ def check_symbol(symbol: str, fills: list[dict], close: pd.Series | None, end,
         if q.deviation is not None and q.deviation > DEVIATION:
             q.issues.append(f"a fill is {q.deviation:.0%} off that day's close: another listing, "
                             "currency or an unadjusted split?")
-    if currency and currency != BASE:
-        q.issues.append(f"quoted in {currency}, not {BASE}: convert before valuing")
+    if currency:  # the caller passes only a currency that isn't the portfolio's (#347)
+        q.issues.append(f"quoted in {currency}, not the portfolio's currency: convert first")
     return q
 
 
+def _foreign(currency: str, base: str) -> str:
+    """``currency`` when it isn't the portfolio's ``base``; "" (nothing to report) when it is."""
+    return "" if currency == base else currency or ""
+
+
 def check_prices(fills: list[dict], closes: dict[str, pd.Series], end=None,
-                 currencies: dict[str, str] | None = None) -> list[SymbolQuality]:
+                 currencies: dict[str, str] | None = None, base: str = BASE) -> list[SymbolQuality]:
     """:func:`check_symbol` for every traded symbol, the ones with problems first."""
     by: dict[str, list[dict]] = {}
     for f in fills:
@@ -99,7 +104,8 @@ def check_prices(fills: list[dict], closes: dict[str, pd.Series], end=None,
     stop = end if end is not None else last
     if stop is None:
         stop = max(_day(f["time"]) for f in fills) if fills else pd.Timestamp.now(tz="UTC")
-    out = [check_symbol(s, fs, closes.get(s), stop, (currencies or {}).get(s, ""))
+    out = [check_symbol(s, fs, closes.get(s), stop,
+                        _foreign((currencies or {}).get(s, ""), base))
            for s, fs in by.items()]
     return sorted(out, key=lambda q: (q.ok, q.symbol))
 

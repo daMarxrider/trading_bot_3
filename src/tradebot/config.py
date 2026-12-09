@@ -246,6 +246,20 @@ def _migrate_watchlist() -> bool:
     return save_config_value(MAIN_LIST, watchlists()[MAIN_LIST], WATCHLISTS) and save_config_value("watchlist", None)
 
 
+#: the currencies the portfolio can be shown in (#347); Yahoo has a daily ``<base><code>=X`` of each
+PORTFOLIO_CURRENCIES = ("EUR", "USD", "GBP", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK", "PLN")
+CURRENCY_NAMES = {"EUR": "Euro", "USD": "US dollar", "GBP": "Pound sterling", "CHF": "Swiss franc",
+                  "JPY": "Japanese yen", "CAD": "Canadian dollar", "AUD": "Australian dollar",
+                  "SEK": "Swedish krona", "NOK": "Norwegian krone", "DKK": "Danish krone",
+                  "PLN": "Polish złoty"}
+
+
+def portfolio_currency() -> str:
+    """The portfolio's currency: ``[portfolio] currency``, euros when unset or unknown."""
+    code = str(load_config().get("portfolio", {}).get("currency") or "").upper()
+    return code if code in PORTFOLIO_CURRENCIES else PORTFOLIO_CURRENCIES[0]
+
+
 def os_config_dir() -> Path:
     """The OS's per-user config folder for tradebot: %APPDATA%, ~/Library/Application Support or XDG."""
     if sys.platform == "win32":
