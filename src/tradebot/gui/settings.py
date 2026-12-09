@@ -70,6 +70,7 @@ class SettingsDialog(QDialog):
     message = pyqtSignal(str)  #: e.g. a setting that couldn't be saved, for the status bar
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
     update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
+    synced = pyqtSignal()  #: a phone synced the journal or broker files (#336)
 
     def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False):
         super().__init__(parent)
@@ -98,6 +99,7 @@ class SettingsDialog(QDialog):
         self._add_page("News sources", "news", self._news_page())
         self._add_page("Notifications", "bell", self._notifications())
         self._add_page("Data & cache", "db", self._cache_page())
+        self._add_page("Sync Devices", "devices", self._sync_page())
         self._add_page("Updates", "info", self._updates_page())
         self.nav_group.buttons()[0].setChecked(True)
         self.nav.addStretch()
@@ -172,6 +174,15 @@ class SettingsDialog(QDialog):
             self.message.emit(f"GPU rendering {'on' if on else 'off'}: restart tradebot to apply")
         else:
             self.message.emit(f"GPU rendering not saved: couldn't write {config_path()}")
+
+    # -- Sync Devices (#336) -----------------------------------------------------------------------
+    def _sync_page(self) -> QWidget:
+        from tradebot.gui.sync_page import SyncPage
+
+        self.sync_page = SyncPage()
+        self.sync_page.message.connect(self.message)
+        self.sync_page.synced.connect(self.synced)
+        return self.sync_page
 
     # -- Updates (#302) --------------------------------------------------------------------------
     def _updates_page(self) -> QWidget:

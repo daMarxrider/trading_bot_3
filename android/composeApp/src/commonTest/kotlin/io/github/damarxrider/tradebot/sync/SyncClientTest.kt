@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.sync
+
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.SecretStore
+import io.github.damarxrider.tradebot.account.Fill
+import io.github.damarxrider.tradebot.account.Journal
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.HttpRequestData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private class Store : KeyValueStore, SecretStore {
+    val map = HashMap<String, String>()
+    override fun get(key: String) = map[key]
+    override fun put(key: String, value: String) { map[key] = value }
+    override fun keys() = map.keys.toSet()
+    override fun remove(key: String) { map.remove(key) }
+}
+
+private const val FP = "ab12000000000000000000000000000000000000000000000000000000000000"
+private const val T0 = 1_772_442_900_000L
+
+/** A desktop that answers each path from [answers] in turn (the last answer repeats); records the requests. */
+private class FakeDesktop(vararg answers: Pair<String, String>) {
+    val requests = mutableListOf<Pair<String, String>>()
+    private val queue = answers.groupBy({ it.first }, { it.second }).mapValues { it.value.toMutableList() }
+    val client = HttpClient(MockEngine { request ->
+        val path = request.url.encodedPath
+        requests += path to body(request)
+        val list = queue[path]
+        val answer = when {
+            list == null -> """{"error":"no such path"}"""
+            list.size > 1 -> list.removeAt(0)
+            else -> list.first()
+        }
+        val status = if (answer.startsWith("""{"error"""")) HttpStatusCode.Conflict else HttpStatusCode.OK
+        respond(answer, status, headersOf(HttpHeaders.ContentType, "application/json"))
+    })
+
+    fun bodyOf(path: String) = Json.parseToJsonElement(requests.last { it.first == path }.second).jsonObject
+
+    private fun body(r: HttpRequestData) = (r.body as? TextContent)?.text.orEmpty()
+}
+
+class SyncClientTest {
+    @Test
+    fun aQrCodeIsReadOrRefused() {
+        val q = QrPairing.parse("tradebot-sync://192.168.1.5:4433?fp=${FP.uppercase()}&s=abc&a=10.0.0.2")!!
+        assertEquals(QrPairing(listOf("192.168.1.5", "10.0.0.2"), 4433, FP, "abc"), q)
+        assertNull(QrPairing.parse("https://example.com"))
+        assertNull(QrPairing.parse("tradebot-sync://1.2.3.4:99999?fp=$FP&s=a"), "no such port")
+        assertNull(QrPairing.parse("tradebot-sync://1.2.3.4:443?fp=short&s=a"), "not a fingerprint")
+        assertNull(QrPairing.parse("tradebot-sync://1.2.3.4:443?fp=$FP"), "no secret")
+    }
+
+    @Test
+    fun pairingByCodeCommitsFirstThenShowsTheDesktopsCode() = runTest {
+        val desk = FakeDesktop(
+            "/pair/start" to """{"nonce":"d1","name":"desk"}""",
+            "/pair/reveal" to """{"ok":true}""",
+            "/pair/status" to """{"state":"waiting"}""",
+            "/pair/status" to """{"state":"accepted","token":"tok"}""",
+        )
+        val c = SyncClient(desk.client, "192.168.1.5", 4433, { FP }, poll = {})
+        val (code, await) = c.pairByCode("phone-1", "Pixel")
+        val commit = desk.bodyOf("/pair/start")["commit"]!!.jsonPrimitive.content
+        val revealed = desk.bodyOf("/pair/reveal")["nonce"]!!.jsonPrimitive.content
+        assertEquals(commitment(revealed), commit, "the nonce revealed is the one committed to")
+        assertEquals(pairingCode(FP, revealed, "d1"), code)
+        assertEquals("tok", await())
+    }
+
+    @Test
+    fun aDeclinedPairingIsNull() = runTest {
+        val desk = FakeDesktop("/pair/start" to """{"nonce":"d1","name":"desk"}""", "/pair/reveal" to "{}", "/pair/status" to """{"state":"declined"}""")
+        assertNull(SyncClient(desk.client, "h", 1, { FP }, poll = {}).pairByCode("p", "n").second())
+    }
+
+    @Test
+    fun theDesktopsErrorIsShown() = runTest {
+        val desk = FakeDesktop("/pair/start" to """{"error":"the QR code is no longer valid"}""")
+        val e = assertFailsWith<SyncException> { SyncClient(desk.client, "h", 1, { FP }, poll = {}).pairByQr("p", "n", "s") }
+        assertEquals("the QR code is no longer valid", e.message)
+    }
+
+    @Test
+    fun aSyncEndToEnd() = runTest {
+        val store = Store()
+        val journal = Journal(store)
+        journal.record("ETH/USDT", "buy", 1.0, 3000.0, T0)
+        journal.record("BOTH", "buy", 1.0, 10.0, T0, orderId = "C", broker = "b", note = "phone")
+        val side = PhoneSide(journal, store, { T0 }) { _, _, _ -> null }
+        val mine = side.records()
+        val both = mine.values.first { it.data!!["symbol"] == "BOTH" }
+        val sap = fillData(Fill(0, T0, "live", "scalable", "", "SAP.DE", "buy", 2.0, 180.5, 0.0, orderId = "X1"))
+        val sapKey = fillKey(sap)
+        val desktopBoth = Record(both.key, both.data!! + ("note" to "desktop"))
+        val theirs = mapOf(sapKey to digest(sap), both.key to desktopBoth.digest)
+        val records = JsonArray(listOf(SyncClient.recordJson(Record(sapKey, sap)), SyncClient.recordJson(desktopBoth)))
+        val desk = FakeDesktop(
+            "/sync/start" to """{"session":"s1"}""",
+            "/sync/status" to """{"state":"waiting"}""",
+            "/sync/status" to buildJsonObject { put("state", "accepted"); put("digests", JsonObject(theirs.mapValues { JsonPrimitive(it.value) })) }.toString(),
+            "/sync/records" to buildJsonObject { put("records", records) }.toString(),
+            "/sync/apply" to """{"ok":true,"errors":[]}""",
+        )
+        val c = SyncClient(desk.client, "h", 1, { FP }, poll = {})
+        val base = mapOf(both.key to "older")
+        val (session, preview) = c.start("tok", "desk", mine, base)!!
+        assertEquals(listOf(sapKey), preview.take.map { it.key })
+        assertEquals(listOf("ETH/USDT"), preview.give.map { it.data!!["symbol"] })
+        assertEquals(setOf(both.key), preview.conflicts.keys, "changed differently on both")
+        val (newBase, errors) = c.finish("tok", session, preview, keepDesktop = setOf(both.key), side = side, oldBase = base)
+        assertEquals(emptyList(), errors)
+        assertEquals(setOf("ETH/USDT", "SAP.DE", "BOTH"), journal.fills.map { it.symbol }.toSet())
+        assertEquals("desktop", journal.fills.first { it.symbol == "BOTH" }.note, "the desktop's version was chosen")
+        val sent = desk.bodyOf("/sync/apply")
+        assertEquals(listOf("ETH/USDT"), sent["records"]!!.jsonArray.map { it.jsonObject["data"]!!.jsonObject["symbol"]!!.jsonPrimitive.content })
+        assertEquals(newBase, sent["base"]!!.jsonObject.mapValues { it.value.jsonPrimitive.content })
+        assertEquals(side.records().mapValues { it.value.digest }, newBase, "both sides now agree")
+        assertTrue(desk.requests.first().second.contains("\"digests\""))
+    }
+
+    @Test
+    fun aDocumentThePhoneCouldNotImportKeepsItsOldBase() = runTest {
+        val store = Store()
+        val side = PhoneSide(Journal(store), store, { T0 }) { _, _, _ -> "can't read it" }
+        val doc = Record(docKey("scalable", "trades"), mapOf("packed" to pack("date;symbol;quantity\n")))
+        val desk = FakeDesktop(
+            "/sync/start" to """{"session":"s1"}""",
+            "/sync/status" to buildJsonObject { put("state", "accepted"); put("digests", buildJsonObject { put(doc.key, doc.digest) }) }.toString(),
+            "/sync/records" to buildJsonObject { put("records", JsonArray(listOf(SyncClient.recordJson(doc)))) }.toString(),
+            "/sync/apply" to """{"ok":true,"errors":["Trade Republic holdings file: bad"]}""",
+        )
+        val c = SyncClient(desk.client, "h", 1, { FP }, poll = {})
+        val (session, preview) = c.start("tok", "desk", emptyMap(), emptyMap())!!
+        val (base, errors) = c.finish("tok", session, preview, emptySet(), side, emptyMap())
+        assertEquals(listOf("can't read it", "Trade Republic holdings file: bad"), errors)
+        assertTrue(doc.key !in base, "offered again next time")
+    }
+
+    @Test
+    fun pairingsKeepTheTokenInTheKeystoreAndForgetTheBaseOnRemoval() {
+        val store = Store()
+        val secrets = Store()
+        val p = SyncPairings(store, secrets)
+        val id = p.deviceId
+        assertEquals(id, SyncPairings(store, secrets).deviceId, "one id per phone")
+        p.add(PairedDesktop(FP, "desk", "192.168.1.5", 4433, FP), "tok")
+        p.saveBase(FP, mapOf("a" to "1"))
+        assertEquals(listOf("desk"), p.all().map { it.name })
+        assertEquals("tok", secrets.map["sync.token.$FP"])
+        assertTrue(store.map.values.none { "tok" == it }, "the token isn't in the plain store")
+        assertEquals(mapOf("a" to "1"), p.base(FP))
+        p.remove(FP)
+        assertEquals(emptyList(), p.all())
+        assertNull(p.token(FP))
+        assertEquals(emptyMap(), p.base(FP))
+    }
+}

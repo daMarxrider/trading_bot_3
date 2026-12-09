@@ -152,6 +152,28 @@ fun App(
     val wallets = remember(markets, store, secrets, http) { io.github.damarxrider.tradebot.wallets.WalletsState(markets.market, store, secrets, http, wallNow) }
     val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
     val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal, http) }
+    val syncScope = androidx.compose.runtime.rememberCoroutineScope()
+    val syncDevices = remember(markets, store, secrets, portfolio, journal) {
+        // a received file goes through an import of its own, not the import screen's
+        val syncImporter = ImportState(store, markets.market, portfolio, journal, http)
+        io.github.damarxrider.tradebot.sync.SyncDevicesState(
+            io.github.damarxrider.tradebot.sync.SyncPairings(store, secrets),
+            side = {
+                io.github.damarxrider.tradebot.sync.PhoneSide(journal.journal, store, wallNow) { broker, kind, text ->
+                    io.github.damarxrider.tradebot.account.importSynced(syncImporter, broker, kind, text)
+                }
+            },
+            deviceName = io.github.damarxrider.tradebot.sync.deviceName(),
+            scope = syncScope,
+            now = wallNow,
+        )
+    }
+    LaunchedEffect(syncDevices.revision) {
+        if (syncDevices.revision > 0) { // a sync wrote the journal or a broker file
+            journal.changed()
+            portfolio.load()
+        }
+    }
     LaunchedEffect(sharedCsv) {
         if (sharedCsv != null) {
             importer.open(sharedCsv)
@@ -298,7 +320,7 @@ fun App(
             OrderTicket(orders, settings, markets, wallNow)
             SettingsScreen(
                 settings,
-                remember(brokerKeys, http, delivery, markets, updates, updateInstaller) {
+                remember(brokerKeys, http, delivery, markets, updates, updateInstaller, syncDevices) {
                     SettingsDeps(
                         brokerKeys, http, delivery,
                         clearMemoryCache = { (markets.market as? CachedMarketData)?.clear() },
@@ -306,6 +328,7 @@ fun App(
                         updates = updates,
                         installer = updateInstaller,
                         dataKeys = dataKeys,
+                        sync = syncDevices,
                     )
                 },
             )

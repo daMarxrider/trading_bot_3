@@ -314,6 +314,7 @@ class MainWindow(QMainWindow):
             dialog.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
+            dialog.synced.connect(self.journal.refresh)  # the portfolio reads the files on Load
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)

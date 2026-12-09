@@ -7,6 +7,8 @@ androidx-activity = "1.13.0"
 androidx-work = "2.12.0"
 androidx-glance = "1.2.0"
 ktor = "3.6.2"
+camerax = "1.7.0"
+zxing = "3.5.4"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 android-compileSdk = "37"
@@ -22,6 +24,10 @@ compose-components-resources = { module = "org.jetbrains.compose.components:comp
 androidx-work-runtime = { module = "androidx.work:work-runtime", version.ref = "androidx-work" }
 androidx-glance-appwidget = { module = "androidx.glance:glance-appwidget", version.ref = "androidx-glance" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
 ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
 ktor-client-mock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }

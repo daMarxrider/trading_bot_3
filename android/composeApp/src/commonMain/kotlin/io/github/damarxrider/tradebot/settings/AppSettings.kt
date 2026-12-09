@@ -11,7 +11,7 @@ import io.github.damarxrider.tradebot.news.SourceScope
 import io.github.damarxrider.tradebot.theme.ThemeChoice
 
 /** The settings sub-screens (mockup A's rows). */
-enum class SettingsPage { Main, Theme, Keys, News, Cache, Notifications, LiveTrading, Glossary, About }
+enum class SettingsPage { Main, Theme, Keys, News, Cache, Notifications, LiveTrading, Sync, Glossary, About }
 
 /** App-wide settings kept in the [KeyValueStore] (the desktop keeps the same choices in config.toml). */
 class AppSettings(private val store: KeyValueStore) {

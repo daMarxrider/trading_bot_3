@@ -1,0 +1,268 @@
+{
+ "fills": [
+  {
+   "row": {
+    "time": "2026-03-02T09:15:00+00:00",
+    "mode": "live",
+    "broker": "scalable",
+    "bot": "",
+    "symbol": "SAP.DE",
+    "side": "buy",
+    "amount": 2.0,
+    "price": 180.5,
+    "fee": 0.99,
+    "order_id": "SCALsample1",
+    "status": "executed",
+    "note": "first lot",
+    "tags": "scalable import"
+   },
+   "data": {
+    "time": "1772442900000",
+    "mode": "live",
+    "broker": "scalable",
+    "bot": "",
+    "symbol": "SAP.DE",
+    "side": "buy",
+    "amount": "2.0",
+    "price": "180.5",
+    "fee": "0.99",
+    "order_id": "SCALsample1",
+    "status": "executed",
+    "note": "first lot",
+    "tags": "scalable import"
+   },
+   "key": "fill:078edeaaf8a2b0411a14",
+   "digest": "d1580a26c6b17c5437e4723da7ecfdb2f17e1feb5f6a09b05fdd9e7735646d89"
+  },
+  {
+   "row": {
+    "time": "2026-03-03T14:00:00.250000+00:00",
+    "mode": "paper",
+    "broker": "binance",
+    "bot": "rsi",
+    "symbol": "BTC/USDT",
+    "side": "sell",
+    "amount": 0.00012,
+    "price": 64250.0,
+    "fee": 0.0,
+    "order_id": "",
+    "status": "",
+    "note": "line one\nline two \\ with a backslash",
+    "tags": "a, b"
+   },
+   "data": {
+    "time": "1772546400250",
+    "mode": "paper",
+    "broker": "binance",
+    "bot": "rsi",
+    "symbol": "BTC/USDT",
+    "side": "sell",
+    "amount": "0.00012",
+    "price": "64250.0",
+    "fee": "0.0",
+    "order_id": "",
+    "status": "",
+    "note": "line one\nline two \\ with a backslash",
+    "tags": "a, b"
+   },
+   "key": "fill:3bf07e425798d8263cbc",
+   "digest": "3b98ab9bbdc442da66d778c6ec4fd3d16b86cceb395933e3acc94f12064da930"
+  },
+  {
+   "row": {
+    "time": "2026-03-04T08:00:00",
+    "mode": "dry",
+    "broker": "",
+    "bot": "",
+    "symbol": "ÄÖÜ €",
+    "side": "buy",
+    "amount": 1e-05,
+    "price": 12345678.9,
+    "fee": 1e+16,
+    "order_id": "",
+    "status": "",
+    "note": "",
+    "tags": ""
+   },
+   "data": {
+    "time": "1772611200000",
+    "mode": "dry",
+    "broker": "",
+    "bot": "",
+    "symbol": "ÄÖÜ €",
+    "side": "buy",
+    "amount": "1e-05",
+    "price": "12345678.9",
+    "fee": "1e+16",
+    "order_id": "",
+    "status": "",
+    "note": "",
+    "tags": ""
+   },
+   "key": "fill:fb460cd78a9d8ffe0a87",
+   "digest": "8582fdc08df2cebac7d974d4da432abbb1f8896dd56879c0534d55ba5d6a3236"
+  }
+ ],
+ "docs": [
+  {
+   "key": "doc:scalable:trades",
+   "text": "date;symbol;quantity\r\n2026-03-02;SAP.DE;2\r\n",
+   "digest": "b65556bd2e996db4d2850ead1d352f19cbaec0a21cc1ae2731c3bb27c5543752",
+   "packed": "eNpLSSxJtS6uzE3Kz7EuLE3MK8ksqeTlMjIwMtM1MNY1MLIOdgzQc3G1NuLlAgBBnAyE"
+  },
+  {
+   "key": "doc:traderepublic:holdings",
+   "text": "symbol,quantity,avg_cost\nAAPL,1.5,150\n",
+   "digest": "e0e0c60189263436f011eaa0950bf505e9d474fba160f949a26246f33fa30702",
+   "packed": "eNorrsxNys/RKSxNzCvJLKnUSSxLj0/OLy7hcnQM8NEx1DPVMTQ14AIAGJAMeA=="
+  }
+ ],
+ "merges": [
+  {
+   "name": "first sync",
+   "mine": {
+    "a": "1",
+    "b": "2"
+   },
+   "theirs": {
+    "b": "2",
+    "c": "3"
+   },
+   "base": {},
+   "give": [
+    "a"
+   ],
+   "take": [
+    "c"
+   ],
+   "conflicts": []
+  },
+  {
+   "name": "changed here",
+   "mine": {
+    "a": "2"
+   },
+   "theirs": {
+    "a": "1"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [
+    "a"
+   ],
+   "take": [],
+   "conflicts": []
+  },
+  {
+   "name": "changed there",
+   "mine": {
+    "a": "1"
+   },
+   "theirs": {
+    "a": "2"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [],
+   "take": [
+    "a"
+   ],
+   "conflicts": []
+  },
+  {
+   "name": "changed on both",
+   "mine": {
+    "a": "2"
+   },
+   "theirs": {
+    "a": "3"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [],
+   "take": [],
+   "conflicts": [
+    "a"
+   ]
+  },
+  {
+   "name": "deleted here",
+   "mine": {
+    "a": "deleted"
+   },
+   "theirs": {
+    "a": "1"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [
+    "a"
+   ],
+   "take": [],
+   "conflicts": []
+  },
+  {
+   "name": "deleted there, edited here",
+   "mine": {
+    "a": "2"
+   },
+   "theirs": {
+    "a": "deleted"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [],
+   "take": [],
+   "conflicts": [
+    "a"
+   ]
+  },
+  {
+   "name": "tombstone the other never had",
+   "mine": {
+    "a": "deleted"
+   },
+   "theirs": {},
+   "base": {},
+   "give": [],
+   "take": [],
+   "conflicts": []
+  },
+  {
+   "name": "both deleted",
+   "mine": {
+    "a": "deleted"
+   },
+   "theirs": {
+    "a": "deleted"
+   },
+   "base": {
+    "a": "1"
+   },
+   "give": [],
+   "take": [],
+   "conflicts": []
+  }
+ ],
+ "pairing": [
+  {
+   "fingerprint": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+   "phone": "00000000000000000000000000000000",
+   "desktop": "11111111111111111111111111111111",
+   "code": "252636",
+   "commit": "92cc0d702f21ce542775f16cb0d1cd0148a0682ba26fc2a5f774e3189ecb9ea1"
+  },
+  {
+   "fingerprint": "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f",
+   "phone": "a1b2c3",
+   "desktop": "d4e5f6",
+   "code": "122171",
+   "commit": "60302e114ac130d405db3ce595be325653babf944d820cff4b142e105c9a5863"
+  }
+ ]
+}

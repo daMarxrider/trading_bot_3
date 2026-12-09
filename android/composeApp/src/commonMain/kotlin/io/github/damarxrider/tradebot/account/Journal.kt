@@ -3,6 +3,9 @@ package io.github.damarxrider.tradebot.account
 
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.data.Day
+import io.github.damarxrider.tradebot.sync.Tombstones
+import io.github.damarxrider.tradebot.sync.fillData
+import io.github.damarxrider.tradebot.sync.fillKey
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -272,9 +275,14 @@ class Journal(private val store: KeyValueStore) {
         return true
     }
 
-    fun delete(id: Int) {
+    /** Removes a fill; [keepTombstone] remembers the deletion so a sync takes it to the desktop (#336). */
+    fun delete(id: Int, keepTombstone: Boolean = true) {
+        val gone = fills.firstOrNull { it.id == id } ?: return
         fills = fills.filter { it.id != id }
         save()
+        if (keepTombstone) {
+            Tombstones(store).add(fillKey(fillData(gone)), kotlin.time.Clock.System.now().toEpochMilliseconds())
+        }
     }
 
     /** Fills oldest first; [mode] live, paper, dry, or "real" for everything but dry runs. */

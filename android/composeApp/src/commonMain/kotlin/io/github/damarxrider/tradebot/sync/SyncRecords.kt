@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.sync
+
+import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.account.Fill
+import io.github.damarxrider.tradebot.account.Journal
+import io.github.damarxrider.tradebot.account.pyFloat
+import io.github.damarxrider.tradebot.sha256
+import io.github.damarxrider.tradebot.zlibCompress
+import io.github.damarxrider.tradebot.zlibDecompress
+import kotlin.io.encoding.Base64
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/*
+ * Syncing the portfolio with the desktop (#336), the desktop's `tradebot.sync` (src/tradebot/sync.py): journal fills
+ * row by row (`fill:<id>`, a deletion as a tombstone) and broker documents as whole files (`doc:<broker>:<kind>`:
+ * Scalable's transaction export, a holdings file, a trades file; packed, see [pack]), merged three-way against what both devices had
+ * after their last sync. Keys and digests must be the desktop's to the byte (android/tools/sync_goldens.py checks).
+ */
+
+/** The digest of a tombstone. */
+const val DELETED = "deleted"
+
+/** Broker -> its document kinds (the desktop's `DOCUMENTS`). */
+val DOCUMENTS = mapOf("scalable" to listOf("transactions", "holdings", "trades"), "traderepublic" to listOf("holdings", "trades"))
+
+private fun hex(bytes: ByteArray): String = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+
+private fun hash(text: String): String = hex(sha256(text.encodeToByteArray()))
+
+/** SHA-256 of the fields sorted by name, one `name=value` line each, backslashes and line breaks escaped. */
+fun digest(data: Map<String, String>): String =
+    hash(data.keys.sorted().joinToString("\n") { k -> "$k=" + data.getValue(k).replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r") })
+
+/** A fill as a record's fields: every value text, numbers as Python writes them, the time in epoch milliseconds. */
+fun fillData(f: Fill): Map<String, String> = mapOf(
+    "time" to f.time.toString(), "mode" to f.mode, "broker" to f.broker, "bot" to f.bot, "symbol" to f.symbol,
+    "side" to f.side, "amount" to pyFloat(f.amount), "price" to pyFloat(f.price), "fee" to pyFloat(f.fee),
+    "order_id" to f.orderId, "status" to f.status, "note" to f.note, "tags" to f.tags,
+)
+
+/** `fill:` and 20 hex digits of what identifies the fill: broker and order id, else time, symbol, side, amount, price. */
+fun fillKey(data: Map<String, String>): String {
+    val basis = if (data.getValue("order_id").isNotEmpty()) "order\n${data["broker"]}\n${data["order_id"]}"
+    else listOf("fill", data["time"], data["symbol"], data["side"], data["amount"], data["price"]).joinToString("\n")
+    return "fill:" + hash(basis).take(20)
+}
+
+fun docKey(broker: String, kind: String) = "doc:$broker:$kind"
+
+/**
+ * A document as it is sent and kept here: zlib at the best ratio, base64 (an export shrinks five- to tenfold). Its
+ * digest is the plain text's ([docDigest]), so it doesn't matter which zlib packed it.
+ */
+fun pack(text: String): String = Base64.encode(zlibCompress(text.encodeToByteArray()))
+
+/** The text of [pack]; throws [IllegalArgumentException] on anything that isn't one. */
+fun unpack(packed: String): String = try {
+    zlibDecompress(Base64.decode(packed)).decodeToString(throwOnInvalidSequence = true)
+} catch (e: IllegalArgumentException) {
+    throw IllegalArgumentException("not a packed document: ${e.message}", e)
+} catch (e: CharacterCodingException) {
+    throw IllegalArgumentException("not a packed document: ${e.message}", e)
+}
+
+/** A document's version: the digest of its plain text. */
+fun docDigest(text: String): String = digest(mapOf("text" to text))
+
+/**
+ * A record; [data] null is a tombstone. A document's data is `{"packed": …}` and its digest the plain text's,
+ * taken from [known] when the side already has it (the phone keeps it with the packed text).
+ */
+data class Record(val key: String, val data: Map<String, String>?, private val known: String? = null) {
+    val digest: String by lazy {
+        when {
+            data == null -> DELETED
+            known != null -> known
+            key.startsWith("doc:") -> docDigest(unpack(data.getValue("packed")))
+            else -> digest(data)
+        }
+    }
+}
+
+/** The keys this side gives, takes, and the conflicts (changed differently on both since the last sync). */
+data class Plan(val give: List<String> = emptyList(), val take: List<String> = emptyList(), val conflicts: List<String> = emptyList()) {
+    val isEmpty: Boolean get() = give.isEmpty() && take.isEmpty() && conflicts.isEmpty()
+}
+
+/**
+ * Three-way merge of two sides' key -> digest against the digests of the last sync: a key on one side only goes to
+ * the other (a tombstone the other never knew of has nothing to delete); unchanged here takes theirs, unchanged
+ * there gives mine, changed differently on both is a conflict.
+ */
+fun plan(mine: Map<String, String>, theirs: Map<String, String>, base: Map<String, String>): Plan {
+    val give = mutableListOf<String>()
+    val take = mutableListOf<String>()
+    val conflicts = mutableListOf<String>()
+    for (key in (mine.keys + theirs.keys).sorted()) {
+        val m = mine[key]
+        val t = theirs[key]
+        val b = base[key]
+        when {
+            m == t -> {}
+            m == null -> if (t != DELETED) take += key
+            t == null -> if (m != DELETED) give += key
+            m == b -> take += key
+            t == b -> give += key
+            else -> conflicts += key
+        }
+    }
+    return Plan(give, take, conflicts)
+}
+
+/**
+ * Where the phone keeps a document: the holdings file as plain text where the Portfolio reads it, the others only
+ * for a sync, packed with their digest ([saveDocument]).
+ */
+fun documentStoreKey(broker: String, kind: String): String = if (kind == "holdings") "holdings.$broker" else "sync.doc.$broker.$kind"
+
+/** Keeps an imported transactions or trades file for the next sync: packed, with its digest. */
+fun saveDocument(store: KeyValueStore, broker: String, kind: String, text: String) {
+    store.put(documentStoreKey(broker, kind), buildJsonObject { put("digest", docDigest(text)); put("packed", pack(text)) }.toString())
+}
+
+/** The packed document and its digest as [saveDocument] kept it (or a holdings file, packed here); null without one. */
+fun loadDocument(store: KeyValueStore, broker: String, kind: String): Pair<String, String>? {
+    val raw = store.get(documentStoreKey(broker, kind))?.takeIf { it.isNotBlank() } ?: return null
+    if (kind == "holdings") return pack(raw) to docDigest(raw)
+    val o = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    val packed = o["packed"]?.jsonPrimitive?.contentOrNull ?: return null
+    return packed to (o["digest"]?.jsonPrimitive?.contentOrNull ?: return null)
+}
+
+/** Deleted fills' keys -> when, in the store, so a deletion reaches the desktop. */
+class Tombstones(private val store: KeyValueStore) {
+    fun all(): Map<String, Long> = runCatching {
+        Json.parseToJsonElement(store.get(KEY) ?: return emptyMap()).jsonObject.mapValues { it.value.jsonPrimitive.longOrNull ?: 0L }
+    }.getOrDefault(emptyMap())
+
+    fun add(key: String, now: Long) = save(all() + (key to now))
+
+    fun remove(key: String) {
+        val all = all()
+        if (key in all) save(all - key)
+    }
+
+    private fun save(map: Map<String, Long>) = store.put(KEY, JsonObject(map.mapValues { JsonPrimitive(it.value) }).toString())
+
+    companion object {
+        const val KEY = "sync.tombstones"
+    }
+}
+
+/**
+ * The phone's records: the journal's fills and tombstones, and the broker documents imported here. Applying writes
+ * the journal, and hands a received document to [importDocument] (the app's own import: holdings, ledger and
+ * dividends rebuilt from it), which returns an error message or null.
+ */
+class PhoneSide(
+    private val journal: Journal,
+    private val store: KeyValueStore,
+    private val now: () -> Long,
+    private val importDocument: suspend (broker: String, kind: String, text: String) -> String?,
+) {
+    private val tombstones = Tombstones(store)
+
+    fun records(): Map<String, Record> {
+        val out = LinkedHashMap<String, Record>()
+        for (f in journal.fills) {
+            val data = fillData(f)
+            out[fillKey(data)] = Record(fillKey(data), data)
+        }
+        for (key in tombstones.all().keys) if (key !in out) out[key] = Record(key, null)
+        for ((broker, kinds) in DOCUMENTS) for (kind in kinds) {
+            val (packed, digest) = loadDocument(store, broker, kind) ?: continue
+            out[docKey(broker, kind)] = Record(docKey(broker, kind), mapOf("packed" to packed), digest)
+        }
+        return out
+    }
+
+    /** Writes received records; key -> why, of the documents that couldn't be imported. */
+    suspend fun apply(records: List<Record>): Map<String, String> {
+        val local = journal.fills.associateBy { fillKey(fillData(it)) }
+        val errors = LinkedHashMap<String, String>()
+        for (r in records) {
+            when {
+                r.key.startsWith("fill:") -> applyFill(r, local[r.key])
+                r.key.startsWith("doc:") && r.data != null -> {
+                    val (_, broker, kind) = r.key.split(':', limit = 3)
+                    if (kind !in DOCUMENTS[broker].orEmpty()) continue
+                    val text = try {
+                        unpack(r.data.getValue("packed"))
+                    } catch (e: IllegalArgumentException) {
+                        errors[r.key] = "${r.key}: ${e.message}"
+                        continue
+                    }
+                    val error = importDocument(broker, kind, text)
+                    if (error != null) errors[r.key] = error else if (kind != "holdings") saveDocument(store, broker, kind, text)
+                }
+            }
+        }
+        return errors
+    }
+
+    private fun applyFill(r: Record, local: Fill?) {
+        if (local != null) journal.delete(local.id, keepTombstone = false)
+        val d = r.data
+        if (d == null) {
+            tombstones.add(r.key, now())
+            return
+        }
+        tombstones.remove(r.key)
+        journal.record(
+            d.getValue("symbol"), d.getValue("side"), d.getValue("amount").toDouble(), d.getValue("price").toDouble(), d.getValue("time").toLong(),
+            fee = d.getValue("fee").toDouble(), mode = d.getValue("mode"), broker = d.getValue("broker"), bot = d.getValue("bot"),
+            orderId = d.getValue("order_id"), status = d.getValue("status"), note = d.getValue("note"), tags = d.getValue("tags"),
+        )
+    }
+}
+
+private val BROKER_TITLES = mapOf("scalable" to "Scalable Capital", "traderepublic" to "Trade Republic")
+
+/** One line for the preview: `buy 2 SAP.DE · 2026-03-02`, `Scalable Capital trades file` (the desktop's `describe`). */
+fun describe(r: Record): String {
+    if (r.key.startsWith("doc:")) {
+        val (_, broker, kind) = r.key.split(':', limit = 3)
+        return "${BROKER_TITLES[broker] ?: broker} $kind file"
+    }
+    val d = r.data ?: return "a deleted trade"
+    val amount = d["amount"]?.toDoubleOrNull()?.let { io.github.damarxrider.tradebot.account.plainNumber(it) } ?: d["amount"]
+    val day = d["time"]?.toLongOrNull()?.let { io.github.damarxrider.tradebot.data.Day.ofMillis(it).toString() }.orEmpty()
+    return "${d["side"]} $amount ${d["symbol"]} · $day"
+}
+
+/** How the phone's and the computer's versions of one record differ, for a conflict. */
+fun differences(phone: Record, desktop: Record): List<String> {
+    val a = phone.data
+    val b = desktop.data
+    if (a == null) return listOf("deleted on this phone, changed on the computer")
+    if (b == null) return listOf("changed on this phone, deleted on the computer")
+    if (phone.key.startsWith("doc:")) return listOf("a different file on each side")
+    return (a.keys + b.keys).filter { a[it] != b[it] }.sorted().map { k ->
+        val label = k.replace('_', ' ')
+        "$label: “${a[k].orEmpty()}” here, “${b[k].orEmpty()}” on the computer"
+    }
+}
