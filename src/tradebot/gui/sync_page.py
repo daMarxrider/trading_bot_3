@@ -76,10 +76,11 @@ class SyncPage(QWidget):
         self.devices_lay = QVBoxLayout(self.devices_box)
         lay.addWidget(self.devices_box)
         lay.addWidget(QLabel(
-            "A sync exchanges the Journal's trades and the broker files set under Integrations "
-            "(holdings, trades and Scalable's transactions), compressed and encrypted, over your "
-            "own network only. No keys, passwords or settings. Both devices ask before anything "
-            "is written.", objectName="Muted", wordWrap=True))
+            "A sync exchanges the Journal's trades, the broker files set under Integrations, and "
+            "your setup: watchlists, wallets, alerts, portfolio targets and benchmark, chart "
+            "layouts and drawings, news sources. Compressed and encrypted, over your own network "
+            "only. Keys, passwords and this computer's look and layout stay here. Both devices "
+            "ask before anything is written.", objectName="Muted", wordWrap=True))
         lay.addStretch()
         self._list_devices()
 

@@ -53,9 +53,10 @@ internal fun SyncDevicesScreen(state: SyncDevicesState) {
     val colors = LocalTradebotColors.current
     var removing by remember { mutableStateOf<PairedDesktop?>(null) }
     Note(
-        "Syncs the Journal's trades and your broker files (holdings, trades, Scalable's transactions) with tradebot on your " +
-            "computer, compressed and encrypted, over your own network only. No keys, passwords or settings. Both devices ask " +
-            "before anything is written.",
+        "Syncs the Journal's trades, your broker files and your setup (watchlists, wallets, alerts, portfolio targets and " +
+            "benchmark, chart layouts and drawings, news sources) with tradebot on your computer, compressed and encrypted, " +
+            "over your own network only. Keys, passwords and this phone's look stay here. Both devices ask before anything " +
+            "is written.",
     )
     SubHeader("Paired computers")
     if (state.paired.isEmpty()) Note("None yet. Open Settings → Sync Devices on the computer, then add it here.")
