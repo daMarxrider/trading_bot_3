@@ -49,7 +49,7 @@ class YahooClient(
         val previous = meta?.get("chartPreviousClose").num() ?: meta?.get("previousClose").num()
         if (price == null) throw MarketDataException("$SOURCE: no quote for $symbol")
         val change = if (previous != null && previous > 0) (price / previous - 1) * 100 else Double.NaN
-        return Quote(symbol, price, change)
+        return Quote(symbol, price, change, source = "Yahoo", currency = meta?.str("currency").orEmpty())
     }
 
     suspend fun search(query: String, limit: Int = 12): List<SymbolInfo> {

@@ -60,7 +60,7 @@ class TradegateClient(private val http: HttpClient, private val base: String = "
             val ask = germanNumber(o["ask"])
             val price = germanNumber(o["last"])?.takeIf { it > 0 }
                 ?: if (bid != null && ask != null && bid > 0 && ask > 0) (bid + ask) / 2 else null
-            return price?.let { Quote(isin, it, germanNumber(o["delta"]) ?: Double.NaN) }
+            return price?.let { Quote(isin, it, germanNumber(o["delta"]) ?: Double.NaN, source = "Tradegate", currency = "EUR") }
         }
     }
 }

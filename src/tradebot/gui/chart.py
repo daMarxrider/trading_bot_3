@@ -571,7 +571,10 @@ class _PriceFormat:
 
 
 def _offline_note(df) -> str:
-    return " · offline: showing cached candles, they may be outdated" if df.attrs.get("offline") else ""
+    from tradebot.data.engine import source_note
+
+    offline = " · offline: showing cached candles, they may be outdated" if df.attrs.get("offline") else ""
+    return source_note(df) + offline
 
 
 def ohlc_buckets(x, o, h, l, c, i0: int, i1: int, k: int):

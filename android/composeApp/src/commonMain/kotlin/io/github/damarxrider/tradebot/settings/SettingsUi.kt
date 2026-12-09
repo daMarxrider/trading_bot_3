@@ -94,6 +94,8 @@ class SettingsDeps(
     /** Settings → "Check for updates at start" (#268); null where the app can't update itself. */
     val updates: io.github.damarxrider.tradebot.update.UpdateState? = null,
     val installer: io.github.damarxrider.tradebot.update.UpdateInstaller? = null,
+    /** Keys of the data sources (EODHD, #273); null: the Keys page shows the brokers only. */
+    val dataKeys: io.github.damarxrider.tradebot.data.DataKeys? = null,
 )
 
 /** Settings as a full screen over the shell (mockup "Settings" A), each row opening its sub-screen. */
@@ -106,7 +108,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
     val title = when (screen) {
         SettingsPage.Main -> "Settings"
         SettingsPage.Theme -> "Theme"
-        SettingsPage.Keys -> "Broker API keys"
+        SettingsPage.Keys -> "API keys"
         SettingsPage.News -> "News feeds"
         SettingsPage.Cache -> "Cached data"
         SettingsPage.Notifications -> "Notifications"
@@ -178,7 +180,8 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
     val custom = settings.customFeeds.size
     val cacheBytes = settings.cacheUsage().sumOf { it.third }
     Row(TbIcons.Palette, "Theme", themeName, { settings.screen = SettingsPage.Theme }, { Chevron() })
-    Row(TbIcons.Key, "Broker API keys", if (brokers.isEmpty()) "None yet · stored in the Android Keystore" else brokers.joinToString { it.title } + " · stored in the Android Keystore", { settings.screen = SettingsPage.Keys }, { Chevron() })
+    val keyNames = brokers.map { it.title } + listOfNotNull(deps.dataKeys?.eodhd?.let { "EODHD" })
+    Row(TbIcons.Key, "API keys", if (keyNames.isEmpty()) "None yet · stored in the Android Keystore" else keyNames.joinToString() + " · stored in the Android Keystore", { settings.screen = SettingsPage.Keys }, { Chevron() })
     Row(TbIcons.News, "News feeds", "${settings.newsSources.size} on" + if (custom > 0) " · $custom of your own" else "", { settings.screen = SettingsPage.News }, { Chevron() })
     Row(TbIcons.Database, "Cached data", formatBytes(cacheBytes) + " on this device", { settings.screen = SettingsPage.Cache }, { Chevron() })
     Row(TbIcons.Bell, "Notifications", if (deps.delivery.allowed) "Alerts and evolve runs" else "Off: alerts can't reach you", { settings.screen = SettingsPage.Notifications }, { Chevron() })
@@ -306,8 +309,38 @@ private fun KeysScreen(deps: SettingsDeps) {
             if (open == kind) KeyForm(kind, deps) { revision++ }
         }
     }
-    Note("Keys stay on this device, encrypted with the Android Keystore. tradebot never sends them anywhere except to the broker they belong to.")
     Note("Scalable Capital and Trade Republic have no trading API: add their holdings in Portfolio instead.")
+    deps.dataKeys?.let { DataKeysSection(it) }
+    Note("Keys stay on this device, encrypted with the Android Keystore. tradebot never sends them anywhere except to the service they belong to.")
+}
+
+/** Market data keys (#273): EODHD, the second source for stocks and the one for securities known only by ISIN. */
+@Composable
+private fun DataKeysSection(keys: io.github.damarxrider.tradebot.data.DataKeys) {
+    val colors = LocalTradebotColors.current
+    var saved by remember { mutableStateOf(keys.eodhd) }
+    var value by remember { mutableStateOf("") }
+    SubHeader("Market data")
+    Note("EODHD: daily prices when Yahoo has none, and charts for holdings known only by their ISIN. A free key at eodhd.com allows 20 requests a day, for personal use.")
+    OutlinedTextField(
+        value = value,
+        onValueChange = { value = it.trim() },
+        label = { Text("EODHD API key") },
+        supportingText = saved?.let { k -> { Text("Saved: ${maskKey(k)}") } },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    )
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        if (saved != null) {
+            Tip("Deletes the EODHD key from this phone. Prices then come from Yahoo only.") {
+                TextButton(onClick = { keys.eodhd = null; saved = null }) { Text("Remove", color = colors.down) }
+            }
+        }
+        Tip("Saves the key in the Android Keystore. It is used from the next price or chart request.") {
+            Button(enabled = value.isNotEmpty(), onClick = { keys.eodhd = value; saved = keys.eodhd; value = "" }) { Text("Save") }
+        }
+    }
 }
 
 @Composable

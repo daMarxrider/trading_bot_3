@@ -18,12 +18,18 @@ cached series and asks the providers only for what's missing, plus the last two 
 newest may have been incomplete; the one before shows whether a stock's history was split- or
 dividend-adjusted since, which makes the engine fetch it again in full). Offline, the cached candles are
 returned with ``df.attrs["offline"] = True``.
+
+Every candle remembers which provider it came from (#273), also on disk. ``df.attrs["sources"]`` names them,
+most candles first. Where a provider's candles meet another provider's, the engine asks for a few candles of
+overlap and compares the closes: a median difference above :data:`DISAGREE` (a listing in another currency,
+a wrong mapping) is logged and listed in ``df.attrs["disagree"]`` rather than stitched over silently.
 """
 
 from __future__ import annotations
 
 import logging
 import time
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -36,6 +42,7 @@ from tradebot.data.providers import (
     BaseDataProvider,
     CCXTDataProvider,
     DataUnavailable,
+    EODHDProvider,
     FMPProvider,
     YFinanceProvider,
 )
@@ -44,17 +51,20 @@ log = logging.getLogger(__name__)
 MAX_BAR_ROUNDS = 6  #: widening steps for a ``bars=N`` request before settling for what exists
 ADJUSTED = 0.005  #: a re-fetched complete candle differing from the cached one by more: history was adjusted
 FRESH_FOR = 60.0  #: seconds a series counts as just refreshed, so its last candles aren't fetched again
+OVERLAP = 3  #: candles asked for beyond a gap where another provider's candles begin, to compare the two
+DISAGREE = 0.02  #: median relative difference of the overlapping closes above which two sources disagree
 
 
 def default_providers() -> list[BaseDataProvider]:
-    """Preference order: exchanges first for crypto, then Yahoo, then keyed APIs (skipped without a key)."""
+    """Preference order: exchanges first for crypto, then Yahoo, then keyed APIs (skipped without a key):
+    EODHD first of them, as it also knows the European listings and securities known only by ISIN."""
     providers: list[BaseDataProvider] = []
     for exchange_id in ("binance", "kucoin", "kraken"):
         try:
             providers.append(CCXTDataProvider(exchange_id))
         except Exception as exc:  # pragma: no cover - ccxt missing/broken
             log.debug("ccxt %s unavailable: %s", exchange_id, exc)
-    providers += [YFinanceProvider(), AlphaVantageProvider(), FMPProvider()]
+    providers += [YFinanceProvider(), EODHDProvider(), AlphaVantageProvider(), FMPProvider()]
     return providers
 
 
@@ -130,6 +140,8 @@ class MarketDataEngine:
                 log.info("%s: %d of %d candles dropped, the legs don't share these timestamps",
                          symbol, longest - common, longest)
             spread.attrs["offline"] = bool(a.attrs.get("offline") or b.attrs.get("offline"))
+            spread.attrs["sources"] = list(dict.fromkeys(a.attrs.get("sources", []) + b.attrs.get("sources", [])))
+            spread.attrs["disagree"] = a.attrs.get("disagree", []) + b.attrs.get("disagree", [])
             return spread
         step = to_timedelta(timeframe)
         end = _utc(end) if end is not None else pd.Timestamp.now(tz="UTC")
@@ -143,24 +155,31 @@ class MarketDataEngine:
 
         stored = self.disk.load(symbol, timeframe) if self.disk else None
         cached, listed = stored if stored is not None else (None, None)
+        cached_origin = self.disk.origin(symbol, timeframe, cached) if cached is not None else None
         fresh = time.monotonic() - self._refreshed.get((symbol, timeframe), -FRESH_FOR) < FRESH_FOR
-        result, errors, fetched = self._fetch(symbol, timeframe, asset_class, start, end, step, cached, listed, fresh)
+        fetch = self._fetch(symbol, timeframe, asset_class, start, end, step, cached, cached_origin, listed, fresh)
+        result, errors, fetched = fetch.candles, fetch.errors, fetch.fetched
         if cached is not None and _adjusted(cached, result):
             log.info("%s %s history changed (split or dividend adjustment): fetching it again", symbol, timeframe)
-            cached = listed = None
-            result, errors, fetched = self._fetch(symbol, timeframe, asset_class, start, end, step, None, None, False)
+            cached = listed = cached_origin = None
+            fetch = self._fetch(symbol, timeframe, asset_class, start, end, step, None, None, None, False)
+            result, errors, fetched = fetch.candles, fetch.errors, fetch.fetched
+        origin = fetch.origin
         if errors and cached is not None:  # offline or failing: fill in what the cache has
             part = cached[(cached.index >= start) & (cached.index < end)]
             result = part if result is None else result.combine_first(part)
+            origin = _merge_origin(origin, cached_origin, result.index)
         if result is None or result.empty:
             raise DataUnavailable(f"no data for {symbol} {timeframe}: " + "; ".join(errors or ["no provider"]))
         if self.disk is not None and fetched:
-            self._store(symbol, timeframe, result, cached, listed, start, step, errors)
+            self._store(symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors)
             if not errors and end - result.index[-1] <= _slack(step):
                 self._refreshed[symbol, timeframe] = time.monotonic()
+        result = result.copy()
         if errors and cached is not None:
-            result = result.copy()
             result.attrs["offline"] = True
+        result.attrs["sources"] = _sources(origin, result.index)
+        result.attrs["disagree"] = fetch.disagree
         if self._cache is not None and not errors:
             self._cache[key] = result
         return result
@@ -209,16 +228,20 @@ class MarketDataEngine:
             out[col] = b[col] * rate * fb / fa
         return out
 
-    def _fetch(self, symbol, timeframe, asset_class, start, end, step, cached, listed, fresh):
-        """``(candles, errors, fetched)`` for ``[start, end)``: the cached candles except the last two (all of
-        them if ``fresh``: just refreshed), plus the missing head and tail from the providers. Not before
-        ``listed``, where the history begins."""
+    def _fetch(self, symbol, timeframe, asset_class, start, end, step, cached, cached_origin, listed,
+               fresh) -> _Fetched:
+        """The candles for ``[start, end)``: the cached ones except the last two (all of them if ``fresh``: just
+        refreshed), plus the missing head and tail from the providers. Not before ``listed``, where the history
+        begins. With each candle's provider, and where two providers disagree."""
         result: pd.DataFrame | None = None
+        origin: pd.Series | None = None
+        disagree: list[tuple[str, str, float]] = []
         refresh_from = None  # where the re-fetched last two cached candles start, if the request covers them
         if cached is not None and len(cached) > 2:
             known = cached if fresh else cached.iloc[:-2]
             known = known[(known.index >= start) & (known.index < end)]
             result = known if not known.empty else None
+            origin = _merge_origin(None, cached_origin, known.index) if result is not None else None
             if not fresh and start <= cached.index[-2] < end:
                 refresh_from = cached.index[-2]
         fetch_from = max(start, listed) if listed is not None else start
@@ -236,6 +259,13 @@ class MarketDataEngine:
             limit = provider.history_limit(timeframe)
             earliest = pd.Timestamp.now(tz="UTC") - limit if limit is not None else None
             for gap_start, gap_end in gaps:
+                # where another provider's candles begin, a few of them again, to compare the two
+                neighbour = _neighbour(result, origin, gap_start, gap_end)
+                if neighbour is not None and neighbour != provider.name:
+                    if result.index[0] >= gap_end:
+                        gap_end = gap_end + OVERLAP * step
+                    else:
+                        gap_start = gap_start - OVERLAP * step
                 if earliest is not None:  # ask only for what the provider can serve, instead of failing
                     if gap_end <= earliest:
                         continue
@@ -249,11 +279,18 @@ class MarketDataEngine:
                 part = part[(part.index >= start) & (part.index < end)]
                 if not part.empty:
                     fetched = True
+                    if neighbour is not None and neighbour != provider.name:
+                        gap = _difference(result, part)
+                        if gap is not None and gap > DISAGREE:
+                            disagree.append((provider.name, neighbour, gap))
+                            log.warning("%s %s: %s and %s differ by %.1f%% where they meet", symbol, timeframe,
+                                        provider.name, neighbour, 100 * gap)
                     # earlier providers win on overlapping bars
                     result = part if result is None else result.combine_first(part)
-        return result, errors, fetched
+                    origin = _merge_origin(origin, pd.Series(provider.name, index=part.index), result.index)
+        return _Fetched(result, errors, fetched, origin, disagree)
 
-    def _store(self, symbol, timeframe, result, cached, listed, start, step, errors):
+    def _store(self, symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors):
         """Merge new candles into the cached series. The series stays one contiguous run: new candles that
         don't touch it replace it, so a hole in the middle never needs filling."""
         series = result
@@ -261,11 +298,12 @@ class MarketDataEngine:
         if cached is not None and not cached.empty and (
                 result.index[0] <= cached.index[-1] + slack and result.index[-1] >= cached.index[0] - slack):
             series = result.combine_first(cached)  # new candles win
+            origin = _merge_origin(origin, cached_origin, series.index)
         else:
             listed = None
         if not errors and result.index[0] - start > slack:  # asked for older candles, none exist
             listed = result.index[0] if listed is None else min(listed, result.index[0])
-        self.disk.save(symbol, timeframe, series, listed)
+        self.disk.save(symbol, timeframe, series, listed, origin=origin)
 
     def _last_bars(self, symbol, timeframe, bars, end, asset_class) -> pd.DataFrame:
         step = to_timedelta(timeframe)
@@ -294,6 +332,72 @@ class MarketDataEngine:
 
     def latest_price(self, symbol: str) -> float:
         return float(self.get_ohlc(symbol, "1d", start=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=10))["close"].iloc[-1])
+
+
+class _Fetched(NamedTuple):
+    candles: pd.DataFrame | None
+    errors: list[str]
+    fetched: bool  #: whether any provider answered with candles
+    origin: pd.Series | None  #: the provider of each candle ("" where unknown: cached by an older version)
+    disagree: list[tuple[str, str, float]]  #: (provider, the other provider, median difference of the closes)
+
+
+def _merge_origin(origin: pd.Series | None, other: pd.Series | None, index: pd.Index) -> pd.Series:
+    """Each candle's provider on ``index``: ``origin`` first, else ``other``, else unknown ("")."""
+    out = pd.Series("", index=index, dtype=object)
+    for src in (other, origin):  # origin last, so it wins
+        if src is not None:
+            known = src[src.index.isin(index) & (src != "")]
+            out.loc[known.index] = known
+    return out
+
+
+def _sources(origin: pd.Series | None, index: pd.Index) -> list[str]:
+    """The providers of the candles on ``index``, most candles first."""
+    if origin is None:
+        return []
+    names = origin[origin.index.isin(index) & (origin != "")]
+    return list(names.value_counts().index)
+
+
+def _neighbour(result: pd.DataFrame | None, origin: pd.Series | None, gap_start, gap_end) -> str | None:
+    """The provider of the candle next to a head or tail gap (None: no candles yet, or unknown)."""
+    if result is None or result.empty or origin is None:
+        return None
+    t = result.index[0] if result.index[0] >= gap_end else result.index[-1]
+    name = origin.get(t, "")
+    return name or None
+
+
+def _difference(a: pd.DataFrame, b: pd.DataFrame) -> float | None:
+    """Median relative difference of the closes both frames have (None: no common candle)."""
+    common = a.index.intersection(b.index)
+    if common.empty:
+        return None
+    ca, cb = a.loc[common, "close"], b.loc[common, "close"]
+    ok = (ca > 0) & (cb > 0)
+    return float((cb[ok] / ca[ok] - 1).abs().median()) if ok.any() else None
+
+
+#: provider -> the name the apps show
+SOURCE_NAMES = {"yfinance": "Yahoo", "eodhd": "EODHD", "alphavantage": "Alpha Vantage", "fmp": "FMP"}
+
+
+def source_name(provider: str) -> str:
+    """``ccxt:binance`` -> ``Binance``, ``yfinance`` -> ``Yahoo``."""
+    if provider.startswith("ccxt:"):
+        return provider[5:].capitalize()
+    return SOURCE_NAMES.get(provider, provider)
+
+
+def source_note(df: pd.DataFrame) -> str:
+    """Where a frame's candles came from, for a status line: `` · data: Binance + Yahoo``, and where two sources
+    disagree, by how much."""
+    names = [source_name(p) for p in df.attrs.get("sources", [])]
+    note = f" · data: {' + '.join(names)}" if names else ""
+    for a, b, gap in df.attrs.get("disagree", []):
+        note += f" · {source_name(a)} and {source_name(b)} differ by {gap:.1%} where they meet, check the chart"
+    return note
 
 
 def ratio_ohlc(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:

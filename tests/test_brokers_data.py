@@ -15,6 +15,7 @@ from tradebot.brokers.stocks import ScalableCapitalBroker
 from tradebot.core.models import ExecutionMode, OrderStatus, OrderType, Side
 from tradebot.core.registry import load_plugins
 from tradebot.data import DataUnavailable, MarketDataEngine
+from tradebot.data.engine import OVERLAP, source_note
 from tradebot.data.providers import BaseDataProvider, CCXTDataProvider, YFinanceProvider
 from tradebot.core.models import AssetClass
 
@@ -133,8 +134,40 @@ def test_engine_fills_missing_history_from_next_provider():
     df = eng.get_ohlc("BTC/USDT", "1d", start=full.index[0], end=full.index[-1] + pd.Timedelta(days=1))
     assert len(df) == 300
     pd.testing.assert_frame_equal(df, full, check_freq=False)
-    # archive was only asked for the head gap
-    assert archive.calls == [(full.index[0], recent.index[0])]
+    # archive was only asked for the head gap, and a few candles beyond it to compare the two sources
+    assert archive.calls == [(full.index[0], recent.index[0] + OVERLAP * pd.Timedelta(days=1))]
+    assert df.attrs["sources"] == ["archive", "exchange"]  # most candles first
+    assert df.attrs["disagree"] == []
+
+
+def test_engine_flags_sources_that_disagree_where_they_meet(caplog):
+    full = make_ohlc(300)
+    other_currency = full.copy()
+    other_currency[["open", "high", "low", "close"]] *= 1.1  # e.g. a USD line stitched to a EUR one
+    exchange = FakeProvider("exchange", full.iloc[200:])
+    archive = FakeProvider("archive", other_currency)
+    df = MarketDataEngine([exchange, archive]).get_ohlc("X", "1d", start=full.index[0],
+                                                       end=full.index[-1] + pd.Timedelta(days=1))
+    (a, b, gap), = df.attrs["disagree"]
+    assert (a, b, round(gap, 3)) == ("archive", "exchange", 0.1)
+    assert "differ by 10.0%" in caplog.text
+    assert df.loc[full.index[200:], "close"].equals(full["close"].iloc[200:])  # the preferred source still wins
+
+
+def test_source_note_names_the_sources_and_any_disagreement():
+    df = make_ohlc(3)
+    df.attrs = {"sources": ["ccxt:binance", "yfinance"], "disagree": [("eodhd", "yfinance", 0.041)]}
+    assert source_note(df) == (" · data: Binance + Yahoo · EODHD and Yahoo differ by 4.1% where they meet,"
+                               " check the chart")
+    assert source_note(make_ohlc(3)) == ""
+
+
+def test_one_source_is_asked_for_no_overlap():
+    full = make_ohlc(300)
+    only = FakeProvider("only", full)
+    df = MarketDataEngine([only]).get_ohlc("X", "1d", start=full.index[0], end=full.index[-1] + pd.Timedelta(days=1))
+    assert only.calls == [(full.index[0], full.index[-1] + pd.Timedelta(days=1))]
+    assert df.attrs["sources"] == ["only"]
 
 
 def test_engine_raises_when_no_data():

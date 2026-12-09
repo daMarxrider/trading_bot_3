@@ -193,11 +193,22 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                     }
                 }
                 SymbolName(PortfolioState.holdingSymbol(h), Modifier.weight(1f).padding(horizontal = 12.dp), ticker = ticker)
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(money(h.value), color = colors.text, style = type.listPrice)
-                    if (h.changePercent != null) ChangeText(h.changePercent, decimals = 2, style = type.secondary) else Text("–", color = colors.muted, style = type.secondary)
+                // where the price came from (#273): in the tooltip, so the row stays as dense as it was
+                val origin = if (h.source.isEmpty()) "" else "Price from ${h.source}." + (h.disagree?.let { " Sources disagree: $it." } ?: "")
+                Tip(origin.ifEmpty { "The holding's value at the last price." }) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(money(h.value), color = if (h.disagree != null) colors.warn else colors.text, style = type.listPrice)
+                        if (h.changePercent != null) ChangeText(h.changePercent, decimals = 2, style = type.secondary) else Text("–", color = colors.muted, style = type.secondary)
+                    }
                 }
             }
+        }
+        val disagree = state.shown.filter { it.disagree != null }
+        if (disagree.isNotEmpty()) {
+            Text(
+                "Prices disagree for ${disagree.joinToString { "${it.symbol} (${it.disagree})" }}. The value uses the first.",
+                Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.warn, style = type.label,
+            )
         }
         if (state.shownCash > 0) {
             // money from sold securities waiting on the account (#309): a line like a holding, with no chart to open

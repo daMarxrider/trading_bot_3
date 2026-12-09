@@ -5,7 +5,10 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.UserAgent
 
-/** Public market data, fetched on the phone itself (no API keys). Every call may throw [MarketDataException]. */
+/**
+ * Market data fetched on the phone itself: public sources, plus EODHD with the user's own key (#273). Every call may
+ * throw [MarketDataException].
+ */
 interface MarketData {
     /** Recent candles of [symbol], oldest first. */
     suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle>
@@ -54,8 +57,8 @@ fun createHttpClient(): HttpClient = HttpClient {
 }
 
 /** The app's market data: the public sources behind an in-memory cache. */
-fun createMarketData(http: HttpClient): MarketData =
-    CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http), figi = OpenFigiClient(http)))
+fun createMarketData(http: HttpClient, eodhdKey: () -> String? = { null }): MarketData =
+    CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http), figi = OpenFigiClient(http), eodhd = EodhdClient(http, eodhdKey)))
 
 /**
  * [shown] with [latest] merged in (desktop `merge_candle`, for whole candles): a candle at a time already shown

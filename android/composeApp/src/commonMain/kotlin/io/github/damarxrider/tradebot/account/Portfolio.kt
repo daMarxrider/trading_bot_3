@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.data.Quote
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /*
  * Portfolio valuation, allocation and dividend metrics (desktop src/tradebot/portfolio.py), and the holdings files of
@@ -61,6 +63,10 @@ data class Holding(
     val isin: String = "",
     /** [KINDS]: stock, etf or crypto. */
     val kind: String = if (assetClass == AssetClass.Crypto) "crypto" else "stock",
+    /** Where [price] came from ("Tradegate", "Yahoo"), "" when unknown (#273). */
+    val source: String = "",
+    /** Set when a second source's price differs by more than [DISAGREE]: what each said. */
+    val disagree: String? = null,
 ) {
     val value: Double get() = quantity * price
     val cost: Double? get() = avgCost?.takeIf { it != 0.0 }?.let { quantity * it }
@@ -96,6 +102,31 @@ class PortfolioSummary(val holdings: List<Holding>, val cash: Double = 0.0) {
     }
 }
 
+/** Relative difference of two sources' prices for one security above which the portfolio says so (desktop `DISAGREE`). */
+const val DISAGREE = 0.02
+
+/** The price a holding takes when [byIsin] and [byTicker] may both quote it, and whether they disagree. */
+class PriceChoice(val quote: Quote, val disagree: String?)
+
+/**
+ * Of two quotes for one security (#273), the one in [currency] (the position's: euros where the broker books by ISIN),
+ * [byIsin] first on a tie; flagged when both are in that currency and differ by more than [DISAGREE]. A quote of
+ * unknown currency is never compared: a gap could be an exchange rate.
+ */
+fun choosePrice(byIsin: Quote?, byTicker: Quote?, currency: String = BASE_CURRENCY): PriceChoice? {
+    val quotes = listOfNotNull(byIsin, byTicker)
+    val chosen = quotes.firstOrNull { it.currency.equals(currency, ignoreCase = true) } ?: quotes.firstOrNull() ?: return null
+    val other = quotes.firstOrNull { it !== chosen }
+    val comparable = other != null && quotes.all { it.currency.equals(currency, ignoreCase = true) } && chosen.price > 0 && other.price > 0
+    val gap = if (comparable) abs(other!!.price / chosen.price - 1) else 0.0
+    val note = if (gap > DISAGREE) "${chosen.source} ${formatPrice(chosen.price)} vs ${other!!.source} ${formatPrice(other.price)}, ${formatPercent(gap)} apart" else null
+    return PriceChoice(chosen, note)
+}
+
+private fun formatPrice(p: Double): String = ((p * 100).roundToLong() / 100.0).toString().let { if ('.' in it && it.substringAfter('.').length == 1) it + "0" else it }
+
+private fun formatPercent(f: Double): String = "${(f * 1000).roundToLong() / 10.0}%"
+
 /** Exchange balances report bare assets (`BTC`); price them against USDT (desktop `price_symbol`). */
 fun priceSymbol(p: Position): String = if (p.assetClass == AssetClass.Crypto && '/' !in p.symbol) "${p.symbol}/USDT" else p.symbol
 
@@ -108,6 +139,8 @@ suspend fun buildPortfolio(
     price: suspend (String) -> Pair<Double, Double?>,
     dividends: suspend (String) -> DividendInfo = { DividendInfo() },
     describe: (suspend (String) -> Pair<String, String>)? = null,
+    /** A price symbol's source and, if sources disagree, what each said (#273). */
+    origin: (String) -> Pair<String, String?> = { "" to null },
 ): Pair<PortfolioSummary, Map<String, String>> {
     val holdings = mutableListOf<Holding>()
     val missing = LinkedHashMap<String, String>()
@@ -124,7 +157,8 @@ suspend fun buildPortfolio(
         val div = if (pos.assetClass == AssetClass.Stock) runCatching { dividends(pos.symbol) }.getOrDefault(DividendInfo()) else DividendInfo()
         // (quote type, name) tells ETFs from stocks (#285); without it a stock holding counts as a stock
         val (quoteType, name) = if (describe != null && pos.assetClass == AssetClass.Stock) runCatching { describe(pos.symbol) }.getOrDefault("" to "") else "" to ""
-        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin, securityKind(pos.assetClass, quoteType, name))
+        val (source, disagree) = if (pos.symbol in STABLECOINS) "" to null else origin(sym)
+        holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin, securityKind(pos.assetClass, quoteType, name), source, disagree)
     }
     return PortfolioSummary(holdings) to missing
 }

@@ -64,6 +64,24 @@ def test_round_trip_keeps_candles_unit_and_listing(disk):
     assert disk.load("ETH/USDT", "1d") is None
 
 
+def test_each_candles_source_is_kept(disk):
+    df = daily(4)
+    origin = pd.Series(["yfinance", "yfinance", "ccxt:binance", ""], index=df.index)
+    disk.save("BTC/USDT", "1d", df, origin=origin)
+    out, _ = disk.load("BTC/USDT", "1d")
+    pd.testing.assert_series_equal(disk.origin("BTC/USDT", "1d", out), origin, check_dtype=False, check_freq=False)
+    disk.save("OLD", "1d", df)  # as a version before #273 wrote it
+    assert disk.origin("OLD", "1d", disk.load("OLD", "1d")[0]) is None
+
+
+def test_the_sources_survive_a_restart(disk):
+    provider = Provider(daily())
+    engine(provider, disk).get_ohlc("X", "1d", bars=100)
+    provider.down = True
+    out = engine(provider, disk).get_ohlc("X", "1d", bars=100)  # all from the disk
+    assert out.attrs["sources"] == ["fake"] and out.attrs["offline"] is True
+
+
 def test_corrupt_file_is_dropped(disk):
     path = disk.path("X", "1d")
     path.parent.mkdir(parents=True)
