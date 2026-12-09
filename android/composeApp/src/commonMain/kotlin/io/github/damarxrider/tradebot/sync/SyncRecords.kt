@@ -225,3 +225,30 @@ class PhoneSide(
         )
     }
 }
+
+private val BROKER_TITLES = mapOf("scalable" to "Scalable Capital", "traderepublic" to "Trade Republic")
+
+/** One line for the preview: `buy 2 SAP.DE · 2026-03-02`, `Scalable Capital trades file` (the desktop's `describe`). */
+fun describe(r: Record): String {
+    if (r.key.startsWith("doc:")) {
+        val (_, broker, kind) = r.key.split(':', limit = 3)
+        return "${BROKER_TITLES[broker] ?: broker} $kind file"
+    }
+    val d = r.data ?: return "a deleted trade"
+    val amount = d["amount"]?.toDoubleOrNull()?.let { io.github.damarxrider.tradebot.account.plainNumber(it) } ?: d["amount"]
+    val day = d["time"]?.toLongOrNull()?.let { io.github.damarxrider.tradebot.data.Day.ofMillis(it).toString() }.orEmpty()
+    return "${d["side"]} $amount ${d["symbol"]} · $day"
+}
+
+/** How the phone's and the computer's versions of one record differ, for a conflict. */
+fun differences(phone: Record, desktop: Record): List<String> {
+    val a = phone.data
+    val b = desktop.data
+    if (a == null) return listOf("deleted on this phone, changed on the computer")
+    if (b == null) return listOf("changed on this phone, deleted on the computer")
+    if (phone.key.startsWith("doc:")) return listOf("a different file on each side")
+    return (a.keys + b.keys).filter { a[it] != b[it] }.sorted().map { k ->
+        val label = k.replace('_', ' ')
+        "$label: “${a[k].orEmpty()}” here, “${b[k].orEmpty()}” on the computer"
+    }
+}

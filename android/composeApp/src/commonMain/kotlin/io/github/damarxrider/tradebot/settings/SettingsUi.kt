@@ -96,6 +96,8 @@ class SettingsDeps(
     val installer: io.github.damarxrider.tradebot.update.UpdateInstaller? = null,
     /** Keys of the data sources (EODHD, #273); null: the Keys page shows the brokers only. */
     val dataKeys: io.github.damarxrider.tradebot.data.DataKeys? = null,
+    /** Settings → Sync Devices (#336); null: not offered. */
+    val sync: io.github.damarxrider.tradebot.sync.SyncDevicesState? = null,
 )
 
 /** Settings as a full screen over the shell (mockup "Settings" A), each row opening its sub-screen. */
@@ -113,6 +115,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
         SettingsPage.Cache -> "Cached data"
         SettingsPage.Notifications -> "Notifications"
         SettingsPage.LiveTrading -> "Live trading"
+        SettingsPage.Sync -> "Sync Devices"
         SettingsPage.Glossary -> "Glossary"
         SettingsPage.About -> "About"
     }
@@ -128,6 +131,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
                     SettingsPage.Cache -> CacheScreen(settings, deps)
                     SettingsPage.Notifications -> NotificationsScreen(deps.delivery)
                     SettingsPage.LiveTrading -> LiveTradingScreen(settings)
+                    SettingsPage.Sync -> deps.sync?.let { SyncDevicesScreen(it) }
                     SettingsPage.Glossary -> GlossaryScreen()
                     SettingsPage.About -> AboutScreen()
                 }
@@ -137,7 +141,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
 }
 
 @Composable
-private fun Row(icon: ImageVector?, title: String, summary: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+internal fun Row(icon: ImageVector?, title: String, summary: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     Row(
@@ -165,7 +169,7 @@ private fun SwitchRow(
     }
 
 @Composable
-private fun Note(text: String, color: Color = LocalTradebotColors.current.muted) =
+internal fun Note(text: String, color: Color = LocalTradebotColors.current.muted) =
     Text(text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = color, style = LocalTradebotType.current.secondary)
 
 @Composable
@@ -190,6 +194,14 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         settings.riskAccepted?.let { "Risk notice accepted ${formatTime(it, TimeStyle.Date)}" } ?: "Risk notice not accepted yet",
         { settings.screen = SettingsPage.LiveTrading }, { Chevron() },
     )
+    deps.sync?.let { sync ->
+        val names = sync.paired.map { it.name }
+        Row(
+            TbIcons.Devices, "Sync Devices",
+            if (names.isEmpty()) "Sync the portfolio with tradebot on your computer" else "Paired with " + names.joinToString(),
+            { settings.screen = SettingsPage.Sync }, { Chevron() },
+        )
+    }
     io.github.damarxrider.tradebot.rememberPinWidget()?.let { pin ->
         Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
     }
@@ -220,7 +232,7 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
 }
 
 @Composable
-private fun Chevron() = Icon(TbIcons.ChevronRight, null, Modifier.size(20.dp), tint = LocalTradebotColors.current.muted)
+internal fun Chevron() = Icon(TbIcons.ChevronRight, null, Modifier.size(20.dp), tint = LocalTradebotColors.current.muted)
 
 fun formatBytes(bytes: Long): String = when {
     bytes < 1024 -> "$bytes B"

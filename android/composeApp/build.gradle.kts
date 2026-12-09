@@ -34,6 +34,11 @@ kotlin {
             implementation(libs.ktor.client.okhttp)
             implementation(libs.androidx.work.runtime) // background alert checks (#234)
             implementation(libs.androidx.glance.appwidget) // the watchlist home-screen widget (#234)
+            // scanning the computer's QR code under Sync Devices (#336): the camera, and the decoder
+            implementation(libs.androidx.camera.camera2)
+            implementation(libs.androidx.camera.lifecycle)
+            implementation(libs.androidx.camera.view)
+            implementation(libs.zxing.core)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

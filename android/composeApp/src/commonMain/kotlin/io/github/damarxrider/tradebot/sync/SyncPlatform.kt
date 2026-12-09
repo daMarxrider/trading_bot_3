@@ -15,3 +15,13 @@ expect fun createPinnedHttpClient(pin: String?, seen: (String) -> Unit = {}): Ht
 
 /** Broadcasts the search on the LAN for [timeoutMs] and collects the desktops that answer. */
 expect suspend fun discoverDesktops(timeoutMs: Long = 2_500): List<FoundDesktop>
+
+/** This phone's name for the computer's list ("Google Pixel 8"). */
+expect fun deviceName(): String
+
+/**
+ * The camera, looking for a QR code: [onCode] gets the first one read; [onUnavailable] why there's no camera (the
+ * permission refused, none on the device), for the dialog to say.
+ */
+@androidx.compose.runtime.Composable
+expect fun QrScanner(onCode: (String) -> Unit, onUnavailable: (String) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier)

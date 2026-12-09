@@ -49,6 +49,7 @@ object TbIcons {
     val ChevronRight = icon("chevr", "M9 6l6 6-6 6")
     val Lock = icon("lock", "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3")
     val Key = icon("key", "M8 11a4 4 0 1 0 0 .1M11 13l9 8M16 18l2-2")
+    val Devices = icon("devices", "M3 5h12v9H3zM6 18h6M9 14v4M17 8h4v12h-4zM19 17h.01")
     val Database = icon("db", "M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3")
     val Refresh = icon("refresh", "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7")
     val Share = icon("share", "M12 4v12M7 9l5-5 5 5M5 14v6h14v-6")
