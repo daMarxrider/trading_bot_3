@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""The price of a holding on every day (#309): the quote converted to the account's currency, and
-for physically backed crypto products (ETPs) the option to price them by the coin itself.
+"""The price of a holding on every day (#309): the quote converted to the portfolio's currency
+(#347, Settings → Portfolio, euros by default), and for physically backed crypto products (ETPs)
+the option to price them by the coin itself.
 
-* :func:`to_base` turns a close series quoted in another currency (pence included) into euros
-  with the day's rate, never mixing units.
+* :func:`to_base` turns a close series quoted in another currency (pence included) into the
+  portfolio's currency with the day's rate, never mixing units. :class:`PriceRules` does the same
+  for single amounts, fills and cash, each from the currency it was booked in.
 * A physical crypto ETP holds a fixed amount of the coin per share, the *entitlement*, which the fee
   shrinks a little every day. The coin trades around the clock and has far more history than the
   product, so the product's value on a day the product did not trade (nights, weekends, before its
@@ -25,7 +27,9 @@ import pandas as pd
 
 from tradebot.portfolio_analytics import _daily, _day
 
-BASE = "EUR"
+BASE = "EUR"  #: the portfolio currency when none is set (the currency of the supported brokers)
+#: the currency a broker books trades, fees and cash in; an exchange books a pair in its quote
+ACCOUNT_CURRENCY = {"scalable": "EUR", "traderepublic": "EUR"}
 
 #: days of overlap the entitlement is the median over
 ENTITLEMENT_WINDOW = 30
@@ -83,16 +87,25 @@ def price_by_coin(product: pd.Series, coin: pd.Series) -> pd.Series | None:
     return derived
 
 
-def to_base(close: pd.Series, currency: str, rate: pd.Series | None = None) -> pd.Series | None:
-    """``close`` in euros. ``currency`` is Yahoo's code (``GBp`` is pence); ``rate`` the units of
-    that currency per euro on each day (Yahoo's ``EURUSD=X``), carried over weekends. A subunit is
-    divided into its unit first. None when the currency is not euro and no rate is given: the price
-    is then not used rather than guessed."""
-    if not currency or currency.upper() == BASE:
-        return close
+def unit_of(currency: str) -> tuple[str, float]:
+    """``(unit, divisor)``: Yahoo's ``GBp`` is ``("GBP", 100)``, a stablecoin counts as USD."""
+    from tradebot.data.currency import STABLECOINS
+
     unit, divisor = _SUBUNITS.get(currency, (currency.upper(), 1.0))
+    return ("USD" if unit in STABLECOINS else unit), divisor
+
+
+def to_base(close: pd.Series, currency: str, rate: pd.Series | None = None, base: str = BASE
+            ) -> pd.Series | None:
+    """``close`` in ``base``. ``currency`` is Yahoo's code (``GBp`` is pence); ``rate`` the units of
+    that currency per ``base`` unit on each day (Yahoo's ``EURUSD=X`` for euros), carried over
+    weekends. A subunit is divided into its unit first. None when the currency is not ``base`` and
+    no rate is given: the price is then not used rather than guessed."""
+    if not currency or currency.upper() == base:
+        return close
+    unit, divisor = unit_of(currency)
     c = _daily(close) / divisor
-    if unit == BASE:
+    if unit == base:
         return c
     if rate is None or not len(rate):
         return None
@@ -109,26 +122,102 @@ def mentions_coin(name: str) -> bool:
 
 @dataclass
 class PriceRules:
-    """How the closes of an analysis become euro prices, with a note per symbol where it mattered.
+    """How the closes, fills and cash of an analysis become prices in ``base``, the portfolio's
+    currency, with a note per symbol where it mattered.
 
-    ``currency_of(symbol)`` is the quote currency, ``fx(currency)`` its units per euro (None: no rate),
-    ``names`` the product names by symbol and ``by_coin`` the setting "Price crypto ETPs by the coin
-    itself" (off: every product by its own quote). ``notes`` fills as :meth:`apply` runs."""
+    ``currency_of(symbol)`` is the quote currency, ``fx(unit)`` its units per ``base`` unit (None:
+    no rate), ``names`` the product names by symbol and ``by_coin`` the setting "Price crypto ETPs
+    by the coin itself" (off: every product by its own quote). ``notes`` fills as :meth:`apply`
+    runs."""
 
     currency_of: Callable[[str], str] | None = None
     fx: Callable[[str], pd.Series | None] | None = None
     names: dict[str, str] = field(default_factory=dict)
     by_coin: bool = False
     notes: dict[str, str] = field(default_factory=dict)
+    base: str = BASE
+
+    def _rate(self, currency: str) -> pd.Series | None:
+        unit, _ = unit_of(currency)
+        return None if unit == self.base or not self.fx else self.fx(unit)
+
+    def quote_of(self, sym: str) -> str:
+        """The currency ``sym``'s prices are in: a pair's quote asset, a wallet token's euros
+        (:mod:`tradebot.wallets.service` prices them so), else its listing's."""
+        if "/" in sym:
+            return sym.split("/")[1].split(":")[0]
+        if sym.startswith("wallet:"):
+            return "EUR"
+        return self.currency_of(sym) if self.currency_of else ""
+
+    def booked_in(self, sym: str, broker: str = "") -> str:
+        """The currency a fill of ``sym`` at ``broker`` was paid in: a pair's quote asset, a wallet
+        token's euros (:mod:`tradebot.wallets.service` prices them so), the market's own currency
+        on the paper account (it trades at the quotes), else the broker account's currency."""
+        if "/" in sym or sym.startswith("wallet:"):
+            return self.quote_of(sym)
+        if broker == "paper":
+            return self.quote_of(sym) or BASE
+        return ACCOUNT_CURRENCY.get(broker, BASE)
+
+    def amount(self, value: float | None, currency: str, day=None) -> float | None:
+        """``value`` in ``currency`` as ``base`` on ``day`` (default: the latest rate); None when
+        there is no rate, rather than a guess."""
+        if value is None or not currency:
+            return value
+        unit, divisor = unit_of(currency)
+        value = value / divisor
+        if unit == self.base:
+            return value
+        rate = self._rate(unit)
+        if rate is None or not len(rate):
+            return None
+        r = _daily(rate)
+        if day is not None:
+            before = r[r.index <= _day(day)]
+            r = before if len(before) else r.iloc[:1]
+        return value / float(r.iloc[-1])
+
+    def fills(self, fills: list[dict]) -> list[dict]:
+        """The fills with price and fee in ``base`` at each fill's day; a fill whose currency has
+        no rate keeps its price and is named in :attr:`notes`."""
+        out = []
+        for f in fills:
+            cur = self.booked_in(f["symbol"], f.get("broker", ""))
+            px = self.amount(float(f["price"]), cur, f["time"])
+            if px is None:
+                self.notes[f["symbol"]] = f"booked in {cur} and no exchange rate: not converted"
+                out.append(f)
+                continue
+            fee = self.amount(float(f.get("fee") or 0.0), cur, f["time"]) or 0.0
+            out.append({**f, "price": px, "fee": fee})
+        return out
+
+    def cash(self, cash: list[dict] | None, currency: str = BASE) -> list[dict] | None:
+        """An export's cash ledger (booked in ``currency``) in ``base`` at each entry's day."""
+        if cash is None or unit_of(currency)[0] == self.base:
+            return cash
+        out = []
+        for c in cash:
+            amount = self.amount(float(c["amount"]), currency, c["time"])
+            out.append({**c, "amount": float(c["amount"]) if amount is None else amount})
+        return out
+
+    def plain(self, sym: str, close: pd.Series | None) -> pd.Series | None:
+        """``close`` of ``sym`` in ``base`` by its quote currency only (a benchmark)."""
+        if close is None or not len(close):
+            return close
+        cur = self.quote_of(sym)
+        return to_base(close, cur, self._rate(cur) if cur else None, self.base) if cur else close
 
     def apply(self, sym: str, close: pd.Series | None,
               load: Callable[[str], pd.Series | None]) -> pd.Series | None:
-        """The euro price series of ``sym`` from its raw ``close`` (``load`` gets other symbols)."""
+        """The price series of ``sym`` in ``base`` from its raw ``close`` (``load`` gets others)."""
         if close is None or not len(close):
             return close
-        cur = self.currency_of(sym) if self.currency_of else ""
-        if cur and cur != BASE:
-            converted = to_base(close, cur, self.fx(cur) if self.fx else None)
+        cur = self.quote_of(sym)
+        if cur and unit_of(cur)[0] != self.base:
+            converted = to_base(close, cur, self._rate(cur), self.base)
             if converted is None:
                 self.notes[sym] = f"quoted in {cur} and no exchange rate: valued at its trade price"
                 return None
@@ -136,7 +225,7 @@ class PriceRules:
         name = self.names.get(sym, "")
         if self.by_coin and mentions_coin(name):
             pair = underlying_coin(name)
-            coin = load(pair) if pair else None
+            coin = self.plain(pair, load(pair)) if pair else None
             derived = price_by_coin(close, coin) if coin is not None and len(coin) else None
             if derived is not None:
                 self.notes[sym] = f"priced by {pair} x entitlement"

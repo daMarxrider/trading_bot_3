@@ -6,6 +6,7 @@ Synthetic data, no network."""
 
 from datetime import date, datetime, timedelta
 
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
@@ -219,13 +220,10 @@ def _offline_cli(monkeypatch, snaps):
         def latest_price(self, symbol):
             return 50.0
 
-    real = portfolio.build_portfolio
     monkeypatch.setattr(data, "MarketDataEngine", Engine)
-    monkeypatch.setattr(
-        portfolio,
-        "build_portfolio",
-        lambda pos, price, **kw: real(pos, price, lambda s: DividendInfo(1.0, 0.9)),
-    )
+    monkeypatch.setattr(portfolio, "cached_dividends", lambda s: DividendInfo(1.0, 0.9))
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "EUR")  # offline
+    monkeypatch.setattr(portfolio, "yf_describe", lambda s: ("", ""))
     monkeypatch.setattr(
         fund, "load_many", lambda symbols, *a, **k: {s: snaps[s] for s in symbols if s in snaps}
     )
@@ -568,3 +566,28 @@ def test_the_history_command_reads_a_trades_file(config, tmp_path, monkeypatch):
     assert out.exit_code == 0, out.output
     assert "dividend history" in out.output
     assert "13.65" in out.output, "10 x 0.24 + 3 x 15 x 0.25 in 2024"
+
+
+def test_dividends_are_converted_into_the_portfolio_currency_at_their_own_dates():
+    # #347: paid on the pay date's rate, entitled on the ex-date's, upcoming at today's
+    from tradebot.ledger import Realisation
+    from tradebot.portfolio_account import realisations_in
+    from tradebot.portfolio_prices import PriceRules
+
+    rates = pd.Series([0.5, 0.8], index=pd.to_datetime(["2025-01-01", "2025-06-01"], utc=True))
+    rules = PriceRules(fx=lambda unit: rates if unit == "EUR" else None, base="USD")
+    paid = dv.Distribution(date(2025, 2, 1), "IE0001", "Fund", 8.0, 2.0, 0.0, "EUR")
+    entitled = dv.Entitlement(date(2025, 7, 1), "IE0001", "F", "Fund", 10, 0.8, "EUR")
+    soon = dv.Upcoming("F", 10, "EUR", dv.NextDividend(date(2025, 8, 1), None, 0.4, True))
+    unknown = dv.Upcoming("G", 5, "EUR", dv.NextDividend(date(2025, 8, 1), None, None, True))
+    yen = dv.Distribution(date(2025, 2, 1), "JP0001", "Yen Co", 100.0, 0.0, 0.0, "JPY")
+    d, e, u, n, y = dv.in_currency([paid, entitled, soon, unknown, yen], rules, date(2025, 7, 2))
+    assert (d.paid, d.tax, d.currency) == (16.0, 4.0, "USD"), "at February's rate"
+    assert (e.amount, e.currency) == (pytest.approx(10.0), "USD"), "at July's rate"
+    assert (u.amount, u.currency) == (pytest.approx(5.0), "USD")
+    assert n.amount is None, "an unknown amount stays unknown"
+    assert y is yen, "no rate: as booked, not guessed"
+    sold = Realisation(date(2025, 2, 1), "IE0001", "Fund", 1, 40.0, 30.0)
+    [sale] = realisations_in(rules, [sold])
+    assert (sale.proceeds, sale.cost) == (80.0, 60.0)
+    assert realisations_in(rules, None) is None

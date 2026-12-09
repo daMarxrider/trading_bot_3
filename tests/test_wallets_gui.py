@@ -29,10 +29,11 @@ from .conftest import assert_usable
 
 class Engine:
     def get_ohlc(self, symbol, timeframe, start=None):
-        if symbol != "BTC/EUR":
+        closes = {"BTC/EUR": [50_000.0, 52_000.0, 60_000.0], "USDEUR=X": [0.8, 0.8, 0.8]}
+        if symbol not in closes:
             raise KeyError(symbol)
         idx = pd.date_range("2026-01-01", periods=3, tz="UTC")
-        return pd.DataFrame({"close": [50_000.0, 52_000.0, 60_000.0]}, index=idx)
+        return pd.DataFrame({"close": closes[symbol]}, index=idx)
 
 
 @pytest.fixture(scope="module")
@@ -84,7 +85,17 @@ def test_a_watched_wallet_is_shown_with_its_name_beneath_the_ticker_and_priced_i
     assert df.iloc[0]["wallet"] == "Cold storage · Bitcoin"
     assert df.iloc[0]["quantity"] == pytest.approx(0.04)
     assert df.iloc[0]["value"] == pytest.approx(0.04 * 60_000.0)
-    assert view.total.text() == f"{0.04 * 60_000.0:,.2f}"
+    assert view.total.text() == f"{0.04 * 60_000.0:,.2f} EUR"
+    view.close()
+
+
+def test_wallets_are_shown_in_the_portfolio_currency(app, tmp_path, monkeypatch, fake):
+    monkeypatch.setattr("tradebot.config.portfolio_currency", lambda: "USD")  # #347
+    view = make_view(tmp_path, monkeypatch, fake)
+    view.service.add_wallet(Chain.BTC, wf.USER_BTC, "Cold storage")
+    view.refresh()
+    assert view.model.df.iloc[0]["price"] == pytest.approx(60_000.0 / 0.8)
+    assert view.total.text() == f"{0.04 * 60_000.0 / 0.8:,.2f} USD"
     view.close()
 
 

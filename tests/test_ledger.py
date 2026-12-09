@@ -79,10 +79,10 @@ def test_the_portfolio_command_prints_the_total_return(tmp_path, monkeypatch):
         def latest_price(self, symbol):
             return 500.0
 
-    real = portfolio.build_portfolio
     monkeypatch.setattr(data, "MarketDataEngine", Engine)
-    monkeypatch.setattr(portfolio, "build_portfolio",
-                        lambda pos, price, **kw: real(pos, price, lambda s: DividendInfo()))
+    monkeypatch.setattr(portfolio, "cached_dividends", lambda s: DividendInfo())
+    monkeypatch.setattr(portfolio, "yf_describe", lambda s: ("", ""))
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "EUR")  # offline
     out = CliRunner().invoke(app, ["portfolio"], terminal_width=200)
     assert out.exit_code == 0, out.output
     realised = Ledger(parse_scalable(EXPORT)).realised

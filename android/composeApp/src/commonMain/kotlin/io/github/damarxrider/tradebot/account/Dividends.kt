@@ -368,3 +368,43 @@ fun projection(income: Map<String, Double>, growths: Map<String, Growth>, period
     }
     return out to assumed
 }
+
+/**
+ * Amounts in the portfolio currency [base] (#347; desktop `dividends.in_currency`), each at its own day's rate: a payout at its pay
+ * day, an entitlement at its ex-date, a sale at its day, what is still to come at the latest rate. [rates] holds a unit's daily
+ * units per [base] unit, by epoch day, fetched once by [AccountState.load] so the screens convert without waiting. One without a
+ * rate keeps its own currency, which the screen then names, rather than a guessed amount. Growth stays in the listing's currency.
+ */
+class Money(val base: String, private val rates: Map<String, Map<Long, Double>>) {
+    fun amount(value: Double?, currency: String, day: Day? = null): Double? {
+        if (value == null || currency.isEmpty()) return value
+        val (unit, divisor) = unitOf(currency)
+        if (unit == base) return value / divisor
+        val r = rates[unit]?.takeIf { it.isNotEmpty() } ?: return null
+        val at = if (day == null) r.entries.last().value else (r.entries.lastOrNull { it.key <= day.epochDay.toLong() } ?: r.entries.first()).value
+        return value / divisor / at
+    }
+
+    fun distributions(list: List<Distribution>): List<Distribution> = list.map { d ->
+        val paid = amount(d.paid, d.currency, d.day)
+        val tax = amount(d.tax, d.currency, d.day)
+        val fee = amount(d.fee, d.currency, d.day)
+        if (paid == null || tax == null || fee == null) d else d.copy(paid = paid, tax = tax, fee = fee, currency = base)
+    }
+
+    fun entitlements(list: List<Entitlement>): List<Entitlement> = list.map { e ->
+        amount(e.perShare, e.currency, e.day)?.let { e.copy(perShare = it, currency = base) } ?: e
+    }
+
+    fun upcoming(list: List<Upcoming>): List<Upcoming> = list.map { u ->
+        val per = u.next.perShare ?: return@map u.copy(currency = base)
+        amount(per, u.currency)?.let { u.copy(next = u.next.copy(perShare = it), currency = base) } ?: u
+    }
+
+    /** Realised sales, booked in the broker account's [currency]. */
+    fun realisations(list: List<Realisation>, currency: String = BASE_CURRENCY): List<Realisation> = list.map { r ->
+        val proceeds = amount(r.proceeds, currency, r.day)
+        val cost = amount(r.cost, currency, r.day)
+        if (proceeds == null || cost == null) r else r.copy(proceeds = proceeds, cost = cost)
+    }
+}

@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 
 /*
  * The Wallets tab of the Portfolio (desktop `gui/wallets.py`, mockups/wallets.html phone note): watch-only wallets,
- * their balances in EUR, "Show hidden tokens", the optional decoys and the explorer keys. One column; adding a wallet
+ * their balances in the portfolio currency (#347), "Show hidden tokens", the optional decoys and the explorer keys. One column; adding a wallet
  * and the settings are bottom sheets, the decoy switches list rows with a stepper.
  */
 
@@ -71,7 +71,9 @@ const val DECOY_COPY = "With this on, every query for your wallet goes out toget
 fun shortAddress(a: String) = if (a.length <= 14) a else a.take(6) + "…" + a.takeLast(4)
 
 @Composable
-fun WalletsView(state: WalletsState, modifier: Modifier = Modifier) {
+fun WalletsView(state: WalletsState, modifier: Modifier = Modifier, currency: String = "EUR", perEuro: Double? = 1.0) {
+    // the wallets price in euros; shown in the portfolio currency, or in euros (and named so) without a rate
+    val (shownIn, k) = if (perEuro == null) "EUR" to 1.0 else currency to perEuro
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val scope = rememberAppScope()
@@ -84,8 +86,8 @@ fun WalletsView(state: WalletsState, modifier: Modifier = Modifier) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 val n = state.store.wallets().size
-                Text("Total (EUR) · $n wallet${if (n == 1) "" else "s"}", color = colors.muted, style = type.label)
-                Text(if (state.loaded) money(state.total) else "–", color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+                Text("Total ($shownIn) · $n wallet${if (n == 1) "" else "s"}", color = colors.muted, style = type.label)
+                Text(if (state.loaded) money(state.total * k) else "–", color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
             }
             if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
             else TipIconButton(TbIcons.Refresh, "Refresh", "Reads the balances of every watched wallet again and updates the prices.", { scope.launch { state.refresh() } })
@@ -115,7 +117,7 @@ fun WalletsView(state: WalletsState, modifier: Modifier = Modifier) {
                     Text("${p.label.ifBlank { shortAddress(p.address) }} · ${p.chain.title}", color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(p.value?.let { money(it) } ?: "–", color = if (p.value == null) colors.muted else colors.text, style = type.listPrice)
+                    Text(p.value?.let { money(it * k) } ?: "–", color = if (p.value == null) colors.muted else colors.text, style = type.listPrice)
                     Text(formatAmount(p.amount), color = colors.muted, style = type.secondary, maxLines = 1)
                 }
             }

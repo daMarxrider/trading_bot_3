@@ -110,6 +110,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
     val title = when (screen) {
         SettingsPage.Main -> "Settings"
         SettingsPage.Theme -> "Theme"
+        SettingsPage.Currency -> "Portfolio currency"
         SettingsPage.Keys -> "API keys"
         SettingsPage.News -> "News feeds"
         SettingsPage.Cache -> "Cached data"
@@ -126,6 +127,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
                 when (screen) {
                     SettingsPage.Main -> MainList(settings, deps)
                     SettingsPage.Theme -> ThemeScreen(settings)
+                    SettingsPage.Currency -> CurrencyScreen(settings)
                     SettingsPage.Keys -> KeysScreen(deps)
                     SettingsPage.News -> NewsScreen(settings)
                     SettingsPage.Cache -> CacheScreen(settings, deps)
@@ -205,6 +207,11 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
     io.github.damarxrider.tradebot.rememberPinWidget()?.let { pin ->
         Row(TbIcons.Grid, "Home-screen widget", "Your first watchlist with prices, updated about every 30 minutes. Tap to add it.", pin)
     }
+    Row(
+        TbIcons.Wallet, "Portfolio currency",
+        "${settings.portfolioCurrency} · ${CURRENCY_NAMES.getValue(settings.portfolioCurrency)}",
+        { settings.screen = SettingsPage.Currency }, { Chevron() },
+    )
     SwitchRow(
         "Price crypto ETPs by the coin itself",
         "Values a physically backed crypto product at the coin's price times the coin per share, derived from both prices, instead of its own quote. Off: own quote.",
@@ -229,6 +236,28 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         }
     }
     Row(TbIcons.Info, "About", "v$version · GPL-3.0-or-later · not financial advice", { settings.screen = SettingsPage.About }, { Chevron() })
+}
+
+/** What each portfolio currency is called (desktop `CURRENCY_NAMES`). */
+val CURRENCY_NAMES = mapOf(
+    "EUR" to "Euro", "USD" to "US dollar", "GBP" to "Pound sterling", "CHF" to "Swiss franc", "JPY" to "Japanese yen",
+    "CAD" to "Canadian dollar", "AUD" to "Australian dollar", "SEK" to "Swedish krona", "NOK" to "Norwegian krone",
+    "DKK" to "Danish krone", "PLN" to "Polish złoty",
+)
+
+@Composable
+private fun CurrencyScreen(settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Text(
+        "Holdings, wallets, dividends and the analysis are shown in this currency, converted at each day's rate. Charts keep each market's own currency.",
+        color = colors.muted, style = type.secondary, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+    )
+    io.github.damarxrider.tradebot.account.PORTFOLIO_CURRENCIES.forEach { code ->
+        Row(null, code, CURRENCY_NAMES.getValue(code), { settings.choosePortfolioCurrency(code) }) {
+            if (settings.portfolioCurrency == code) Icon(TbIcons.Check, "Chosen", Modifier.size(20.dp), tint = colors.accent)
+        }
+    }
 }
 
 @Composable

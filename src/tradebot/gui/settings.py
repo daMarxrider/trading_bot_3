@@ -37,7 +37,15 @@ from PyQt6.QtWidgets import (
 
 from tradebot import news, notify, tools
 from tradebot.brokers import BROKERS
-from tradebot.config import config_path, load_config, os_cache_dir, save_config_value
+from tradebot.config import (
+    CURRENCY_NAMES,
+    PORTFOLIO_CURRENCIES,
+    config_path,
+    load_config,
+    os_cache_dir,
+    portfolio_currency,
+    save_config_value,
+)
 from tradebot.data.cache import DEFAULT_MAX_MB, DiskCache, human_size
 from tradebot.gui.common import run_async
 from tradebot.gui.icons import bind_icon
@@ -495,9 +503,22 @@ class SettingsDialog(QDialog):
 
     # -- Data & cache ----------------------------------------------------------------------------
     def _portfolio_prices_box(self) -> QGroupBox:
-        """How the portfolio page prices holdings (#309)."""
+        """How the portfolio page prices holdings (#309) and in which currency (#347)."""
         box = QGroupBox("Portfolio prices")
         lay = QVBoxLayout(box)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Currency"))
+        self.portfolio_currency = QComboBox()
+        for code in PORTFOLIO_CURRENCIES:
+            self.portfolio_currency.addItem(f"{code} · {CURRENCY_NAMES[code]}", code)
+        self.portfolio_currency.setCurrentIndex(PORTFOLIO_CURRENCIES.index(portfolio_currency()))
+        self.portfolio_currency.currentIndexChanged.connect(self._save_portfolio_currency)
+        row.addWidget(self.portfolio_currency)
+        row.addStretch()
+        lay.addLayout(row)
+        lay.addWidget(QLabel("Holdings, wallets, dividends and the analysis are shown in this "
+                             "currency, converted at each day's rate. Charts keep each market's "
+                             "own currency.", objectName="Muted", wordWrap=True))
         self.etps_by_coin = QCheckBox("Price crypto ETPs by the coin itself")
         self.etps_by_coin.setChecked(bool(load_config().get("portfolio", {}).get("etps_by_coin", False)))
         self.etps_by_coin.toggled.connect(self._save_etps_by_coin)
@@ -508,6 +529,13 @@ class SettingsDialog(QDialog):
                              "don't name exactly one coin keep their own price, and the page says so.",
                              objectName="Muted", wordWrap=True))
         return box
+
+    def _save_portfolio_currency(self, _index: int):
+        code = self.portfolio_currency.currentData()
+        if save_config_value("currency", code, table="portfolio"):
+            self.message.emit(f"Portfolio in {code}: load the portfolio again to see it")
+        else:
+            self.message.emit(f"Setting not saved: couldn't write {config_path()}")
 
     def _save_etps_by_coin(self, on: bool):
         if save_config_value("etps_by_coin", on, table="portfolio"):

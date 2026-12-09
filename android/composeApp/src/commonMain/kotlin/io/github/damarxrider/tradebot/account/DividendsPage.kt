@@ -73,7 +73,7 @@ internal fun DividendsView(state: PortfolioState, onOpenSymbol: (String) -> Unit
     val s = state.summary
     val today = state.today()
     val stocks = s?.holdings.orEmpty().filter { it.assetClass == AssetClass.Stock }
-    val nexts = upcoming(stocks.map { it.symbol to it.quantity }, state.snapshots, today, days = 366).associateBy { it.symbol }
+    val nexts = state.money.upcoming(upcoming(stocks.map { it.symbol to it.quantity }, state.snapshots, today, days = 366)).associateBy { it.symbol }
     var view by rememberSaveable { mutableIntStateOf(0) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         // Overview | History | Growth (#270, the user's pick)
@@ -109,20 +109,20 @@ private fun Overview(
         if (s != null) {
             KpiGrid(
                 listOf<Pair<String, @Composable () -> Unit>>(
-                    "Income per year" to { Big(money(s.annualIncome)) },
+                    "Income per year (${state.currency})" to { Big(money(s.annualIncome)) },
                     "Current yield" to { Big(pct(s.currentYield)) },
                     "Trailing yield" to { Big(pct(s.annualYield)) },
                     "Yield on cost" to { Big(pct(s.yieldOnCost)) },
                 ),
                 tips = mapOf(
-                    "Income per year" to "What your current holdings pay in a year at their latest dividend rate, before tax.",
+                    "Income per year (${state.currency})" to "What your current holdings pay in a year at their latest dividend rate, before tax.",
                     "Current yield" to "Income per year as a percent of the holdings' value today.",
                     "Trailing yield" to "The dividends paid over the last 12 months as a percent of today's value.",
                     "Yield on cost" to "Income per year as a percent of what you paid for the shares. It grows as dividends rise.",
                 ),
             )
         }
-        Received(state.distributions, today)
+        Received(state.shownDistributions, today)
         SubHeader("Upcoming", tip = "Ex-dividend dates in the next 90 days: own the shares before that day to get the payment. A dashed date is estimated from past payments.")
         val soon = nexts.values.filter { it.next.exDay.epochDay - today.epochDay <= 90 }.sortedBy { it.next.exDay }
         if (soon.isEmpty()) Text("No ex-dividend dates in the next 90 days.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
@@ -145,7 +145,7 @@ private fun Overview(
                 }
             }
         }
-        val byHolding = receivedBy(state.distributions, "holding")
+        val byHolding = receivedBy(state.shownDistributions, "holding")
         if (byHolding.isNotEmpty()) {
             SubHeader("Received per holding", tip = "Every dividend paid into your account by holding, after tax, from the broker's transaction export.")
             byHolding.forEach { r ->
