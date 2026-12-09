@@ -57,7 +57,7 @@ from tradebot.backtest.engine import bps
 from tradebot.backtest.metrics import fmt
 from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
-from tradebot.config import Settings, watchlists
+from tradebot.config import Settings, load_config, save_config_value, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.names import NAMES
 from tradebot.portfolio import KINDS
@@ -820,12 +820,17 @@ class PortfolioView(QWidget):
 
     def _analytics_page(self) -> QWidget:
         """Analytics (#169): performance against a benchmark, correlation, risk, rebalancing."""
-        self.benchmark = QLineEdit("SPY", toolTip="Benchmark symbol, e.g. SPY, URTH (MSCI World) or BTC/USDT")
+        setup = load_config().get("portfolio", {})  # kept, and synced with the phone (#345)
+        self.benchmark = QLineEdit(str(setup.get("benchmark") or "SPY"),
+                                   toolTip="Benchmark symbol, e.g. SPY, URTH (MSCI World) or BTC/USDT")
+        self.benchmark.editingFinished.connect(lambda: self._save_setup("benchmark", self.benchmark))
         self.benchmark_hint = self.benchmark.toolTip()
         self.benchmark.textChanged.connect(self._benchmark_tip)
         name_feed().changed.connect(self._benchmark_tip)
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
+        self.targets.setText(str(setup.get("targets") or ""))
+        self.targets.editingFinished.connect(lambda: self._save_setup("targets", self.targets))
         self.analyze_btn = QPushButton("Analyze")
         self.analyze_btn.clicked.connect(self.analyze)
         # #276: a period restarts the comparison; Value shows the money against the same money in
@@ -1003,6 +1008,24 @@ class PortfolioView(QWidget):
                                   if risk is not None else pd.DataFrame())
         self.reb_model.set_frame(reb if reb is not None else pd.DataFrame())
         self.status.emit("portfolio analysis done")
+
+    def _save_setup(self, key: str, field: QLineEdit):
+        value = field.text().strip() or ("SPY" if key == "benchmark" else "")
+        if str(load_config().get("portfolio", {}).get(key, "")) != value \
+                and not save_config_value(key, value, table="portfolio"):
+            self.status.emit(f"{key} not saved: couldn't write config.toml")
+
+    def synced(self):
+        """A phone sync wrote settings or broker files (#345): show them; a loaded portfolio is
+        loaded again, as it reads the broker files only on Load."""
+        setup = load_config().get("portfolio", {})
+        for key, field, default in (("benchmark", self.benchmark, "SPY"), ("targets", self.targets, "")):
+            if not field.hasFocus():
+                field.setText(str(setup.get(key) or default))
+        self.wallets.service.store.reload()
+        self.wallets.refresh()
+        if self._pf is not None:
+            self.load()
 
     def load(self):
         names = [n for n, cb in self.checks.items() if cb.isChecked()]

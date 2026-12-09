@@ -159,18 +159,28 @@ fun App(
         io.github.damarxrider.tradebot.sync.SyncDevicesState(
             io.github.damarxrider.tradebot.sync.SyncPairings(store, secrets),
             side = {
-                io.github.damarxrider.tradebot.sync.PhoneSide(journal.journal, store, wallNow) { broker, kind, text ->
-                    io.github.damarxrider.tradebot.account.importSynced(syncImporter, broker, kind, text)
-                }
+                io.github.damarxrider.tradebot.sync.PhoneSide(
+                    journal.journal, store, wallNow,
+                    settings = { io.github.damarxrider.tradebot.sync.PhoneSettings(store, secrets).kinds() },
+                    importDocument = { broker, kind, text -> io.github.damarxrider.tradebot.account.importSynced(syncImporter, broker, kind, text) },
+                )
             },
             deviceName = io.github.damarxrider.tradebot.sync.deviceName(),
             scope = syncScope,
             now = wallNow,
+            exportMissing = { io.github.damarxrider.tradebot.sync.scalableExportMissing(store) },
         )
     }
     LaunchedEffect(syncDevices.revision) {
-        if (syncDevices.revision > 0) { // a sync wrote the journal or a broker file
+        if (syncDevices.revision > 0) { // a sync wrote the journal, a broker file or settings (#345)
             journal.changed()
+            markets.reloadWatchlists()
+            settings.reloadSynced()
+            NewsService.repository.sources = settings.newsSources
+            portfolio.reloadSetup()
+            studies.reloadLayouts()
+            drawings.reload()
+            wallets.store.reload()
             portfolio.load()
         }
     }
@@ -200,6 +210,9 @@ fun App(
         }
     }
     val alerts = remember(markets, store) { AlertsState(store, markets.market) }
+    LaunchedEffect(syncDevices.revision) {
+        if (syncDevices.revision > 0) alerts.reload() // a sync may have written alerts (#345)
+    }
     val delivery = rememberAlertDelivery()
     AlertTicker(alerts, delivery)
     var pageRequest by remember { mutableStateOf<Page?>(null) }

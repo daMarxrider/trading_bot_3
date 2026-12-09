@@ -462,6 +462,14 @@ class ChartPanels(QWidget):
         finally:
             self._syncing = False
 
+    def synced(self):
+        """A phone sync changed settings (#345): the watchlists and each panel's drawings are read
+        again."""
+        self.watchlists.reload()
+        for panel in self.panels:
+            if panel._loaded_symbol:
+                panel._switch_drawings(panel._loaded_symbol)
+
     def drawings_saved(self, source: ChartView):
         """Drawings belong to the symbol: the other panels on it redraw them, or their next save
         would drop the ones just made."""

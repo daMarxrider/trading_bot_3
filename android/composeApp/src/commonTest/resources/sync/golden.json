@@ -264,5 +264,79 @@
    "code": "122171",
    "commit": "60302e114ac130d405db3ce595be325653babf944d820cff4b142e105c9a5863"
   }
- ]
+ ],
+ "settings": {
+  "canonical": [
+   {
+    "json": "{\"b\": [1, 2.5, 1e-05, 1e+16, -0.0, 123456789012], \"a\": {\"z\": null, \"y\": true, \"x\": false}}",
+    "text": "{\"a\":{\"x\":false,\"y\":true,\"z\":null},\"b\":[1.0,2.5,1e-05,1e+16,-0.0,123456789012.0]}"
+   },
+   {
+    "json": "{\"t\": \"say \\\"hi\\\"\\n\\ttab \\\\ ä€ \\u0001\", \"\": []}",
+    "text": "{\"\":[],\"t\":\"say \\\"hi\\\"\\n\\ttab \\\\ ä€ \\u0001\"}"
+   },
+   {
+    "json": "[\"Main\", 0.1, 100000.0, 64250.0, 1.5e-07]",
+    "text": "[\"Main\",0.1,100000.0,64250.0,1.5e-07]"
+   }
+  ],
+  "defaults": {
+   "set:watchlist:Main": "2f2902893602fef500ee726e296fa10d74044d6858dbc62746b981be4939094f",
+   "set:chain:btc": "647f4d5a2fab7aeb19d526bdd6e86ef4723cc71e63da0b8a748920934d961fad",
+   "set:chain:eth": "647f4d5a2fab7aeb19d526bdd6e86ef4723cc71e63da0b8a748920934d961fad",
+   "set:chain:bsc": "3e6de1deed2ba5f44e79043cfeb15e30b6f97424edc57fe8fa85a48583442060",
+   "set:chain:pol": "3e6de1deed2ba5f44e79043cfeb15e30b6f97424edc57fe8fa85a48583442060",
+   "set:chain:arb": "3e6de1deed2ba5f44e79043cfeb15e30b6f97424edc57fe8fa85a48583442060",
+   "set:chain:base": "3e6de1deed2ba5f44e79043cfeb15e30b6f97424edc57fe8fa85a48583442060",
+   "set:chain:op": "3e6de1deed2ba5f44e79043cfeb15e30b6f97424edc57fe8fa85a48583442060",
+   "set:chain:sol": "647f4d5a2fab7aeb19d526bdd6e86ef4723cc71e63da0b8a748920934d961fad",
+   "set:chain:trx": "647f4d5a2fab7aeb19d526bdd6e86ef4723cc71e63da0b8a748920934d961fad",
+   "set:chain:ada": "647f4d5a2fab7aeb19d526bdd6e86ef4723cc71e63da0b8a748920934d961fad",
+   "set:portfolio:benchmark": "3f96e62960fcd355e69dc59aff026b0d5ee9fbdac3e82fd505d6eb92ec9a3fd2",
+   "set:portfolio:targets": "b6d62152b27ce9dc741bb7597ec8f5a21a86ffab7d657bd99f61f712fba162ab",
+   "set:portfolio:etps_by_coin": "f6b982b9a356f702ac030bb6055fadf7513dd4150ba327e738b33b1889b94ff2",
+   "set:portfolio:currency": "c264044ab4334fc9897757ece18f75b429ca5ba768b335a64bd2779f4aab8df3",
+   "set:news:sources": "73039fa6ddfd295ef309487c70b31fd7d6ac50bff1effee8f193dda0dbf7f292"
+  },
+  "round_trip": [
+   {
+    "key": "set:alert:a1",
+    "text": "{\"enabled\":true,\"every\":15.0,\"filters\":[],\"indicator\":\"\",\"kind\":\"price\",\"note\":\"\",\"op\":\">=\",\"params\":{},\"repeat\":false,\"symbols\":[\"BTC/USDT\"],\"timeframe\":\"1h\",\"value\":100000.0}"
+   },
+   {
+    "key": "set:alert:a2",
+    "text": "{\"enabled\":true,\"every\":\"close\",\"filters\":[{\"op\":\"<\",\"output\":\"rsi\",\"value\":30.0}],\"indicator\":\"rsi\",\"kind\":\"indicator\",\"note\":\"\",\"op\":\">=\",\"params\":{\"period\":14.0},\"repeat\":true,\"symbols\":[\"AAPL\"],\"timeframe\":\"1d\",\"value\":0.0}"
+   },
+   {
+    "key": "set:alert:a3",
+    "text": "{\"enabled\":false,\"every\":60.0,\"filters\":[{\"alert\":\"cross_up\",\"state\":true}],\"indicator\":\"macd\",\"kind\":\"scan\",\"note\":\"\",\"op\":\">=\",\"params\":{},\"repeat\":false,\"symbols\":[\"AAPL\",\"MSFT\"],\"timeframe\":\"4h\",\"value\":0.0}"
+   },
+   {
+    "key": "set:alert:a4",
+    "text": "{\"enabled\":true,\"every\":5.0,\"filters\":[{\"op\":\">=\",\"output\":\"rsi\",\"value\":40.0},{\"op\":\"<=\",\"output\":\"rsi\",\"value\":60.0}],\"indicator\":\"rsi\",\"kind\":\"indicator\",\"note\":\"\",\"op\":\">=\",\"params\":{},\"repeat\":false,\"symbols\":[\"ETH/USDT\"],\"timeframe\":\"15m\",\"value\":0.0}"
+   },
+   {
+    "key": "set:layout:trend",
+    "text": "{\"indicators\":[{\"name\":\"sma\",\"params\":{\"period\":20.0}},{\"name\":\"bbands\",\"params\":{\"period\":20.0,\"width\":2.0}}],\"line\":false,\"signal\":{\"members\":null,\"name\":\"sma_cross\",\"params\":{\"fast\":10.0}}}"
+   },
+   {
+    "key": "set:drawings:AAPL",
+    "text": "[{\"color\":\"#ff0000\",\"kind\":\"trend\",\"points\":[[1772442900.0,180.5],[1772529300.0,185.25]]},{\"color\":\"#00ff00\",\"kind\":\"hline\",\"price\":175.0},{\"color\":\"#0000ff\",\"kind\":\"vline\",\"x\":1772442900.0},{\"color\":\"#123456\",\"kind\":\"rect\",\"p0\":170.0,\"p1\":190.0,\"x0\":1772442900.0,\"x1\":1772529300.0},{\"color\":\"#abcdef\",\"kind\":\"text\",\"price\":181.0,\"text\":\"earnings\",\"x\":1772442900.0}]"
+   }
+  ],
+  "cannot_keep": [
+   {
+    "key": "set:alert:b1",
+    "text": "{\"enabled\":true,\"every\":\"close\",\"filters\":[{\"op\":\"==\",\"output\":\"rsi\",\"value\":30.0}],\"indicator\":\"rsi\",\"kind\":\"indicator\",\"note\":\"\",\"op\":\">=\",\"params\":{\"period\":14.0},\"repeat\":true,\"symbols\":[\"AAPL\"],\"timeframe\":\"1d\",\"value\":0.0}"
+   },
+   {
+    "key": "set:alert:b2",
+    "text": "{\"enabled\":true,\"every\":15.0,\"filters\":[],\"indicator\":\"\",\"kind\":\"price\",\"note\":\"\",\"op\":\">=\",\"params\":{},\"repeat\":false,\"symbols\":[\"BTC/USDT\"],\"timeframe\":\"5m\",\"value\":100000.0}"
+   },
+   {
+    "key": "set:alert:b3",
+    "text": "{\"enabled\":false,\"every\":60.0,\"filters\":[{\"alert\":\"cross_up\",\"state\":false}],\"indicator\":\"macd\",\"kind\":\"scan\",\"note\":\"\",\"op\":\">=\",\"params\":{},\"repeat\":false,\"symbols\":[\"AAPL\",\"MSFT\"],\"timeframe\":\"4h\",\"value\":0.0}"
+   }
+  ]
+ }
 }

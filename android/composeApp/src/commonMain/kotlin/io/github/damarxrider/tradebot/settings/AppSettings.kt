@@ -67,6 +67,14 @@ class AppSettings(private val store: KeyValueStore) {
         store.put(KEY_SOURCES, enabledSources.joinToString("\n"))
     }
 
+    /** Reads what a sync can write again (#345): the portfolio setup and the news sources. */
+    fun reloadSynced() {
+        etpsByCoin = store.get(KEY_ETPS) == "true"
+        portfolioCurrency = portfolioCurrency(store)
+        customFeeds = parseCustom(store.get(KEY_CUSTOM))
+        enabledSources = store.get(KEY_SOURCES)?.split('\n')?.filter { it.isNotBlank() }?.toSet() ?: NEWS_SOURCES.filter { it.default }.map { it.id }.toSet()
+    }
+
     /** Adds a feed (enabled); one with the same address replaces it. */
     fun addCustom(name: String, url: String) {
         val src = customSource(name, url)

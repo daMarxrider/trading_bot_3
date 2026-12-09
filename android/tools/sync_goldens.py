@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Golden values for the phone's sync records and merge (#336), from the desktop's
-``tradebot.sync``: the key and digest of made-up fills and documents, and the plan of a few
-merges. The phone must compute the same keys and digests, or the two devices would see every
+"""Golden values for the phone's sync records and merge (#336, #345), from the desktop's
+``tradebot.sync`` and ``tradebot.sync_settings``: the key and digest of made-up fills and
+documents, the plan of a few merges, canonical JSON, the settings' defaults, and settings values
+the phone must keep to the byte (or know it can't). The phone must compute the same keys and digests, or the two devices would see every
 record as changed.
 
     PYTHONPATH=$PWD/src .venv/bin/python android/tools/sync_goldens.py
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from tradebot.sync import DELETED, digest, fill_data, fill_key, pack, plan
 from tradebot.sync_server import commitment, pairing_code
+from tradebot.sync_settings import canonical, defaults, setting
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "android/composeApp/src/commonTest/resources/sync/golden.json"
@@ -49,6 +51,62 @@ MERGES = [
 ]
 
 
+#: values whose canonical JSON the phone must write to the byte (#345)
+CANONICAL = [
+    {"b": [1, 2.5, 1e-05, 1e16, -0.0, 123456789012], "a": {"z": None, "y": True, "x": False}},
+    {"t": 'say "hi"\n\ttab \\ \u00e4\u20ac \x01', "": []},
+    ["Main", 0.1, 100000.0, 64250.0, 1.5e-07],
+]
+
+#: settings the phone keeps whole: its value made local and back is the same bytes
+ROUND_TRIP = [
+    ("set:alert:a1", {"kind": "price", "symbols": ["BTC/USDT"], "timeframe": "1h", "op": ">=",
+                      "value": 100000.0, "indicator": "", "params": {}, "filters": [], "every": 15,
+                      "repeat": False, "enabled": True, "note": ""}),
+    ("set:alert:a2", {"kind": "indicator", "symbols": ["AAPL"], "timeframe": "1d", "op": ">=",
+                      "value": 0.0, "indicator": "rsi", "params": {"period": 14.0},
+                      "filters": [{"output": "rsi", "op": "<", "value": 30.0}], "every": "close",
+                      "repeat": True, "enabled": True, "note": ""}),
+    ("set:alert:a3", {"kind": "scan", "symbols": ["AAPL", "MSFT"], "timeframe": "4h", "op": ">=",
+                      "value": 0.0, "indicator": "macd", "params": {},
+                      "filters": [{"alert": "cross_up", "state": True}], "every": 60,
+                      "repeat": False, "enabled": False, "note": ""}),
+    ("set:alert:a4", {"kind": "indicator", "symbols": ["ETH/USDT"], "timeframe": "15m", "op": ">=",
+                      "value": 0.0, "indicator": "rsi", "params": {},
+                      "filters": [{"output": "rsi", "op": ">=", "value": 40.0},
+                                  {"output": "rsi", "op": "<=", "value": 60.0}],
+                      "every": 5, "repeat": False, "enabled": True, "note": ""}),
+    ("set:layout:trend", {"indicators": [{"name": "sma", "params": {"period": 20.0}},
+                                         {"name": "bbands", "params": {"period": 20.0, "width": 2.0}}],
+                          "signal": {"name": "sma_cross", "params": {"fast": 10.0}, "members": None},
+                          "line": False}),
+    ("set:drawings:AAPL", [
+        {"kind": "trend", "points": [[1772442900.0, 180.5], [1772529300.0, 185.25]], "color": "#ff0000"},
+        {"kind": "hline", "price": 175.0, "color": "#00ff00"},
+        {"kind": "vline", "x": 1772442900.0, "color": "#0000ff"},
+        {"kind": "rect", "x0": 1772442900.0, "x1": 1772529300.0, "p0": 170.0, "p1": 190.0,
+         "color": "#123456"},
+        {"kind": "text", "x": 1772442900.0, "price": 181.0, "text": "earnings", "color": "#abcdef"}]),
+]
+
+#: settings the phone can't keep: an "==" condition, a 5-minute chart, an alert's condition switched off
+CANNOT_KEEP = [
+    ("set:alert:b1", {**ROUND_TRIP[1][1], "filters": [{"output": "rsi", "op": "==", "value": 30.0}]}),
+    ("set:alert:b2", {**ROUND_TRIP[0][1], "timeframe": "5m"}),
+    ("set:alert:b3", {**ROUND_TRIP[2][1], "filters": [{"alert": "cross_up", "state": False}]}),
+]
+
+
+def settings_goldens() -> dict:
+    return {
+        "canonical": [{"json": json.dumps(v, ensure_ascii=False), "text": canonical(v)}
+                      for v in CANONICAL],
+        "defaults": {k: setting(k, v).digest for k, v in defaults().items()},
+        "round_trip": [{"key": k, "text": canonical(v)} for k, v in ROUND_TRIP],
+        "cannot_keep": [{"key": k, "text": canonical(v)} for k, v in CANNOT_KEEP],
+    }
+
+
 def main():
     fills = []
     for f in FILLS:
@@ -66,7 +124,8 @@ def main():
     pairing = [{"fingerprint": fp, "phone": p, "desktop": d, "code": pairing_code(fp, p, d),
                 "commit": commitment(p)}
                for p, d in (("0" * 32, "1" * 32), ("a1b2c3", "d4e5f6"))]
-    data = {"fills": fills, "docs": docs, "merges": merges, "pairing": pairing}
+    data = {"fills": fills, "docs": docs, "merges": merges, "pairing": pairing,
+            "settings": settings_goldens()}
     OUT.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}")
 

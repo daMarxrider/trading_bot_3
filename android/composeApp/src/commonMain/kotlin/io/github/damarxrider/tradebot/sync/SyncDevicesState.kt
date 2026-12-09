@@ -47,7 +47,11 @@ class SyncDevicesState(
     private val clientFor: (pin: String?, seen: (String) -> Unit) -> HttpClient = ::createPinnedHttpClient,
     private val discover: suspend () -> List<FoundDesktop> = { discoverDesktops() },
     private val poll: suspend () -> Unit = { kotlinx.coroutines.delay(1_000) },
+    /** The Scalable ledger is here without its export ([scalableExportMissing]): the screen asks for the export again. */
+    private val exportMissing: () -> Boolean = { false },
 ) {
+    val scalableExportMissing: Boolean get() = exportMissing()
+
     var paired by mutableStateOf(pairings.all())
         private set
     var step by mutableStateOf<SyncStep>(SyncStep.Idle)
@@ -155,7 +159,9 @@ class SyncDevicesState(
         val desktop = if (here != null && (here.address != d.address || here.port != d.port)) d.copy(address = here.address, port = here.port).also { pairings.update(it) } else d
         val c = SyncClient(clientFor(desktop.fingerprint) {}, desktop.address, desktop.port, { desktop.fingerprint }, poll)
         val started = try {
-            c.start(token, desktop.name, side().records(), pairings.base(desktop.id))
+            // settings still at their defaults take the other side's choice (#345)
+            val base = withDefaults(pairings.base(desktop.id))
+            c.start(token, desktop.name, side().records(base), base)
         } catch (e: SyncException) {
             throw SyncException("${desktop.name} can't be reached. Open Settings → Sync Devices on it, on the same network, and try again. (${e.message})", e)
         } ?: throw SyncException("${desktop.name} didn't accept the sync.")
@@ -180,7 +186,7 @@ class SyncDevicesState(
         run {
             step = SyncStep.Applying(s.desktop.name)
             val token = pairings.token(s.desktop.id) ?: throw SyncException("Pair ${s.desktop.name} again.")
-            val (base, errors) = c.finish(token, session, s.preview, s.keepDesktop, side(), pairings.base(s.desktop.id))
+            val (base, errors) = c.finish(token, session, s.preview, s.keepDesktop, side(), withDefaults(pairings.base(s.desktop.id)))
             pairings.saveBase(s.desktop.id, base)
             pairings.update(s.desktop.copy(synced = now()))
             paired = pairings.all()

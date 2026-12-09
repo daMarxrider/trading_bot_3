@@ -124,6 +124,12 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
         closeSearch()
     }
 
+    /** Reads the watchlists again (a sync wrote them, #345). */
+    fun reloadWatchlists() {
+        watchlists = store.get(KEY_WATCHLISTS)?.let(Watchlists::fromJson) ?: Watchlists.Default
+        currentList = currentList.coerceIn(0, watchlists.lists.lastIndex)
+    }
+
     fun editWatchlists(change: (Watchlists) -> Watchlists) {
         val next = change(watchlists)
         if (next == watchlists) return

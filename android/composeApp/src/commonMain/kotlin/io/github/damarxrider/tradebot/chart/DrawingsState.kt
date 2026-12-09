@@ -71,6 +71,14 @@ class DrawingsState(private val store: DrawingStore) {
     private var dragHandle: Int? = null
 
     /** Shows [symbol]'s drawings (the old symbol's are already saved). */
+    /** Reads the shown symbol's drawings again (a sync wrote them, #345). */
+    fun reload() {
+        if (key.isEmpty()) return
+        items = store.load(key, defaultColor)
+        selected = null
+        draft = null
+    }
+
     fun show(symbol: String) {
         if (symbol == key) return
         key = symbol

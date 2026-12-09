@@ -66,6 +66,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("tradebot")
         self.resize(1440, 900)
         self.themes = themes
+        self._app_settings = settings  # a phone sync writes layouts and drawings into it (#345)
         engine = self.engine = MarketDataEngine()
         symbols = watchlist()
         self.portfolio_symbols: list[str] = []
@@ -309,15 +310,22 @@ class MainWindow(QMainWindow):
     def show_settings(self):
         """Settings is a page of the window (#191), built the first time it is opened."""
         if self._settings_dialog is None:
-            dialog = self._settings_dialog = SettingsDialog(self.themes, self.theme_key, None, embedded=True)
+            dialog = self._settings_dialog = SettingsDialog(self.themes, self.theme_key, None, embedded=True,
+                                                            app_settings=self._app_settings)
             dialog.theme_chosen.connect(self._theme_chosen)
             dialog.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
-            dialog.synced.connect(self.journal.refresh)  # the portfolio reads the files on Load
+            dialog.synced.connect(self._synced)
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)
+
+    def _synced(self):
+        """A phone sync wrote the journal, broker files or settings (#336, #345): show them."""
+        self.journal.refresh()
+        self.chart.synced()
+        self.portfolio.synced()
 
     def _cache_changed(self):
         """Cache switched on/off, resized or cleared in the settings: use it from now on."""

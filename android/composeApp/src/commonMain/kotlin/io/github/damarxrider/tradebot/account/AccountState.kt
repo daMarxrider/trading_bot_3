@@ -231,6 +231,12 @@ class PortfolioState(
         store.put(KEY_BENCH, symbol)
     }
 
+    /** Reads the benchmark and targets again (a sync wrote them, #345). */
+    fun reloadSetup() {
+        benchmark = store.get(KEY_BENCH) ?: "SPY"
+        targets = store.get(KEY_TARGETS).orEmpty()
+    }
+
     fun setTargets(text: String): String? {
         if (text.isNotBlank()) try {
             parseTargets(text)
