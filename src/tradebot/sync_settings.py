@@ -196,7 +196,7 @@ def defaults() -> dict[str, Any]:
                                          "decoy_count": DECOY_DEFAULT} for c in Chain})
     out.update({f"set:portfolio:{k}": d for k, d in PORTFOLIO_DEFAULTS.items()})
     out["set:portfolio:currency"] = PORTFOLIO_CURRENCIES[0]
-    out["set:news:sources"] = sorted(default_sources())
+    out["set:news:sources"] = sorted(set(default_sources()) - DESKTOP_ONLY_SOURCES)
     return out
 
 
@@ -287,6 +287,9 @@ def _alert_fields(value: dict) -> dict:
     return out
 
 
+#: news sources the phone doesn't have (yfinance is no feed): left out of the synced list, so a
+#: phone never switches them off, and kept as they are here
+DESKTOP_ONLY_SOURCES = {"yfinance"}
 #: the portfolio setup's settings (``[portfolio]`` in config.toml) and their defaults
 PORTFOLIO_DEFAULTS = {"benchmark": "SPY", "targets": "", "etps_by_coin": False}
 
@@ -482,13 +485,15 @@ class DesktopSettings:
 
     def _sources(self) -> dict:
         from tradebot.news import enabled_sources
-        return {"set:news:sources": sorted(enabled_sources())}
+        return {"set:news:sources": sorted(set(enabled_sources()) - DESKTOP_ONLY_SOURCES)}
 
     def _write_sources(self, key: str, value) -> None:
         from tradebot import config
+        from tradebot.news import enabled_sources
         if value is not None:
-            _saved(config.save_config_value("sources", [str(v) for v in value], table="news"),
-                   "config.toml")
+            own = [i for i in enabled_sources() if i in DESKTOP_ONLY_SOURCES]
+            _saved(config.save_config_value("sources", own + [str(v) for v in value],
+                                            table="news"), "config.toml")
 
 
 def _saved(ok: bool, where: str) -> None:

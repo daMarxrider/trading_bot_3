@@ -168,11 +168,15 @@ class PhoneSide(
     private val journal: Journal,
     private val store: KeyValueStore,
     private val now: () -> Long,
+    /** The setting kinds (#345); null syncs fills and documents only. */
+    private val settings: (() -> List<SettingKind>)? = null,
     private val importDocument: suspend (broker: String, kind: String, text: String) -> String?,
 ) {
     private val tombstones = Tombstones(store)
+    private val held = HeldSettings(store)
 
-    fun records(): Map<String, Record> {
+    /** Every record; [base], the last sync's digests with that computer, tells which settings were deleted here since. */
+    fun records(base: Map<String, String> = emptyMap()): Map<String, Record> {
         val out = LinkedHashMap<String, Record>()
         for (f in journal.fills) {
             val data = fillData(f)
@@ -183,6 +187,7 @@ class PhoneSide(
             val (packed, digest) = loadDocument(store, broker, kind) ?: continue
             out[docKey(broker, kind)] = Record(docKey(broker, kind), mapOf("packed" to packed), digest)
         }
+        settings?.let { out.putAll(settingRecords(it(), held.load(), base)) }
         return out
     }
 
@@ -207,6 +212,11 @@ class PhoneSide(
                 }
             }
         }
+        settings?.let { kinds ->
+            val h = held.load()
+            errors.putAll(applySettings(kinds(), h, records))
+            held.save(h)
+        }
         return errors
     }
 
@@ -230,6 +240,7 @@ private val BROKER_TITLES = mapOf("scalable" to "Scalable Capital", "traderepubl
 
 /** One line for the preview: `buy 2 SAP.DE · 2026-03-02`, `Scalable Capital trades file` (the desktop's `describe`). */
 fun describe(r: Record): String {
+    if (r.key.startsWith(SETTING)) return describeSetting(r.key, r.data)
     if (r.key.startsWith("doc:")) {
         val (_, broker, kind) = r.key.split(':', limit = 3)
         return "${BROKER_TITLES[broker] ?: broker} $kind file"
@@ -247,6 +258,7 @@ fun differences(phone: Record, desktop: Record): List<String> {
     if (a == null) return listOf("deleted on this phone, changed on the computer")
     if (b == null) return listOf("changed on this phone, deleted on the computer")
     if (phone.key.startsWith("doc:")) return listOf("a different file on each side")
+    if (phone.key.startsWith(SETTING)) return listOf("changed differently on each side")
     return (a.keys + b.keys).filter { a[it] != b[it] }.sorted().map { k ->
         val label = k.replace('_', ' ')
         "$label: “${a[k].orEmpty()}” here, “${b[k].orEmpty()}” on the computer"

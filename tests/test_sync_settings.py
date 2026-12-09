@@ -248,3 +248,16 @@ def test_the_last_watchlist_is_never_deleted(devices):
 
 def test_deleted_marker_is_never_a_digest_of_a_value():
     assert setting("set:x:a", "deleted").digest != DELETED
+
+
+def test_the_phones_goldens_are_current():
+    """The phone checks its bytes against ``golden.json``; it must hold what this code writes now
+    (regenerate with ``android/tools/sync_goldens.py``)."""
+    from pathlib import Path
+
+    from tradebot.sync_settings import defaults
+    golden = json.loads((Path(__file__).resolve().parents[1] / "android/composeApp/src/commonTest"
+                         "/resources/sync/golden.json").read_text(encoding="utf-8"))["settings"]
+    assert golden["defaults"] == {k: setting(k, v).digest for k, v in defaults().items()}
+    for g in golden["canonical"]:
+        assert canonical(json.loads(g["json"])) == g["text"]

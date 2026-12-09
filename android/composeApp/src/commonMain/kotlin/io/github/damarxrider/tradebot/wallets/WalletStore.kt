@@ -39,6 +39,16 @@ class WalletStore(private val store: KeyValueStore, private val secrets: SecretS
     private var hidden = false
 
     init {
+        read()
+    }
+
+    private fun read() {
+        enabledSet = null
+        walletRows.clear()
+        decoyOnMap.clear()
+        decoyCountMap.clear()
+        decoyRows.clear()
+        hidden = false
         store.get(KEY)?.let { text ->
             val root = try {
                 Json.parseToJsonElement(text).jsonObject
@@ -98,6 +108,19 @@ class WalletStore(private val store: KeyValueStore, private val secrets: SecretS
         save()
         return canonical
     }
+
+    /** Adds a wallet or relabels the one with that address (a synced wallet, #345: its decoys came before it). */
+    fun putWallet(chain: Chain, address: String, label: String): String {
+        val canonical = validate(chain, address)
+        val at = walletRows.indexOfFirst { it.chain == chain && it.address.equals(canonical, ignoreCase = true) }
+        if (at < 0) return addWallet(chain, canonical, label)
+        walletRows[at] = walletRows[at].copy(label = label)
+        save()
+        return walletRows[at].address
+    }
+
+    /** Reads the store again (a sync wrote it). */
+    fun reload() = read()
 
     fun removeWallet(chain: Chain, address: String) {
         walletRows.removeAll { it.chain == chain && it.address == address }

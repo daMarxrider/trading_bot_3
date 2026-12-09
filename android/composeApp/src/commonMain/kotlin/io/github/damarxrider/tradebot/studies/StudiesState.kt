@@ -36,6 +36,11 @@ class StudiesState(store: KeyValueStore) {
     var signal by mutableStateOf(studyStore.signal())
         private set
 
+    /** Reads the layouts again (a sync wrote them, #345). */
+    fun reloadLayouts() {
+        layouts = studyStore.layouts()
+    }
+
     /** Saved layouts of indicators, signal and line style, by name (desktop: Loadouts). */
     var layouts by mutableStateOf(studyStore.layouts())
         private set
