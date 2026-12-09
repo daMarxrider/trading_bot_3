@@ -39,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tradebot.sync import DesktopSide, Record, SyncState, plan
+from tradebot.sync_settings import with_defaults
 
 log = logging.getLogger(__name__)
 
@@ -257,8 +258,9 @@ class SyncService:
         theirs = body.get("digests")
         if not isinstance(theirs, dict):
             raise ApiError(400, "digests missing")
-        mine = self.side.records()
-        p = plan({k: r.digest for k, r in mine.items()}, theirs, self.state.bases.get(device, {}))
+        base = with_defaults(self.state.bases.get(device, {}))  # settings at their defaults (#345)
+        mine = self.side.records(base)
+        p = plan({k: r.digest for k, r in mine.items()}, theirs, base)
         name = self.state.devices[device].get("name", "")
         preview = {"give": len(p.give), "take": len(p.take), "conflicts": len(p.conflicts)}
         request = Request("sync", device, name, preview=preview)

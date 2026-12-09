@@ -182,7 +182,11 @@ def plan(mine: dict[str, str], theirs: dict[str, str], base: dict[str, str]) -> 
 
 
 def describe(record: Record) -> str:
-    """One line for the preview: ``buy 2 SAP.DE · 2026-03-02``, ``Scalable Capital trades file``."""
+    """One line for the preview: ``buy 2 SAP.DE · 2026-03-02``, ``Scalable Capital trades file``,
+    ``Watchlist “Main”``."""
+    if record.key.startswith("set:"):
+        from tradebot.sync_settings import describe_setting
+        return describe_setting(record.key, record.data)
     if record.key.startswith("doc:"):
         _, broker, kind = record.key.split(":", 2)
         return f"{BROKER_TITLES.get(broker, broker)} {kind} file"
@@ -213,6 +217,8 @@ class SyncState:
         bases = raw.get("bases", {})
         self.bases: dict[str, dict[str, str]] = {k: dict(v) for k, v in bases.items()}
         self.devices: dict[str, dict] = {k: dict(v) for k, v in raw.get("devices", {}).items()}
+        #: setting key -> the JSON it was received as (#345, :mod:`tradebot.sync_settings`)
+        self.held: dict[str, str] = {str(k): str(v) for k, v in raw.get("held", {}).items()}
 
     def forget(self, device: str) -> None:
         """Unpairs a device: its token stops working and the next pairing starts from scratch."""
@@ -223,7 +229,8 @@ class SyncState:
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        data = {"tombstones": self.tombstones, "bases": self.bases, "devices": self.devices}
+        data = {"tombstones": self.tombstones, "bases": self.bases, "devices": self.devices,
+                "held": self.held}
         # the paired devices' token hashes: readable by the user only
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -237,15 +244,19 @@ class DesktopSide:
     broker's setting pointed at it; the user's own file is left as it was."""
 
     def __init__(self, journal, state: SyncState, folder: Path | None = None, credentials=None,
-                 save_setting=None):
+                 save_setting=None, settings=None):
         from tradebot import config
         self.journal = journal
+        #: the setting kinds (#345): a :class:`tradebot.sync_settings.DesktopSettings`, or None
+        self.settings = settings
         self.state = state
         self.folder = Path(folder) if folder else config.os_config_dir() / "sync"
         self._credentials = credentials or config.broker_credentials
         self._save_setting = save_setting or config.save_config_value
 
-    def records(self) -> dict[str, Record]:
+    def records(self, base: dict[str, str] | None = None) -> dict[str, Record]:
+        """Every record; ``base``, the last sync's digests with the device asking, tells which
+        settings were deleted here since."""
         out: dict[str, Record] = {}
         for f in self.journal.fills():
             data = fill_data(f)
@@ -260,6 +271,9 @@ class DesktopSide:
                     text = path.read_text(encoding="utf-8-sig")
                     key = doc_key(broker, kind)
                     out[key] = Record(key, {"packed": pack(text)}, doc_digest(text))
+        if self.settings is not None:
+            from tradebot.sync_settings import setting_records
+            out.update(setting_records(self.settings.kinds(), self.state.held, base or {}))
         return out
 
     def delete_fill(self, fill_id: int) -> None:
@@ -284,6 +298,9 @@ class DesktopSide:
                 error = self._apply_doc(r)
                 if error:
                     errors[r.key] = error
+        if self.settings is not None:
+            from tradebot.sync_settings import apply_settings
+            errors.update(apply_settings(self.settings.kinds(), self.state.held, records))
         self.state.save()
         return errors
 

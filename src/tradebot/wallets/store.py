@@ -82,6 +82,26 @@ class WalletStore:
         self._save()
         return address
 
+    def put_wallet(self, chain: Chain, address: str, label: str = "") -> str:
+        """Add a wallet or relabel the one with that address (a synced wallet, #345: its decoys
+        came before it). Returns the canonical address."""
+        address = validate(chain, address)
+        for w in self._data.get("wallets", []):
+            if w["chain"] == chain.value and w["address"].lower() == address.lower():
+                w["label"] = label
+                self._save()
+                return w["address"]
+        return self.add_wallet(chain, address, label)
+
+    def reload(self) -> None:
+        """Read the file again (a sync wrote it)."""
+        try:
+            self._data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self._data = {}
+        except (OSError, ValueError) as exc:
+            raise WalletError(f"cannot read {self.path}: {exc}") from exc
+
     def remove_wallet(self, chain: Chain, address: str) -> None:
         keep = [w for w in self._data.get("wallets", [])
                 if not (w["chain"] == chain.value and w["address"] == address)]

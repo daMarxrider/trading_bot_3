@@ -222,6 +222,13 @@ class WatchlistPanel(QWidget):
             return None
         return name
 
+    def reload(self):
+        """Read the lists again (a phone sync changed them, #345); the shown list stays if it
+        still exists."""
+        self.lists = watchlists()
+        self._fill_selector(self.current)
+        self.changed.emit()
+
     def _fill_selector(self, name: str | None):
         self.selector.blockSignals(True)
         self.selector.clear()

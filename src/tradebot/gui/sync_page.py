@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 from tradebot.gui.theme import ThemeManager
 from tradebot.journal import Journal
 from tradebot.sync import DesktopSide, SyncState
+from tradebot.sync_settings import DesktopSettings
 
 log = logging.getLogger(__name__)
 
@@ -49,11 +50,14 @@ class SyncPage(QWidget):
     _paired = pyqtSignal()  # a phone was saved as paired, from a server thread
 
     def __init__(self, state: SyncState | None = None, journal_factory=Journal, side_factory=None,
-                 server_factory=None, parent=None):
+                 server_factory=None, parent=None, app_settings=None):
         super().__init__(parent)
         self.state = state or SyncState()
         self._journal_factory = journal_factory
-        self._side_factory = side_factory or (lambda j, s: DesktopSide(j, s))
+        # settings sync (#345) only with the window's Settings: a second instance of
+        # settings.json would be overwritten by the window's next save
+        kinds = DesktopSettings(app_settings) if app_settings is not None else None
+        self._side_factory = side_factory or (lambda j, s: DesktopSide(j, s, settings=kinds))
         self._server_factory = server_factory or _start_server
         self._server = None
         self._journal = None

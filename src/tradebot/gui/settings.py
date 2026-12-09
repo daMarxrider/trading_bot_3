@@ -80,9 +80,11 @@ class SettingsDialog(QDialog):
     update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
     synced = pyqtSignal()  #: a phone synced the journal or broker files (#336)
 
-    def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False):
+    def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False,
+                 app_settings=None):
         super().__init__(parent)
         self.themes = themes
+        self._app_settings = app_settings  # the window's Settings, for Sync Devices (#345)
         self.setWindowTitle("Settings")
         if embedded:  # a page of the main window (#191), not a window of its own: no Close button
             self.setWindowFlags(Qt.WindowType.Widget)
@@ -187,7 +189,7 @@ class SettingsDialog(QDialog):
     def _sync_page(self) -> QWidget:
         from tradebot.gui.sync_page import SyncPage
 
-        self.sync_page = SyncPage()
+        self.sync_page = SyncPage(app_settings=self._app_settings)
         self.sync_page.message.connect(self.message)
         self.sync_page.synced.connect(self.synced)
         return self.sync_page
