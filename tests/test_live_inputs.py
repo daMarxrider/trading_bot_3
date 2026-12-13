@@ -34,10 +34,7 @@ def offline(monkeypatch):
 
 
 def run(*args):
-    res = CliRunner().invoke(main.app, list(args))
-    if res.exception is not None and not isinstance(res.exception, SystemExit):  # TEMP #361 diagnostics
-        raise res.exception
-    return res
+    return CliRunner().invoke(main.app, list(args))
 
 
 def message(result) -> str:
