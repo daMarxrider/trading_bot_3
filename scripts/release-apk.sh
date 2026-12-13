@@ -40,6 +40,8 @@ git -C "$repo" archive "$tag" android | tar -x -C "$work"
 unsigned=$(ls "$work"/android/androidApp/build/outputs/apk/release/*-unsigned.apk)
 out="$repo/android/build/release/tradebot-$version.apk"
 mkdir -p "$(dirname "$out")"
+# R8's mapping decodes this release's stack traces (#358); the build folder above is deleted on exit
+cp "$work"/android/androidApp/build/outputs/mapping/release/mapping.txt "${out%.apk}-mapping.txt"
 pass=(); [[ -n ${TRADEBOT_KS_PASS:-} ]] && pass=(--ks-pass env:TRADEBOT_KS_PASS)
 "$apksigner" sign --ks "$keystore" --ks-key-alias "$alias" "${pass[@]}" --out "$out" "$unsigned"
 "$apksigner" verify --print-certs "$out" | grep -m1 'SHA-256'
