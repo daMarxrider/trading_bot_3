@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds standalone binaries with PyInstaller (packaging/tradebot.spec) after the test suite passes.
+# Builds standalone binaries with PyInstaller (packaging/tradebot.spec) once the test suite has passed on the tree.
 # A v* tag publishes them to the GitHub Release for that tag; a manual run from a branch
 # ("Run workflow") only uploads them as workflow artifacts.
 name: release
@@ -17,11 +17,58 @@ permissions:
   contents: read
 
 jobs:
+  # A tag's commit is the squash of a merged PR whose tests.yml run already tested the identical tree (main's ruleset
+  # makes the branch be up to date first), so the release doesn't run the suite again and doesn't queue for a second
+  # set of test runners (#361). Anything without such a run (a manual run from a branch, a tag pushed by hand on
+  # another commit) runs tests.yml here as before.
+  tested:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read  # tests.yml runs
+      contents: read
+      pull-requests: read  # the merged PR of the tagged commit
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - name: Find a green tests run of this tree
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          green() {  # the URL of a successful tests.yml run for commit $1 and event $2, or nothing
+            gh api "repos/$GH_REPO/actions/workflows/tests.yml/runs?head_sha=$1&event=$2&status=success&per_page=1" \
+              --jq '.workflow_runs[0].html_url // empty'
+          }
+          find_run() {  # any failing lookup ends here without a run, and the tests run instead
+            [[ "$GITHUB_REF" == refs/tags/v* ]] || return 0
+            run=$(green "$GITHUB_SHA" push) || return 1  # a push run tested exactly this commit
+            [ -n "$run" ] && return 0
+            tree=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.tree.sha) || return 1
+            heads=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .head.sha') || return 1
+            for head in $heads; do
+              # the PR run tested the merge of main into the head; with the head up to date that is the head's tree,
+              # and the squash commit has the same tree
+              [ "$(gh api "repos/$GH_REPO/commits/$head" --jq .commit.tree.sha)" = "$tree" ] || continue
+              run=$(green "$head" pull_request) || return 1
+              [ -n "$run" ] && return 0
+            done
+            return 0
+          }
+          run=""
+          find_run || { run=""; echo "::warning::could not look up earlier tests runs"; }
+          if [ -n "$run" ]; then echo "already tested: $run"; else echo "no green tests run of this tree: running the tests"; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   tests:
+    needs: tested
+    if: needs.tested.outputs.run == ''
     uses: ./.github/workflows/tests.yml
 
   build:
-    needs: tests
+    needs: [tested, tests]
+    # runs when the tests passed here or were skipped because an earlier run of the same tree passed
+    if: ${{ !cancelled() && needs.tested.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tests.result) }}
     strategy:
       fail-fast: false
       matrix:
@@ -173,7 +220,8 @@ jobs:
 
   release:
     needs: build  # waits for every platform, so all assets land in one release without racing
-    if: startsWith(github.ref, 'refs/tags/v')
+    # explicit result check: a skipped `tests` job upstream would otherwise skip this job too
+    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
