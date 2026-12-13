@@ -325,6 +325,7 @@ def test_in_a_dollar_portfolio_the_booked_euro_dividends_are_shown_in_dollars(
 
 def _probe_361(app, v):  # TEMP #361 diagnostics
     from PyQt6.QtGui import QFontDatabase, QFontInfo
+    from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QWidget
     rows = []
     for w in v.findChildren(QWidget):
@@ -333,5 +334,12 @@ def _probe_361(app, v):  # TEMP #361 diagnostics
                          w.text()[:50] if hasattr(w, "text") and callable(w.text) else "",
                          QFontInfo(w.font()).family(), w.font().pixelSize(), w.font().pointSizeF()))
     rows.sort(reverse=True)
+    for w in [v] + v.findChildren(QWidget):
+        if w.isVisibleTo(v) and w.minimumSizeHint().width() > 500:
+            kids = [(c.minimumSizeHint().width(), type(c).__name__, c.objectName(),
+                     c.text()[:20] if hasattr(c, "text") and callable(c.text) else "")
+                    for c in w.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                    if c.isVisibleTo(v)]
+            rows.insert(0, (w.minimumSizeHint().width(), type(w).__name__, w.objectName(), "KIDS", kids))
     return "\n".join([f"families={QFontDatabase.families()} appfont={QFontInfo(app.font()).family()} "
-                       f"prop={app.property('tradebot_fonts_loaded')}"] + [str(r) for r in rows[:15]])
+                       f"prop={app.property('tradebot_fonts_loaded')}"] + [str(r) for r in rows[:30]])
