@@ -33,6 +33,16 @@ def pytest_addoption(parser):
                      help="also run the contract tests of the real lookup sources (online)")
 
 
+def pytest_sessionfinish(session):
+    """Let background work that GUI tests started (``run_async`` on Qt's global thread pool) finish before Python
+    shuts down; a task still running then emits on a signal object that is already gone, which once printed
+    "wrapped C/C++ object of type _Signals has been deleted" at the end of a pytest-xdist worker (#361)."""
+    import sys
+    if "PyQt6.QtCore" in sys.modules:
+        from PyQt6.QtCore import QThreadPool
+        QThreadPool.globalInstance().waitForDone(10_000)
+
+
 def pytest_collection_modifyitems(config, items):
     """Tests marked ``slow`` only run with ``--slow``, ``contract`` with ``--contract``, ``network`` with ``--network``."""
     for mark, option in (("slow", "--slow"), ("contract", "--contract"), ("network", "--network")):
