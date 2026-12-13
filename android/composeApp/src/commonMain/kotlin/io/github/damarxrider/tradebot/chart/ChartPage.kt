@@ -53,6 +53,7 @@ import io.github.damarxrider.tradebot.news.NewsReader
 import io.github.damarxrider.tradebot.news.rememberNow
 import io.github.damarxrider.tradebot.studies.StudiesState
 import io.github.damarxrider.tradebot.studies.renderStudies
+import io.github.damarxrider.tradebot.studies.rememberStudyLayers
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.symbols.infoFor
@@ -148,7 +149,7 @@ fun ChartPage(
         market = got
         marketErrors = errors
     }
-    val layers = remember(candles, studies.active, themeColors, market, marketErrors) {
+    val layers = rememberStudyLayers(candles, studies.active, themeColors, market, marketErrors) {
         renderStudies(studies.active.studies, candles, themeColors, market.filterValues { it.size == candles.size }, marketErrors)
     }
     // what the price pane draws: Heikin-Ashi and Renko replace the candles, Compare draws percent lines

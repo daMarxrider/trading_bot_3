@@ -393,7 +393,10 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
             val theirs = DoubleArray(days.size - i0) { k -> benchMap[days[i0 + k]]?.let { lastB = it }; if (bBase == null || lastB.isNaN()) Double.NaN else ((1 + lastB) / (1 + bBase) - 1) * 100 }
             // #276: Value compares the money with every deposit invested in the benchmark on its day
             var valueView by remember { mutableStateOf(false) }
-            val restarted = remember(p, state.period) { state.performanceFor(state.period) }
+            // computed off the main thread (#359); the last period's figures stay until the new ones are ready
+            var restartedNow by remember { mutableStateOf<Performance?>(null) }
+            LaunchedEffect(p, state.period) { restartedNow = state.performanceFor(state.period) }
+            val restarted = restartedNow
             ChipRow(
                 listOf("Return", "Value"), if (valueView) 1 else 0,
                 tips = listOf(

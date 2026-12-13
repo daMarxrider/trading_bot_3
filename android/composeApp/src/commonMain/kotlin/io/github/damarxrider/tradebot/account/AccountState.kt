@@ -17,9 +17,11 @@ import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
 /** The brokers without a trading API (desktop brokers/stocks.py): their holdings come from a CSV file. */
 enum class ManualBroker(val id: String, val title: String) { Scalable("scalable", "Scalable Capital"), TradeRepublic("traderepublic", "Trade Republic") }
@@ -75,11 +77,16 @@ class PortfolioState(
     var priceNotes by mutableStateOf<List<String>>(emptyList())
         private set
 
-    /** The performance restarted at [period]'s first day (desktop `performance(start=…)`, #276); null before analysing. */
-    fun performanceFor(period: Period): Performance? {
+    /**
+     * The performance restarted at [period]'s first day (desktop `performance(start=…)`, #276); null before analysing.
+     * Computed on [Dispatchers.Default] (#359): a large portfolio takes tens of milliseconds.
+     */
+    suspend fun performanceFor(period: Period): Performance? {
         val p = perf ?: return null
         val i = inputs ?: return p
-        return performance(i.fills, i.closes, i.bench, periodStart(period.key, p.history.days.last()), i.moves, i.cash) ?: p
+        return withContext(Dispatchers.Default) {
+            performance(i.fills, i.closes, i.bench, periodStart(period.key, p.history.days.last()), i.moves, i.cash) ?: p
+        }
     }
     var risk by mutableStateOf<List<RiskShare>?>(null)
         private set
@@ -114,7 +121,14 @@ class PortfolioState(
     }
 
     /** The history's share changes: the export's, the trades files' and the journal's live stock fills (#277), oldest first. */
-    val historyChanges: List<ShareChange> get() = (shareChanges + tradeFiles.values.flatten() + journalChanges(journal.fills("live"))).sortedBy { it.day }
+    val historyChanges: List<ShareChange>
+        get() {
+            // built again only when an input changed: the dividend history reads it several times per frame (#359)
+            val key = Triple(shareChanges, tradeFiles, journal.fills("live"))
+            changesMemo?.let { (k, v) -> if (k.first === key.first && k.second === key.second && k.third == key.third) return v }
+            return (shareChanges + tradeFiles.values.flatten() + journalChanges(key.third)).sortedBy { it.day }.also { changesMemo = key to it }
+        }
+    private var changesMemo: Pair<Triple<List<ShareChange>, Map<ManualBroker, List<ShareChange>>, List<Fill>>, List<ShareChange>>? = null
 
     /** The entitlements of the positions sold out long ago that were computed before and still hold (#322). */
     private fun keptClosed(): Map<String, List<Entitlement>> {
@@ -251,7 +265,15 @@ class PortfolioState(
     /** The cash of the export belongs to Scalable Capital: it shows with all brokers and with that one (#309). */
     val shownCash: Double get() = summary?.cash?.takeIf { brokerFilter == null || brokerFilter == ManualBroker.Scalable.id } ?: 0.0
 
-    val shown: List<Holding> get() = summary?.holdings.orEmpty().filter { brokerFilter == null || it.broker == brokerFilter }.sortedByDescending { it.value }
+    val shown: List<Holding>
+        get() {
+            // filtered and sorted again only when the summary or the broker changed: read several times per frame (#359)
+            val s = summary
+            val b = brokerFilter
+            shownMemo?.let { (k, v) -> if (k.first === s && k.second == b) return v }
+            return s?.holdings.orEmpty().filter { b == null || it.broker == b }.sortedByDescending { it.value }.also { shownMemo = (s to b) to it }
+        }
+    private var shownMemo: Pair<Pair<PortfolioSummary?, String?>, List<Holding>>? = null
 
     /** Every broker's positions, priced (crypto against USDT, stablecoins at 1), with stock dividends. */
     private var brokerHoldings: List<Holding> = emptyList()
@@ -419,7 +441,8 @@ class PortfolioState(
             .filter { !it.startsWith(io.github.damarxrider.tradebot.wallets.WALLET_PREFIX) } // priced in EUR by the wallets, below
         val raw = coroutineScope { symbols.map { s -> async { s to dailyCloses(s) } }.awaitAll() }.mapNotNull { (s, c) -> c?.let { s to it } }.toMap().toMutableMap()
         wallet?.let { raw.putAll(it.closes) }
-        val closes = run {
+        // pricing in the portfolio currency and lining the closes up with the fills: off the main thread too (#359)
+        val closes = withContext(Dispatchers.Default) {
             val out = LinkedHashMap<String, Closes>()
             val traded = fills.map { it.symbol }.toSet() + moves.map { it.symbol }
             for ((s, c) in raw.toMap()) {
@@ -433,18 +456,23 @@ class PortfolioState(
             out
         }
         val bench = rules.plain(benchmark, dailyCloses(benchmark))
-        perf = if (fills.isEmpty() && moves.isEmpty() && cashEntries.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, cashEntries)
+        val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
+        // the valuation, the price checks and the risk shares off the main thread (#359); the state is set back here
+        val (newPerf, notes, newRisk) = withContext(Dispatchers.Default) {
+            val p = if (fills.isEmpty() && moves.isEmpty() && cashEntries.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, cashEntries)
+            val n = p?.let { priceNotes(it.summary, rules.notes, if (account == null) emptyList() else checkPrices(fills, closes, it.history.days.last(), base = rules.base)) }
+            val r = if (held.size >= 2) {
+                val total = held.values.sumOf { it.value }
+                riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
+            } else null
+            Triple(p, n, r)
+        }
+        perf = newPerf
         inputs = Inputs(fills, closes, bench, moves, cashEntries)
-        priceNotes = perf?.let { p ->
-            priceNotes(p.summary, rules.notes, if (account == null) emptyList() else checkPrices(fills, closes, p.history.days.last(), base = rules.base))
-        }.orEmpty() + wallet?.notes.orEmpty()
+        priceNotes = notes.orEmpty() + wallet?.notes.orEmpty()
         if (perf == null) perfError = "No fills in the journal yet: performance is rebuilt from your trades (place orders here, or import the desktop's journal)."
         else if (bench == null) perfError = "No prices for the benchmark $benchmark."
-        val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
-        risk = if (held.size >= 2) {
-            val total = held.values.sumOf { it.value }
-            riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
-        } else null
+        risk = newRisk
         analysedKey = key
         analysedAt = at
     }

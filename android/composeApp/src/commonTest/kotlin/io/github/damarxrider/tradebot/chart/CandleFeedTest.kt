@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -77,7 +78,7 @@ class CandleFeedTest {
             },
         )
         val http = HttpClient(engine)
-        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime })
+        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime }, work = EmptyCoroutineContext)
         var shown = emptyList<Candle>()
         var shows = 0
         runFor(60_000) {

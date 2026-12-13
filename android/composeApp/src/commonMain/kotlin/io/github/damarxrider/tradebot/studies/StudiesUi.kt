@@ -349,7 +349,7 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
 private fun StudyPreview(state: StudiesState, indicatorId: String, params: Map<String, Double>, color: Int, width: Float, dash: String?, modifier: Modifier) {
     val colors = LocalTradebotColors.current
     val candles = state.candles
-    val layers = remember(candles, indicatorId, params, color, colors.series, width, dash) {
+    val layers = rememberStudyLayers(candles, indicatorId, params, color, colors.series, width, dash) {
         renderStudies(listOf(Study(0, indicatorId, params, color, width = width, dash = dash)), candles, colors)
     }
     // one child for the caller's layout: a Row would otherwise give the full-width divider all the room

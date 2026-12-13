@@ -4,6 +4,8 @@ package io.github.damarxrider.tradebot.data
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.ktor.client.HttpClient
 import io.ktor.http.Url
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -164,7 +166,8 @@ class EconCalendar(private val http: HttpClient, private val store: KeyValueStor
     /** Every feed event of the weeks the app has seen (no network). */
     fun stored(): List<EconEvent> = read()
 
-    suspend fun load(from: Long, to: Long, minImpact: String = "high"): List<EconEvent> {
+    /** The events between [from] and [to]; main-safe (#359): the stored events and the feed are parsed off the main thread. */
+    suspend fun load(from: Long, to: Long, minImpact: String = "high"): List<EconEvent> = withContext(Dispatchers.Default) {
         var cached = read()
         val fetched = store.get(KEY_FETCHED)?.toLongOrNull() ?: 0L
         if (now() - fetched >= Economic.CACHE_MILLIS) {
@@ -178,7 +181,7 @@ class EconCalendar(private val http: HttpClient, private val store: KeyValueStor
                 // offline or the feed changed: the cache and the schedule remain
             }
         }
-        return Economic.merge(cached, from, to, minImpact)
+        Economic.merge(cached, from, to, minImpact)
     }
 
     companion object {
