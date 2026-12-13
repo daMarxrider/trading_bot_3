@@ -18,6 +18,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+# yfinance works out its cache folder with platformdirs when it is first imported, and the CLI imports it lazily.
+# Several tests fake sys.platform = "linux"; on Windows, a first import inside one of them makes platformdirs'
+# Windows resolver raise NotImplementedError and the command exits with 1 (#361: with pytest-xdist such a module can
+# be a worker's first). Import it here, on the real platform.
+import yfinance  # noqa: E402, F401
+
 
 def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
