@@ -106,7 +106,7 @@ QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 pytest.importorskip("pyqtgraph")
 QApplication = QtWidgets.QApplication
 
-from PyQt6.QtCore import QModelIndex, QThreadPool  # noqa: E402
+from PyQt6.QtCore import QEvent, QModelIndex, QThreadPool  # noqa: E402
 
 from tradebot.config import Settings  # noqa: E402
 from tradebot.gui import watchlists as wl  # noqa: E402
@@ -320,8 +320,10 @@ def test_touch_rows_are_finger_sized_and_long_press_opens_the_menu(app, tmp_path
     assert row.remove.isVisibleTo(p) == touch  # no hover on a touchscreen: the ✕ is always there
     assert not touch or p.list.visualItemRect(p.list.item(0)).height() >= 48  # finger-sized
     if touch:  # press and hold the row
-        touch_press(p.list.viewport(), p.list.visualItemRect(p.list.item(0)).center())
+        center = p.list.visualItemRect(p.list.item(0)).center()
+        touch_press(p.list.viewport(), center)
         assert wait_for(lambda: getattr(p, "_menu", None) is not None)
+        touch_press(p.list.viewport(), center, QEvent.Type.MouseButtonRelease)
         p._menu.close()
     p._row_menu(p.list.viewport().mapToGlobal(p.list.visualItemRect(p.list.item(0)).center()))
     assert [a.text() for a in p._menu.actions() if a.text()] == ["Chart AAPL", "Move up", "Move down", "Remove AAPL"]

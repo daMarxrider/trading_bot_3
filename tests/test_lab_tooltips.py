@@ -135,6 +135,7 @@ def test_long_press_by_touch_shows_the_tooltip(touch_lab):
     # poll: on a loaded CI runner the 500 ms long-press timer can fire well after a fixed wait would have ended
     wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == field.toolTip())
     assert QToolTip.isVisible() and QToolTip.text() == field.toolTip(), (hit, QToolTip.text()[:60])
+    touch_press(field, center, QEvent.Type.MouseButtonRelease)  # no button left down for later tests
     QToolTip.hideText()
 
     touch_press(field, center)  # a short tap shows nothing
@@ -162,6 +163,7 @@ def test_long_press_filter_stays_out_of_a_theme_switch(app, tmp_path, monkeypatc
             assert calls == []
         else:
             touch_press(view.population, view.population.rect().center())  # it does see the input
+            touch_press(view.population, view.population.rect().center(), QEvent.Type.MouseButtonRelease)
             assert calls
     finally:
         close_lab(app, view)
