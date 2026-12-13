@@ -39,7 +39,12 @@ class YahooClient(
             )
         }
         if (bars.isEmpty()) throw MarketDataException("$SOURCE: no candles for $symbol")
-        return if (timeframe == Timeframe.H4) resample(bars, timeframe.millis) else bars
+        val lastTrade = result["meta"]?.obj?.get("regularMarketTime").long()?.times(1000)
+        val live = bars.last().time.let { it == lastTrade || it % 60_000L != 0L }
+        val span = if (timeframe == Timeframe.H4) Timeframe.H1.millis else timeframe.millis // H4 is built from hours
+        // the forming bar is stamped with its last trade, not its start (#360): fold it into the bar it belongs to
+        val whole = if (live) foldLiveRow(bars, span) else bars
+        return if (timeframe == Timeframe.H4) resample(whole, timeframe.millis) else whole
     }
 
     /** Last price against the previous session's close, from the chart endpoint's metadata (the quote API wants a cookie). */
@@ -131,6 +136,23 @@ class YahooClient(
             return "$base-${if (quote in STABLECOINS) "USD" else quote}"
         }
     }
+}
+
+/**
+ * [bars] whose last row is Yahoo's live row, stamped with the last trade's time (23:30:45 on an hourly chart, a
+ * Friday 21:00:01 row after a weekly bar), made a whole bar of [span] (#360): within the previous bar's span it is
+ * folded into that bar, else it gets the start of its own bar, counted in spans from the previous one.
+ */
+internal fun foldLiveRow(bars: List<Candle>, span: Long): List<Candle> {
+    if (bars.size < 2) return bars
+    val live = bars.last()
+    val prev = bars[bars.lastIndex - 1]
+    val whole = if (live.time < prev.time + span) {
+        prev.copy(high = maxOf(prev.high, live.high), low = minOf(prev.low, live.low), close = live.close, volume = maxOf(prev.volume, live.volume))
+    } else {
+        live.copy(time = prev.time + (live.time - prev.time) / span * span)
+    }
+    return if (live.time < prev.time + span) bars.dropLast(2) + whole else bars.dropLast(1) + whole
 }
 
 /** Merges [bars] into buckets of [millis] aligned to the epoch (UTC), e.g. 60m bars into 4h candles. */
