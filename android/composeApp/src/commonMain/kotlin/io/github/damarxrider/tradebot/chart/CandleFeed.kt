@@ -7,6 +7,7 @@ import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.data.isCrypto
 import io.github.damarxrider.tradebot.data.mergeLatest
+import io.github.damarxrider.tradebot.data.overlaps
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -44,7 +45,7 @@ internal suspend fun followCandles(
     beforeEach: suspend () -> Unit = {},
 ) {
     suspend fun full(s: String) = if (bars == null) market.candles(s, timeframe) else market.history(s, timeframe, bars)
-    suspend fun fresh(s: String, held: List<Candle>) = if (held.isEmpty()) full(s) else mergeLatest(held, market.latest(s, timeframe))
+    suspend fun fresh(s: String, held: List<Candle>) = refreshed(held, timeframe, { full(s) }) { market.latest(s, timeframe) }
     var leg = if (divisor == null) initial else emptyList()
     var other = emptyList<Candle>()
     var shown = initial
@@ -74,8 +75,21 @@ internal suspend fun followCandles(
         } catch (e: MarketDataException) {
             fail(e.message ?: "Couldn't load $symbol")
         }
-        delay(pause)
+        delay(if (shown.isEmpty()) minOf(pause, RETRY_MS) else pause)
     }
+}
+
+/** How soon a chart that shows nothing yet (its first load failed) tries again, whatever its timeframe. */
+private const val RETRY_MS = 20_000L
+
+/**
+ * [held] brought up to date: [full] when nothing is held or [latest] doesn't reach back to it (the app was in the
+ * background, or refreshes failed, for longer than [latest] spans: merging would leave a hole), else [latest] merged in.
+ */
+private suspend fun refreshed(held: List<Candle>, timeframe: Timeframe, full: suspend () -> List<Candle>, latest: suspend () -> List<Candle>): List<Candle> {
+    if (held.isEmpty()) return full()
+    val newest = latest()
+    return if (overlaps(held, newest, timeframe)) mergeLatest(held, newest, timeframe) else full()
 }
 
 /**
@@ -103,7 +117,7 @@ internal suspend fun followCompared(
                 async {
                     val had = held[s].orEmpty()
                     s to try {
-                        if (had.isEmpty()) market.candles(s, timeframe) else mergeLatest(had, market.latest(s, timeframe))
+                        refreshed(had, timeframe, { market.candles(s, timeframe) }) { market.latest(s, timeframe) }
                     } catch (e: MarketDataException) {
                         null
                     }
@@ -118,6 +132,6 @@ internal suspend fun followCompared(
             lastFailed = failed
             show(next, failed)
         }
-        delay(pause)
+        delay(if (held.keys.containsAll(symbols)) pause else minOf(pause, RETRY_MS))
     }
 }
