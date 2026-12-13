@@ -7,6 +7,12 @@ import os
 # make the GUI tests open real windows, and the compositor's "application not responding"
 # dialog fires whenever one blocks the event loop. conftest loads before any Qt import.
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# The CLI's rich console takes its size from COLUMNS/LINES once, when tradebot.cli.main is imported, and keeps it.
+# CLI tests set COLUMNS for each call instead, so the size of the terminal pytest started in must not stick: a
+# pytest-xdist worker on Linux starts with COLUMNS=80 and LINES=24 already set (#361), which froze the console at
+# 80 columns. Drop them before anything imports the CLI.
+for _var in ("COLUMNS", "LINES"):
+    os.environ.pop(_var, None)
 
 import numpy as np
 import pandas as pd
@@ -50,6 +56,20 @@ def _flush_deferred_deletes(module):
         qapp.processEvents()
 
 
+_application = []  #: the session's QApplication, see _keep_the_application
+
+
+def _keep_the_application():
+    """Keep the first QApplication for the whole session. A GUI module's ``app`` fixture holds the only reference
+    to the application it creates, so at the end of that module Qt destroys it and the next GUI module builds a
+    new one, without the fonts the first had registered (and a collected QApplication can crash Qt). Which module
+    comes first depends on the order, and with pytest-xdist on how the modules are split between workers (#361)."""
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is not None and not _application:
+        _application.append(app)
+
+
 @pytest.fixture(autouse=True)
 def _collect_garbage_between_gui_tests(request):
     """Free reference cycles between GUI tests, never in the middle of one.
@@ -62,10 +82,12 @@ def _collect_garbage_between_gui_tests(request):
     if not hasattr(request.module, "QApplication"):  # only GUI test modules run Qt's event loop
         yield
         return
+    _keep_the_application()
     gc.disable()
     try:
         yield
     finally:
+        _keep_the_application()  # also one the test made itself
         _flush_deferred_deletes(request.module)
         gc.enable()
         gc.collect()
