@@ -20,8 +20,9 @@ interface MarketData {
     suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = candles(symbol, timeframe)
 
     /**
-     * The newest few candles, the forming one last, never cached: the chart's Live mode merges them into what it
-     * shows ([mergeLatest]). Binance answers with three candles; the default (Yahoo) is [candles].
+     * The newest few candles, the forming one last, never cached: after its first load the chart merges them into
+     * what it shows ([mergeLatest]) on every refresh (#360). Binance answers with three candles, Yahoo with a few
+     * days; the default is [candles].
      */
     suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = candles(symbol, timeframe)
 
@@ -62,18 +63,29 @@ fun createMarketData(http: HttpClient, eodhdKey: () -> String? = { null }): Mark
 
 /**
  * [shown] with [latest] merged in (desktop `merge_candle`, for whole candles): a candle at a time already shown
- * replaces it, a newer one is appended; older ones (from before the last full load) change nothing.
+ * replaces it, a newer one is appended; older ones (from before the last full load) change nothing. Returns [shown]
+ * itself when nothing changed, so a refresh that brings nothing new recomputes nothing on the chart (#360).
  */
 fun mergeLatest(shown: List<Candle>, latest: List<Candle>): List<Candle> {
     if (shown.isEmpty()) return latest
     val out = shown.toMutableList()
+    var changed = false
+    fun set(i: Int, c: Candle) {
+        if (out[i] != c) {
+            out[i] = c
+            changed = true
+        }
+    }
     for (c in latest.sortedBy { it.time }) {
         val last = out.last().time
         when {
-            c.time > last -> out += c
-            c.time == last -> out[out.lastIndex] = c
-            out.size >= 2 && c.time == out[out.lastIndex - 1].time -> out[out.lastIndex - 1] = c // the candle that just closed
+            c.time > last -> {
+                out += c
+                changed = true
+            }
+            c.time == last -> set(out.lastIndex, c)
+            out.size >= 2 && c.time == out[out.lastIndex - 1].time -> set(out.lastIndex - 1, c) // the candle that just closed
         }
     }
-    return out
+    return if (changed) out else shown
 }
