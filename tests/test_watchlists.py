@@ -114,6 +114,7 @@ from tradebot.gui.chart import ChartView  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 
 from .conftest import make_ohlc  # noqa: E402
+from .test_lab_tooltips import touch_press, wait_for  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -318,6 +319,10 @@ def test_touch_rows_are_finger_sized_and_long_press_opens_the_menu(app, tmp_path
     row = p.list.itemWidget(p.list.item(0))
     assert row.remove.isVisibleTo(p) == touch  # no hover on a touchscreen: the ✕ is always there
     assert not touch or p.list.visualItemRect(p.list.item(0)).height() >= 48  # finger-sized
+    if touch:  # press and hold the row
+        touch_press(p.list.viewport(), p.list.visualItemRect(p.list.item(0)).center())
+        assert wait_for(lambda: getattr(p, "_menu", None) is not None)
+        p._menu.close()
     p._row_menu(p.list.viewport().mapToGlobal(p.list.visualItemRect(p.list.item(0)).center()))
     assert [a.text() for a in p._menu.actions() if a.text()] == ["Chart AAPL", "Move up", "Move down", "Remove AAPL"]
     assert p._long_press.on_long_press == p._row_menu

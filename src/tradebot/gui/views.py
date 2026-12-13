@@ -1603,7 +1603,7 @@ class BacktestView(QWidget):
         self._algo_changed(self.algo.currentText())
         self.generation.connect(self._progress)
         self.meta_step.connect(self._meta_progress)
-        self._tips = LongPressTooltips(self)  # touch: press and hold anything to read its explanation
+        self._tips = LongPressTooltips(self, touch=themes.touch)  # touch: press and hold anything to read its explanation
         themes.changed.connect(self._style)
         self._style(themes.current)
 

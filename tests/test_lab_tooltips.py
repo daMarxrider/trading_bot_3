@@ -20,6 +20,7 @@ from tradebot.algorithms import build_algorithm  # noqa: E402
 from tradebot.backtest import backtest  # noqa: E402
 from tradebot.glossary import METRICS, OBJECTIVES, STRATEGIES, TERMS  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
+from tradebot.gui import touch  # noqa: E402
 from tradebot.gui.touch import tooltip_at  # noqa: E402
 from tradebot.gui.views import BacktestView  # noqa: E402
 
@@ -33,18 +34,35 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-@pytest.fixture
-def lab(app, tmp_path):
-    themes = ThemeManager(user_dir=tmp_path)
+def make_lab(app, tmp_path, touch=False):
+    themes = ThemeManager(user_dir=tmp_path, touch=touch)
     themes.apply("dark")
     view = BacktestView(None, themes, ["TEST"])
     view.resize(1200, 800)
     view.show()
     app.processEvents()
-    yield view
+    return view
+
+
+def close_lab(app, view):
     view.close()  # windows of earlier tests would otherwise cover this one's
     view.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # gone now, and its long-press filter with it
     app.processEvents()
+
+
+@pytest.fixture
+def lab(app, tmp_path):
+    view = make_lab(app, tmp_path)
+    yield view
+    close_lab(app, view)
+
+
+@pytest.fixture
+def touch_lab(app, tmp_path):
+    view = make_lab(app, tmp_path, touch=True)
+    yield view
+    close_lab(app, view)
 
 
 def test_every_form_row_explains_itself(lab):
@@ -90,11 +108,11 @@ def test_tooltips_wrap(lab):
 def touch_press(widget, pos, kind=QEvent.Type.MouseButtonPress):
     device = QPointingDevice("finger", 1, QInputDevice.DeviceType.TouchScreen, QPointingDevice.PointerType.Finger,
                              QInputDevice.Capability.Position, 1, 0)
-    local = QPointF(pos)
+    local = QPointF(widget.mapTo(widget.window(), pos))  # input arrives at the window, as from the screen
     event = QMouseEvent(kind, local, QPointF(widget.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
                         Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
                         Qt.KeyboardModifier.NoModifier, device)
-    QApplication.sendEvent(widget, event)
+    QApplication.sendEvent(widget.window().windowHandle(), event)
 
 
 def wait_for(condition, timeout_ms=10000):
@@ -106,7 +124,8 @@ def wait_for(condition, timeout_ms=10000):
     return condition()
 
 
-def test_long_press_by_touch_shows_the_tooltip(lab):
+def test_long_press_by_touch_shows_the_tooltip(touch_lab):
+    lab = touch_lab
     field = lab.population
     lab.findChild(QScrollArea).ensureWidgetVisible(field)  # a field clipped by the viewport would hit another widget
     QApplication.processEvents()
@@ -122,6 +141,30 @@ def test_long_press_by_touch_shows_the_tooltip(lab):
     touch_press(field, center, QEvent.Type.MouseButtonRelease)
     QTest.qWait(1000)  # well past the 500 ms long press: the release must have cancelled the timer
     assert not QToolTip.isVisible()
+
+
+@pytest.mark.parametrize("touch_mode", [False, True])
+def test_long_press_filter_stays_out_of_a_theme_switch(app, tmp_path, monkeypatch, touch_mode):
+    """The long-press filter runs Python for each event it sees. Without touch input it isn't installed at all;
+    with touch it sees the window's input, not the thousands of polish and paint events of a theme switch,
+    which made the switch twice as slow while it filtered the whole app (#353)."""
+    calls = []
+    monkeypatch.setattr(touch, "has_touchscreen", lambda: False)  # as on a desktop without one
+    monkeypatch.setattr(touch._LongPressFilter, "eventFilter", lambda self, obj, event: calls.append(1) or False)
+    view = make_lab(app, tmp_path, touch=touch_mode)
+    try:
+        calls.clear()
+        view.themes.apply("light")
+        app.processEvents()
+        assert view._tips.active == touch_mode
+        assert len(calls) < 50, len(calls)  # an app-wide filter saw over 10,000 here
+        if not touch_mode:
+            assert calls == []
+        else:
+            touch_press(view.population, view.population.rect().center())  # it does see the input
+            assert calls
+    finally:
+        close_lab(app, view)
 
 
 def test_tooltip_at_finds_table_cells_headers_and_labels(lab):

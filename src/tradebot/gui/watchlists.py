@@ -136,7 +136,7 @@ class WatchlistPanel(QWidget):
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(lambda pos: self._row_menu(self.list.viewport().mapToGlobal(pos)))
         enable_kinetic_scroll(self.list)
-        self._long_press = LongPressTooltips(self.list.viewport(), self._row_menu)  # touch: the row's menu
+        self._long_press = LongPressTooltips(self.list.viewport(), self._row_menu, themes.touch)  # touch: the row's menu
         self.empty = QLabel(EMPTY, objectName="Muted", wordWrap=True, alignment=Qt.AlignmentFlag.AlignCenter)
         self.body = QStackedWidget()
         self.body.addWidget(self.empty)

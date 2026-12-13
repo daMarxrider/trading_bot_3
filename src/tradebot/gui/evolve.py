@@ -337,7 +337,7 @@ class EvolveView(QWidget):
         lay.addWidget(self.columns)
         self.generation.connect(self._progress)
         self.auto_step.connect(self._auto_step)
-        self._tips = LongPressTooltips(self)
+        self._tips = LongPressTooltips(self, touch=themes.touch)
         themes.changed.connect(self._style)
         self._style(themes.current)
 
