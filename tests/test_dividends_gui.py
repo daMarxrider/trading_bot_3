@@ -123,7 +123,7 @@ def test_the_dividends_tab_fits_in_both_themes(app, tmp_path, monkeypatch, theme
         v.pages.setCurrentWidget(d)
         v.show()
         app.processEvents()
-        assert v.minimumSizeHint().width() <= size[0] - 192
+        assert v.minimumSizeHint().width() <= size[0] - 192, _probe_361(app, v)
         for k in d.kpis.values():
             for label in (k.label, k.value, k.note):
                 assert label.isVisible() and label.width() >= label.sizeHint().width(), label.text()
@@ -321,3 +321,17 @@ def test_in_a_dollar_portfolio_the_booked_euro_dividends_are_shown_in_dollars(
         assert "(USD)" in v.kpis["value"].label.text()
     finally:
         v.deleteLater()
+
+
+def _probe_361(app, v):  # TEMP #361 diagnostics
+    from PyQt6.QtGui import QFontDatabase, QFontInfo
+    from PyQt6.QtWidgets import QWidget
+    rows = []
+    for w in v.findChildren(QWidget):
+        if w.isVisibleTo(v) and not w.findChildren(QWidget):
+            rows.append((w.minimumSizeHint().width(), type(w).__name__, w.objectName(),
+                         w.text()[:50] if hasattr(w, "text") and callable(w.text) else "",
+                         QFontInfo(w.font()).family(), w.font().pixelSize(), w.font().pointSizeF()))
+    rows.sort(reverse=True)
+    return "\n".join([f"families={QFontDatabase.families()} appfont={QFontInfo(app.font()).family()} "
+                       f"prop={app.property('tradebot_fonts_loaded')}"] + [str(r) for r in rows[:15]])
