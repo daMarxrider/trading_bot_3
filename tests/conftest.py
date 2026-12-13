@@ -40,7 +40,9 @@ def pytest_sessionfinish(session):
     import sys
     if "PyQt6.QtCore" in sys.modules:
         from PyQt6.QtCore import QThreadPool
-        QThreadPool.globalInstance().waitForDone(10_000)
+        pool = QThreadPool.globalInstance()  # None when no test made a Qt application
+        if pool is not None:
+            pool.waitForDone(10_000)
 
 
 def pytest_collection_modifyitems(config, items):
