@@ -40,15 +40,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.Candle
-import io.github.damarxrider.tradebot.data.mergeLatest
-import io.github.damarxrider.tradebot.data.isCrypto
 import io.github.damarxrider.tradebot.data.Snapshot
 import io.github.damarxrider.tradebot.data.FundamentalsParser
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.EconCalendar
 import io.github.damarxrider.tradebot.data.EconEvent
 import io.github.damarxrider.tradebot.data.MarketExtras
-import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.PlatformBackHandler
 import io.github.damarxrider.tradebot.news.NewsItem
@@ -67,14 +64,10 @@ import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatPriceCompact
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import io.github.damarxrider.tradebot.ui.Tip
 import io.github.damarxrider.tradebot.ui.TipIconButton
 
-private const val CANDLE_REFRESH_MS = 20_000L
 private const val QUOTE_REFRESH_MS = 10_000L
 private val SHEET_PEEK = 80.dp
 
@@ -114,37 +107,16 @@ fun ChartPage(
     var crosshair by remember(symbol, timeframe, chartType) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(symbol, timeframe, attempt, divisor, bars, live) {
-        suspend fun full(s: String) = if (bars == null) state.market.candles(s, timeframe) else state.market.history(s, timeframe, bars)
-        while (true) {
-            awaitForeground()
-            try {
-                candles = when {
-                    divisor != null -> coroutineScope {
-                        val (a, b) = listOf(symbol, divisor).map { async { full(it) } }.awaitAll()
-                        ratioCandles(a, b).also { if (it.isEmpty()) throw MarketDataException("$symbol and $divisor have no candle times in common") }
-                    }
-                    // after the first load only the newest candles are fetched and merged: a long history isn't reloaded
-                    candles.isNotEmpty() && (live || bars != null) -> mergeLatest(candles, state.market.latest(symbol, timeframe))
-                    else -> full(symbol)
-                }
-                error = null
-            } catch (e: MarketDataException) {
-                error = e.message ?: "Couldn't load $symbol"
-            }
-            delay(if (live && divisor == null) liveInterval(symbol) else CANDLE_REFRESH_MS)
-        }
+        // the whole history once, then only the newest bars merged in (#360); candles change only when the bars did
+        followCandles(
+            state.market, symbol, timeframe, divisor, bars, live, initial = candles,
+            show = { candles = it }, fail = { error = it }, beforeEach = { awaitForeground() },
+        )
     }
     LaunchedEffect(symbol, timeframe, compared, attempt) {
-        others = others.filterKeys { it in compared }
-        while (compared.isNotEmpty()) {
-            awaitForeground()
-            val loaded = coroutineScope {
-                compared.map { s -> async { s to runCatchingMarket { state.market.candles(s, timeframe) } } }.awaitAll()
-            }
-            others = loaded.mapNotNull { (s, c) -> c?.let { s to it } }.toMap()
-            val failed = loaded.filter { it.second == null }.map { it.first }
+        followCompared(state.market, compared, timeframe, initial = others, beforeEach = { awaitForeground() }) { loaded, failed ->
+            others = loaded
             if (failed.isNotEmpty()) error = "Couldn't load ${failed.joinToString()} to compare"
-            delay(CANDLE_REFRESH_MS)
         }
     }
     val watched = state.watchlists.lists.getOrNull(state.currentList)?.symbols.orEmpty()
@@ -428,19 +400,8 @@ fun ChartPage(
     }
 }
 
-/** How often Live mode asks for the newest candles: Binance answers cheaply, Yahoo sends the whole range. */
-private fun liveInterval(symbol: String): Long = if (isCrypto(symbol)) 3_000L else 15_000L
-
 /** The two sources of event marks and the Info tab, made once per app. */
 class EventSources(val fundamentals: FundamentalsClient, val economic: EconCalendar, val extras: MarketExtras)
-
-/** A failed load as null; the caller says which symbols failed. */
-private suspend fun <T> runCatchingMarket(load: suspend () -> T): T? =
-    try {
-        load()
-    } catch (e: MarketDataException) {
-        null
-    }
 
 /** Compare names its lines; other styles show the indicator overlays. */
 private fun legendSeries(style: PriceStyle, overlays: List<OverlaySeries>): List<OverlaySeries> =

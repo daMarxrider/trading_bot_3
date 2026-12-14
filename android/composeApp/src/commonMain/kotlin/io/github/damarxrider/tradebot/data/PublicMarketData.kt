@@ -40,7 +40,7 @@ class PublicMarketData(
 
     override suspend fun latest(symbol: String, timeframe: Timeframe): List<Candle> = cryptoFirst(symbol) { crypto ->
         if (crypto) binance.candles(symbol, timeframe, limit = 3)
-        else stockFirst(symbol, timeframe, { yahoo.candles(it, timeframe) }) { it.candles(symbol, timeframe, 14) }
+        else stockFirst(symbol, timeframe, { yahoo.candles(it, timeframe, latestRange(timeframe)) }) { it.candles(symbol, timeframe, 14) }
     }
 
     override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = cryptoFirst(symbol) { crypto ->
@@ -187,6 +187,16 @@ class PublicMarketData(
             days <= 730 -> "2y"
             days <= 1825 -> "5y"
             else -> "max"
+        }
+
+        /**
+         * The short Yahoo range [latest] asks for: enough for the last two bars of [timeframe] across a weekend or a
+         * holiday, instead of the timeframe's whole range (5 years of daily bars) on every chart refresh (#360).
+         */
+        fun latestRange(timeframe: Timeframe): String = when (timeframe) {
+            Timeframe.M1 -> "1d"
+            Timeframe.W1 -> "1mo"
+            else -> "5d"
         }
 
         /** Calendar days that hold [bars] candles of [timeframe] (days: weekends and holidays left out). */
