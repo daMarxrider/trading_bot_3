@@ -169,7 +169,8 @@ class SettingsDialog(QDialog):
         return page
 
     def _glass_motion_box(self) -> QComboBox:
-        """How much the Liquid theme's glass moves (#373); the other themes have none."""
+        """How much the Liquid theme's glass (#373) and Rune Vibrancy's controls (#376) move; the
+        other themes have no motion."""
         from tradebot.gui import motion
 
         box = self.motion_box = QComboBox()
@@ -177,13 +178,14 @@ class SettingsDialog(QDialog):
             box.addItem(text, key)
         saved = load_config().get(motion.CONFIG_KEY, motion.DEFAULT)
         box.setCurrentIndex(max(box.findData(saved), 0))
-        box.setToolTip("Liquid theme: Full has ripples behind the pointer and ticker lenses that "
-                       "swell on a tick. Calm keeps the light and the colour of a tick, without "
-                       "the movement. Off keeps the glass still. Follow the system: Calm while "
-                       "the system asks for reduced motion, else Full.")
+        box.setToolTip("Liquid: Full has ripples behind the pointer and ticker lenses that swell "
+                       "on a tick; Calm keeps the light and the colour of a tick, without the "
+                       "movement; Off keeps the glass still. Rune Vibrancy: switches and "
+                       "segmented buttons spring at Full, ease at Calm, jump at Off. Follow the "
+                       "system: Calm while the system asks for reduced motion, else Full.")
         box.currentIndexChanged.connect(lambda _: self.glass_motion_chosen.emit(box.currentData()))
-        box.setEnabled(self.themes.current.liquid)
-        self.themes.changed.connect(lambda t: box.setEnabled(t.liquid))
+        box.setEnabled(self.themes.current.liquid or self.themes.current.rune)
+        self.themes.changed.connect(lambda t: box.setEnabled(t.liquid or t.rune))
         return box
 
     def _rendering_box(self) -> QGroupBox:

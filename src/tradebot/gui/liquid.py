@@ -620,10 +620,12 @@ class LiquidController(QObject):
 
     def _resolve_motion(self):
         self._prune()  # a slot: a lens Qt deleted since the last tick must not be touched
-        if self._reduced is None and self.active:  # asked once the glass is first on
+        theme = self.themes.current
+        moving = theme.liquid or theme.rune  # Rune's springs follow the setting too (#376)
+        if self._reduced is None and moving:  # asked once the glass is first on
             self._reduced = motion.reduced_motion()
             self._watcher = motion.watch(self._system_motion)
-        self.motion = motion.level(self.setting, bool(self._reduced))
+        self.motion = motion.current = motion.level(self.setting, bool(self._reduced))
         if self.motion != "full":
             self.trail.clear()
             for lens in self.lenses.values():
@@ -649,6 +651,8 @@ class LiquidController(QObject):
                 painter_of(source).removeEventFilter(self)
                 self._unwatch(source)
             self.scene = self._base = self._scene_key = None
+            if theme.rune:
+                self._resolve_motion()
 
     def rescan(self):
         """Find the panels (again): another page, a settings page built on first use."""

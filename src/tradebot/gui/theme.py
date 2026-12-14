@@ -163,6 +163,7 @@ QFrame#Segmented {{ border: 1px solid {panel_border}; border-radius: {radius_sm}
 QFrame#Segmented QToolButton {{ background: transparent; border: none; border-radius: 0;
     padding: 3px 10px; color: {muted}; }}
 QFrame#Segmented QToolButton:checked {{ background: {selection}; color: {text}; font-weight: 500; }}
+QFrame#SegmentKnob {{ background: transparent; border: none; }}
 QPushButton {{ background: {input_bg}; border: 1px solid {panel_border}; border-radius: {radius_sm}px; padding: 6px 14px; }}
 QPushButton:hover {{ border-color: {accent}; }}
 QPushButton:checked, QPushButton#Primary {{ background: {accent}; color: {accent_ink}; border-color: {accent}; }}
@@ -237,13 +238,6 @@ QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center 
 QDateEdit::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 22px; border: none; background: transparent; }}
 QDateEdit::down-arrow {{ image: url({spin_down}); width: 10px; height: 10px; }}
 QComboBox::down-arrow {{ image: url({spin_down}); width: 10px; height: 10px; }}
-QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1.5px solid {border_strong}; background: {input_bg}; }}
-QCheckBox::indicator {{ border-radius: 3px; }}
-QRadioButton::indicator {{ border-radius: 8px; }}
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {accent}; }}
-QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; image: url({check_img}); }}
-QRadioButton::indicator:checked {{ background: {accent}; border-color: {accent}; }}
-QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {panel_border}; }}
 QAbstractSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 18px; border: none; background: transparent; }}
 QAbstractSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 18px; border: none; background: transparent; }}
 QAbstractSpinBox::up-arrow {{ image: url({spin_up}); width: 10px; height: 10px; }}
@@ -340,6 +334,19 @@ QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
 """
 
 
+#: The checkbox and radio indicators, appended in every theme but Rune Vibrancy, whose style
+#: draws them as switches (#376): a rule here would take the drawing back from the style.
+CHECK_QSS = """
+QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1.5px solid {border_strong}; background: {input_bg}; }}
+QCheckBox::indicator {{ border-radius: 3px; }}
+QRadioButton::indicator {{ border-radius: 8px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {accent}; }}
+QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; image: url({check_img}); }}
+QRadioButton::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {panel_border}; }}
+"""
+
+
 #: Appended for Rune Vibrancy (#376): quiet fills instead of outlines for hover and press, the
 #: navigation as a translucent pane over the lights.
 RUNE_QSS = """
@@ -354,11 +361,15 @@ QPushButton#Nav:hover {{ background: {hover}; }}
 QPushButton#Nav:checked {{ background: {press}; }}
 QFrame#Segmented {{ background: {input_bg}; border: none; padding: 2px; }}
 QFrame#Segmented QToolButton {{ border-radius: 6px; padding: 3px 10px; }}
-QFrame#Segmented QToolButton:checked {{ background: {indicator}; color: {text}; }}
+QFrame#Segmented QToolButton:checked {{ background: transparent; color: {text}; }}
+QFrame#SegmentKnob {{ background: {indicator}; border-radius: 6px; }}
 QTabBar::tab:selected {{ border-bottom-color: {accent}; }}
 QHeaderView::section {{ font-weight: 500; }}
 """
 
+
+#: CHECK_QSS's boxes in touch mode
+TOUCH_CHECK = "QCheckBox::indicator {{ width: 24px; height: 24px; }}\n"
 
 #: Appended in touch mode: finger-sized hit targets (~40 px) and grabbable scrollbars.
 TOUCH_QSS = """
@@ -368,7 +379,6 @@ QFrame#ToolRail QToolButton {{ min-width: 44px; max-width: 44px; min-height: 44p
 QLineEdit, QComboBox, QAbstractSpinBox {{ min-height: 30px; }}
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 28px; }}
 QComboBox QAbstractItemView::item, QMenu::item, QAbstractItemView#SymbolPopup::item {{ min-height: 36px; padding: 6px 24px; }}
-QCheckBox::indicator {{ width: 24px; height: 24px; }}
 QTableView {{ font-size: 14px; }}
 QHeaderView::section {{ padding: 10px 6px; }}
 QScrollBar:vertical, QScrollBar:horizontal {{ width: 18px; height: 18px; }}
@@ -394,8 +404,9 @@ def _opaque(color: str, fallback: str) -> str:
 
 
 def stylesheet(t: Theme, touch: bool = False) -> str:
-    extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else "")
-    return (QSS + extra + (TOUCH_QSS if touch else "")).format(
+    extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
+    touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
+    return (QSS + extra + (touch_qss if touch else "")).format(
         **{**asdict(t), "radius_sm": t.radius_sm or max(4, t.radius // 2)},
         root_bg="transparent" if t.glass else t.bg,
         hover="rgba(255, 255, 255, 0.045)", press="rgba(255, 255, 255, 0.075)",
@@ -570,7 +581,7 @@ class ThemeManager(QObject):
         ThemeManager.active = self
         app = QApplication.instance()
         load_fonts()
-        if theme.liquid:  # glass popups (#373): the style that gives them glass, from now on
+        if theme.liquid or theme.rune:  # glass popups (#373), switches (#376): from now on
             from tradebot.gui import liquid_popups
 
             liquid_popups.install(_active_theme)

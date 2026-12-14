@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 from tradebot import dividends as dv
 from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_mark
 from tradebot.gui.dividend_history import GrowthPage, HistoryPage
+from tradebot.gui.springs import SegmentKnob
 from tradebot.gui.symbol_cell import SymbolLabel, install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
 
@@ -66,6 +67,7 @@ def segmented(*labels: str) -> tuple[QFrame, QButtonGroup]:
         b = QToolButton(text=text, checkable=True, checked=i == 0)
         group.addButton(b, i)
         row.addWidget(b)
+    SegmentKnob(frame, group)  # slides under the checked button in Rune Vibrancy (#376)
     return frame, group
 
 
