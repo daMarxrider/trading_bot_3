@@ -5,6 +5,7 @@ import io.github.damarxrider.tradebot.data.Candle
 import io.github.damarxrider.tradebot.data.CorporateEvent
 import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.EconEvent
+import io.github.damarxrider.tradebot.data.Timeframe
 import io.github.damarxrider.tradebot.data.mergeLatest
 import io.github.damarxrider.tradebot.theme.GraphiteColors
 import kotlin.test.Test
@@ -52,14 +53,14 @@ class ChartMarkersTest {
     fun liveCandlesReplaceTheFormingOneAndAppendNewOnes() {
         val shown = candles.take(5)
         val forming = candle(4, close = 11.0)
-        assertEquals(shown.dropLast(1) + forming, mergeLatest(shown, listOf(forming)))
+        assertEquals(shown.dropLast(1) + forming, mergeLatest(shown, listOf(forming), Timeframe.D1))
         val next = candle(5, close = 12.0)
-        assertEquals(shown.dropLast(1) + forming + next, mergeLatest(shown, listOf(candle(3), forming, next)))
+        assertEquals(shown.dropLast(1) + forming + next, mergeLatest(shown, listOf(candle(3), forming, next), Timeframe.D1))
     }
 
     @Test
     fun aLateUpdateFromBeforeTheLastLoadChangesNothing() {
         val shown = candles.take(5)
-        assertEquals(shown, mergeLatest(shown, listOf(candle(1, close = 99.0))))
+        assertEquals(shown, mergeLatest(shown, listOf(candle(1, close = 99.0)), Timeframe.D1))
     }
 }

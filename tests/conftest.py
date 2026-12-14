@@ -7,10 +7,22 @@ import os
 # make the GUI tests open real windows, and the compositor's "application not responding"
 # dialog fires whenever one blocks the event loop. conftest loads before any Qt import.
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+# The CLI's rich console takes its size from COLUMNS/LINES once, when tradebot.cli.main is imported, and keeps it.
+# CLI tests set COLUMNS for each call instead, so the size of the terminal pytest started in must not stick: a
+# pytest-xdist worker on Linux starts with COLUMNS=80 and LINES=24 already set (#361), which froze the console at
+# 80 columns. Drop them before anything imports the CLI.
+for _var in ("COLUMNS", "LINES"):
+    os.environ.pop(_var, None)
 
 import numpy as np
 import pandas as pd
 import pytest
+
+# yfinance works out its cache folder with platformdirs when it is first imported, and the CLI imports it lazily.
+# Several tests fake sys.platform = "linux"; on Windows, a first import inside one of them makes platformdirs'
+# Windows resolver raise NotImplementedError and the command exits with 1 (#361: with pytest-xdist such a module can
+# be a worker's first). Import it here, on the real platform.
+import yfinance  # noqa: E402, F401
 
 
 def pytest_addoption(parser):
@@ -19,6 +31,20 @@ def pytest_addoption(parser):
                      help="also run the contract tests that call the real block explorers (#312)")
     parser.addoption("--network", action="store_true",
                      help="also run the contract tests of the real lookup sources (online)")
+
+
+def pytest_sessionfinish(session):
+    """Let background work that GUI tests started (``run_async`` on Qt's global thread pool) finish before Python
+    shuts down; a task still running then emits on a signal object that is already gone, which once printed
+    "wrapped C/C++ object of type _Signals has been deleted" at the end of a pytest-xdist worker (#361)."""
+    import sys
+    if "PyQt6.QtCore" in sys.modules:
+        from PyQt6.QtCore import QThreadPool
+        pool = QThreadPool.globalInstance()  # None when no test made a Qt application
+        if pool is not None and not pool.waitForDone(10_000):
+            # too late for a test failure; say it on stderr, which also reaches the log from an xdist worker
+            sys.__stderr__.write(f"\nWARNING: {pool.activeThreadCount()} background task(s) of the GUI tests still "
+                                 "running 10 s after the session ended; a test left work behind (#361)\n")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -48,6 +74,34 @@ def _flush_deferred_deletes(module):
     if qapp is not None:
         qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         qapp.processEvents()
+
+
+_session_app = []  #: the session's QApplication, see _one_application_per_session
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _one_application_per_session(request, tmp_path_factory):
+    """One QApplication for the whole session, restyled with the default theme at the start of every GUI module.
+
+    A GUI module's ``app`` fixture would otherwise hold the only reference to the application it creates, so Qt
+    destroys it at the end of that module and the next module builds a new one, without the fonts the first had
+    registered (and a collected QApplication can crash Qt). With pytest-xdist, which module comes first in a worker
+    depends on the split (#361). Sharing it means one module's theme or touch styling would reach the next one's
+    size checks, so each GUI module starts from the default theme (Graphite, no touch) and no active manager.
+    Restyled, not cleared: switching the application stylesheet to empty deletes Qt's style-sheet style while
+    widgets left over from earlier tests still point at it, and the next theme change crashed in setStyleSheet.
+    Runs before the module's own fixtures, which then find this application."""
+    if not hasattr(request.module, "QApplication"):  # only GUI test modules use Qt
+        yield
+        return
+    from PyQt6.QtWidgets import QApplication
+
+    from tradebot.gui.theme import ThemeManager
+    if not _session_app:
+        _session_app.append(QApplication.instance() or QApplication([]))
+    ThemeManager(user_dir=tmp_path_factory.mktemp("themes")).apply("graphite")
+    ThemeManager.active = None
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -198,3 +252,31 @@ def _no_calendar_downloads(monkeypatch):
     import tradebot.economic
 
     monkeypatch.setattr(tradebot.economic, "fetch_feed", lambda: [])
+
+
+def touch_press(widget, pos, kind=None):
+    """A press (or ``kind``, e.g. a release) by a finger on a touchscreen at ``pos`` in ``widget``, sent to its
+    window: that's where real touch input arrives. Send the release too, or Qt keeps the button down."""
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QInputDevice, QMouseEvent, QPointingDevice
+    from PyQt6.QtWidgets import QApplication
+
+    kind = kind or QEvent.Type.MouseButtonPress
+    device = QPointingDevice("finger", 1, QInputDevice.DeviceType.TouchScreen, QPointingDevice.PointerType.Finger,
+                             QInputDevice.Capability.Position, 1, 0)
+    local = QPointF(widget.mapTo(widget.window(), pos))
+    event = QMouseEvent(kind, local, QPointF(widget.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, device)
+    QApplication.sendEvent(widget.window().windowHandle(), event)
+
+
+def wait_for(condition, timeout_ms=10000):
+    """Poll until ``condition()`` holds (PyQt6's QTest has no qWaitFor); returns whether it did."""
+    from PyQt6.QtTest import QTest
+
+    waited = 0
+    while not condition() and waited < timeout_ms:
+        QTest.qWait(20)
+        waited += 20
+    return condition()

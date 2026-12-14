@@ -88,7 +88,7 @@ BUILTIN: dict[str, Theme] = {
 }
 
 QSS = """
-* {{ font-family: {font}; font-size: 13px; color: {text}; }}
+* {{ color: {text}; }}
 QMainWindow, #Root {{ background: {root_bg}; }}
 QDialog {{ background: {bg}; }}
 QWidget#Sidebar {{ background: {rail_bg}; border-right: 1px solid {panel_border}; }}
@@ -323,18 +323,46 @@ def qcolor(css: str) -> QColor:
 
 FONT_DIR = Path(__file__).with_name("assets") / "fonts"
 ICON_DIR = Path(__file__).with_name("assets") / "icons"
-_fonts_loaded = False
+_FONTS_LOADED = "tradebot_fonts_loaded"  #: property set on the application that has the bundled fonts
 
 
 def load_fonts() -> None:
-    """Register the bundled IBM Plex fonts with Qt, once (#191). A missing file just means the fallback fonts."""
-    global _fonts_loaded
-    if _fonts_loaded:
+    """Register the bundled IBM Plex fonts with Qt, once per application (#191): a new QApplication starts with an
+    empty font database, so a flag for the whole process would leave a second one without them (#361). A missing
+    file just means the fallback fonts."""
+    app = QApplication.instance()
+    if app is None or app.property(_FONTS_LOADED):
         return
-    _fonts_loaded = True
+    app.setProperty(_FONTS_LOADED, True)
     for path in sorted(FONT_DIR.glob("*.ttf")):
         if QFontDatabase.addApplicationFont(str(path)) < 0:
             log.warning("could not load font %s", path)
+
+
+WIDGET_FONT_PX = 13  #: the text size of every widget, unless a style rule sets another
+
+
+def theme_fonts(theme: Theme) -> tuple[QFont, QFont]:
+    """The app's default font (the theme's family at the platform's size: what pyqtgraph and painters use)
+    and the font of every widget (the same family at :data:`WIDGET_FONT_PX`)."""
+    default = QFont()
+    default.setFamilies([f.strip().strip("'") for f in theme.font.split(",")])
+    widget = QFont(default)
+    widget.setPixelSize(WIDGET_FONT_PX)
+    return default, widget
+
+
+def set_fonts(theme: Theme) -> None:
+    """The fonts of ``theme``, set only when they change: a new font goes to every widget.
+
+    Widgets get theirs as the application font of the class ``QWidget``, not through a ``* { font }`` style
+    rule: that rule made every widget's font change on each theme switch and re-laid out the whole app,
+    about a third of the switch (#354). Unlike the rule, it doesn't override a font a widget sets itself."""
+    default, widget = theme_fonts(theme)
+    if QApplication.font() != default:
+        QApplication.setFont(default)  # this also drops the class fonts
+    if QApplication.font("QWidget") != widget:
+        QApplication.setFont(widget, "QWidget")
 
 
 class ThemeManager(QObject):
@@ -370,11 +398,18 @@ class ThemeManager(QObject):
         app = QApplication.instance()
         load_fonts()
         app.setStyleSheet(stylesheet(theme, self.touch))
-        font = QFont()
-        font.setFamilies([f.strip().strip("'") for f in theme.font.split(",")])
-        app.setFont(font)
+        set_fonts(theme)
         self.changed.emit(theme)
         return theme
+
+    def refresh_fonts(self) -> None:
+        """Set the current theme's fonts again after the system changed its theme or fonts (dark
+        mode in the evening, another UI font). Qt may rebuild its fonts per class from the platform
+        then, which would leave widgets at the platform size until the next theme switch. Nothing
+        happens if they're still right. Only the manager that styled the app last does it: another
+        window's manager would put its own theme's fonts back, and two would take turns."""
+        if ThemeManager.active is self:
+            set_fonts(self.current)
 
 
 class GlassBackdrop(QWidget):

@@ -9,7 +9,7 @@ import os
 import sys
 from functools import partial
 
-from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
@@ -58,6 +58,13 @@ from tradebot.symbols import disk_symbol_search, symbol_name, yahoo_search
 
 log = logging.getLogger(__name__)
 
+THEME_CHANGE = QEvent.Type(210)  #: QEvent::ThemeChange, which PyQt6 doesn't name
+#: a system theme change, or a new application font reaching the window (Qt hands
+#: ApplicationFontChange to event() only; changeEvent sees it as the window's FontChange) (#354).
+#: StyleChange in case Qt turns a theme change into one. None of them loops: set_fonts
+#: changes nothing when the fonts are already right.
+SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange, QEvent.Type.StyleChange)
+
 
 class MainWindow(QMainWindow):
     def __init__(self, themes: ThemeManager, theme_key: str = "graphite", settings: Settings | None = None,
@@ -79,7 +86,10 @@ class MainWindow(QMainWindow):
                                                                           opengl=opengl, **kw))
         # what the symbol dialog shows besides search results: prices, recent symbols, the watchlists (#220)
         self.symbol_context = SymbolContext(engine, settings, themes, lambda: self.chart.watchlists.lists)
-        QTimer.singleShot(1500, lambda: self.symbol_context.prewarm(search, self))  # ready before the first click
+        self._search = search
+        # ready before the first click; a bound method, so it's dropped with the window (a lambda would fire
+        # after a closed window is gone, and keep it alive until then)
+        QTimer.singleShot(1500, self._prewarm_symbol_dialog)
         QTimer.singleShot(2000, self.chart.prewarm_studies)  # and the indicator dialog before the first "/" (#230)
         self.screener = ScreenerView(engine, themes, symbols)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
@@ -122,8 +132,9 @@ class MainWindow(QMainWindow):
         brand = QLabel("tradebot")
         brand.setObjectName("Brand")
         head.addWidget(brand)
-        version = QLabel(f"v{__version__}")
+        version = QLabel(f"v{__version__.split('+')[0]}")  # the tag only: a checkout's "+3.dirty" won't fit here
         version.setObjectName("Muted")
+        version.setToolTip(f"tradebot {__version__}")
         head.addWidget(version)
         head.addStretch()
         side.addLayout(head)
@@ -249,6 +260,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(self.chart.opengl_note, 15000)
         run_async(partial(warm_up, engine, symbols), lambda _: None, lambda err: None)
 
+    def _prewarm_symbol_dialog(self):
+        self.symbol_context.prewarm(self._search, self)
+
     def _bots_running(self, _modes=None):
         self._kill_ui(self.kill_btn.isChecked())
 
@@ -335,6 +349,14 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_blur()  # the native window only exists once shown
+
+    def changeEvent(self, event):
+        """A system theme or font change (e.g. GNOME's dark mode in the evening) gets the theme's
+        fonts back. Here rather than in an app-wide event filter, which would run Python for every
+        event (#353). Deferred, so it runs after Qt has finished its own update."""
+        super().changeEvent(event)
+        if event.type() in SYSTEM_LOOK_CHANGES:
+            QTimer.singleShot(0, self.themes.refresh_fonts)
 
     def _sync_blur(self):
         """Blur behind the window while the Glass theme is on; other themes stay opaque. Falls back to the

@@ -2,6 +2,11 @@
 package io.github.damarxrider.tradebot.data
 
 import io.github.damarxrider.tradebot.KeyValueStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -14,9 +19,20 @@ import kotlin.math.abs
  * dropped and loaded in full.
  */
 class SettledCloses(private val store: KeyValueStore, private val now: () -> Long) {
-    /** The closes of [symbol], oldest first, at most [bars]; throws what [market] throws when nothing can be loaded. */
-    suspend fun load(symbol: String, bars: Int, market: MarketData): List<Pair<Long, Double>> {
-        val kept = read(symbol)
+    private val disk = Mutex()
+
+    /** [block] on the IO dispatcher, one at a time: callers load several symbols in parallel. */
+    private suspend fun <T> onDisk(block: () -> T): T = disk.withLock { withContext(Dispatchers.IO) { block() } }
+
+    /**
+     * The closes of [symbol], oldest first, at most [bars]; throws what [market] throws when nothing can be loaded. The
+     * kept closes are read, parsed, merged and written off the main thread (#359): thousands of days each.
+     */
+    suspend fun load(symbol: String, bars: Int, market: MarketData): List<Pair<Long, Double>> =
+        withContext(Dispatchers.Default) { loadHere(symbol, bars, market) }
+
+    private suspend fun loadHere(symbol: String, bars: Int, market: MarketData): List<Pair<Long, Double>> {
+        val kept = onDisk { read(symbol) }
         if (kept.isEmpty()) return loadAll(symbol, bars, market)
         val days = ((now() - kept.last().first) / DAY_MS).toInt() + OVERLAP_DAYS
         val recent = market.recent(symbol, days).map { it.time to it.close }
@@ -25,13 +41,13 @@ class SettledCloses(private val store: KeyValueStore, private val now: () -> Lon
         val restated = overlap.any { (t, c) -> abs(c / byTime.getValue(t) - 1) > TOLERANCE }
         if (overlap.isEmpty() || restated) return loadAll(symbol, bars, market)
         val merged = (kept + recent.filter { it.first > kept.last().first }).takeLast(bars)
-        write(symbol, merged, kept)
+        onDisk { write(symbol, merged, kept) }
         return merged
     }
 
     private suspend fun loadAll(symbol: String, bars: Int, market: MarketData): List<Pair<Long, Double>> {
         val all = market.history(symbol, Timeframe.D1, bars).map { it.time to it.close }
-        write(symbol, all, emptyList())
+        onDisk { write(symbol, all, emptyList()) }
         return all
     }
 

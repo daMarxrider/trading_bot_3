@@ -157,6 +157,19 @@ def test_about_dialog_carries_the_disclaimers(qapp):
     dlg.deleteLater()
 
 
+@pytest.mark.parametrize("width", [520, 700, 1100])
+def test_about_dialog_shows_every_disclaimer_in_full(qapp, width):
+    from tradebot.gui.about import AboutDialog
+
+    dlg = AboutDialog()
+    dlg.show()
+    dlg.resize(width, 100)  # asks for less height than the text needs: the dialog must refuse
+    qapp.processEvents()
+    for label in dlg.findChildren(QLabel):
+        assert label.height() >= label.heightForWidth(label.width()), label.text()[:40]
+    dlg.deleteLater()
+
+
 def test_settings_opens_as_a_page_of_the_window(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(gui.ChartView, "load", lambda self: None)
     monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
