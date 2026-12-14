@@ -98,9 +98,16 @@ fun mergeLatest(shown: List<Candle>, latest: List<Candle>, timeframe: Timeframe)
 /**
  * Whether [latest] reaches back to [shown]'s last bar, so merging leaves no hole (#360): false after the app was in
  * the background or refreshes failed for longer than [latest] spans; then the whole history has to be loaded again.
+ * Days and weeks stamped at another time of day count as a hole too: one source stamps the exchange's midnight
+ * (EODHD), the other the open (Yahoo), and east of UTC the same day then falls on two UTC dates, so merging the two
+ * would mix them up. So does the hour moving when summer time starts or ends: one full load puts it right.
  */
-fun overlaps(shown: List<Candle>, latest: List<Candle>, timeframe: Timeframe): Boolean =
-    shown.isEmpty() || latest.isEmpty() || latest.minOf { it.time } <= shown.last().time + timeframe.millis
+fun overlaps(shown: List<Candle>, latest: List<Candle>, timeframe: Timeframe): Boolean {
+    if (shown.isEmpty() || latest.isEmpty()) return true
+    if (latest.minOf { it.time } > shown.last().time + timeframe.millis) return false
+    if (timeframe != Timeframe.D1 && timeframe != Timeframe.W1) return true
+    return latest.maxBy { it.time }.time.mod(DAY_MS) == shown.last().time.mod(DAY_MS)
+}
 
 /** Same time, or the same UTC day (1D) or Monday-based week (1W). */
 private fun sameBar(a: Long, b: Long, timeframe: Timeframe): Boolean = a == b || when (timeframe) {
