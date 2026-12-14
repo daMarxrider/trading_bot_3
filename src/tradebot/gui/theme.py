@@ -365,6 +365,8 @@ QFrame#Segmented QToolButton:checked {{ background: transparent; color: {text}; 
 QFrame#SegmentKnob {{ background: {indicator}; border-radius: 6px; }}
 QTabBar::tab:selected {{ border-bottom-color: {accent}; }}
 QHeaderView::section {{ font-weight: 500; }}
+QFrame#Card[tinted="true"], QFrame#Strip[tinted="true"], QFrame#ChartSidebar[tinted="true"] {{
+    background: transparent; }}
 """
 
 
@@ -672,15 +674,29 @@ class GlassBackdrop(QWidget):
 
     def _lights_image(self, t: Theme) -> QImage:
         """The base and the lights, without bands; drawn again only for another size or theme."""
+        return self.tinted_image(t, 0)
+
+    def tinted_image(self, t: Theme, depth: int) -> QImage:
+        """The base and the lights under ``depth`` layers of panel (a card: 1, a card in a card:
+        2), blended at 16 bits and then cut to 8 with noise (:func:`smooth_image`). Painted over
+        the dithered lights at 8 bits, a translucent panel lets through too little of the noise
+        and the steps come back as rings (#376), so the panels paint their part of this instead
+        (:class:`tradebot.gui.vibrancy.Shadows`). Drawn again only for another size or theme."""
         dpr = self.devicePixelRatioF()
-        key = (self.width(), self.height(), dpr, t.lights, t.bg)
-        if getattr(self, "_lights_key", None) != key:
+        key = (self.width(), self.height(), dpr, t.lights, t.bg, t.panel)
+        cache = getattr(self, "_tinted", None)
+        if cache is None or cache[0] != key:
+            cache = self._tinted = (key, {})
+        images = cache[1]
+        if depth not in images:
             def paint(p: QPainter):
                 p.fillRect(self.rect(), QColor(t.bg))
                 self._paint_lights(p, t, 255)
+                for _ in range(depth):
+                    p.fillRect(self.rect(), qcolor(t.panel))
 
-            self._lights, self._lights_key = smooth_image(self.width(), self.height(), dpr, paint), key
-        return self._lights
+            images[depth] = smooth_image(self.width(), self.height(), dpr, paint)
+        return images[depth]
 
     def _paint_lights(self, p: QPainter, t: Theme, alpha: int) -> None:
         """The theme's lights: ellipses of colour fading out by 70 % of their radii, as the CSS

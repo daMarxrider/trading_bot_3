@@ -47,7 +47,7 @@ from tradebot.gui.portfolio_backtest import PortfolioBacktestView
 from tradebot.gui.scripts_page import ScriptsView
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
-from tradebot.gui import blur, motion
+from tradebot.gui import blur, liquid, motion
 from tradebot.gui.liquid import LiquidController
 from tradebot.gui.vibrancy import Shadows
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
@@ -424,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     quiet_yfinance()
     load_plugins()
     load_combos()
+    liquid.use_true_colour()  # before the application: its windows' surfaces use it
     app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("tradebot")
     # matches the launcher entry (#213): Wayland shows the entry's icon and name via this id; the dev entry

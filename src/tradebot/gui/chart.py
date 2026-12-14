@@ -103,7 +103,7 @@ def opengl_viewport():
     if not gl_available():
         return None
     widget = QOpenGLWidget()
-    fmt = QSurfaceFormat()
+    fmt = QSurfaceFormat.defaultFormat()  # 8 bits a channel (liquid.use_true_colour)
     fmt.setSamples(4)
     widget.setFormat(fmt)
     return widget
