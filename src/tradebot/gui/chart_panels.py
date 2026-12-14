@@ -22,6 +22,8 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QSizePolicy,
+    QSpacerItem,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -32,6 +34,11 @@ from tradebot.config import Settings
 from tradebot.gui.chart import ChartView
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
+
+PAGE_MARGINS = (16, 16, 16, 16)
+SIDE_GAP = 10  #: px between the charts and the sidebar
+GAP_POLICY = (QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+FLOAT_GAP = 12  #: px around the floating glass of the Liquid theme (#373)
 
 MAX_COLS = MAX_ROWS = 3
 TIMES = "\N{MULTIPLICATION SIGN}"
@@ -181,19 +188,89 @@ class ChartPanels(QWidget):
         self.grid_layout.setContentsMargins(0, 0, 0, 0)
         self.grid_layout.setSpacing(6)
 
+        # the toolbars' holder: part of the page, or glass floating over the chart (Liquid, #373)
+        self.bar_dock = QFrame(objectName="ToolBarDock")
+        self.bar_dock.setLayout(self.bars)
+
         first = self._new_panel()
         self.active = first
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.addLayout(self.bars)
-        body = QHBoxLayout()
+        lay.setContentsMargins(*PAGE_MARGINS)
+        lay.addWidget(self.bar_dock)
+        body = self._body = QHBoxLayout()
         body.setSpacing(0)
         body.addWidget(self.rail_frame)
         body.addLayout(self.grid_layout, 1)
-        body.addSpacing(10)
+        self._side_gap = QSpacerItem(SIDE_GAP, 0, *GAP_POLICY)
+        body.addItem(self._side_gap)
         body.addWidget(first.sidebar)
         lay.addLayout(body, 1)
+        self.floating = False
+        first.sidebar.toggle.clicked.connect(lambda: QTimer.singleShot(0, self._place_overlays))
+        themes.changed.connect(lambda t: self.set_floating(t.liquid))
+        self.set_floating(themes.current.liquid)
         self._restore()
+
+    # -- the Liquid theme's floating glass (#373) ------------------------------------------------
+    def set_floating(self, on: bool):
+        """The chart fills the page and the toolbar, the drawing rail and the sidebar float over
+        it as glass (``on``), or they sit around it (the other themes)."""
+        if on == self.floating:
+            return
+        self.floating = on
+        lay, body, sidebar = self.layout(), self._body, self.panels[0].sidebar
+        if on:
+            lay.removeWidget(self.bar_dock)
+            body.removeWidget(self.rail_frame)
+            body.removeWidget(sidebar)
+            self._side_gap.changeSize(0, 0, *GAP_POLICY)
+            self.bars.setContentsMargins(10, 8, 10, 8)
+            for widget in (self.bar_dock, self.rail_frame, sidebar):
+                widget.raise_()
+                widget.show()
+        else:
+            lay.setContentsMargins(*PAGE_MARGINS)
+            lay.insertWidget(0, self.bar_dock)
+            body.insertWidget(0, self.rail_frame)
+            body.addWidget(sidebar)
+            self._side_gap.changeSize(SIDE_GAP, 0, *GAP_POLICY)
+            self.bars.setContentsMargins(0, 0, 0, 0)
+            for panel in self.panels:
+                panel.set_inset(0)
+        self.rail_frame.setObjectName("ToolDock" if on else "ChartFrame")
+        self.rail_frame.style().unpolish(self.rail_frame)
+        self.rail_frame.style().polish(self.rail_frame)
+        body.invalidate()
+        self._place_overlays()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_overlays()
+
+    def _place_overlays(self):
+        """Lay the floating glass out: the toolbar along the top, the sidebar down the right, the
+        rail down the left, over the chart. The chart starts below the toolbar, runs under the
+        rail, and ends left of the sidebar, so the price axis is never under glass."""
+        if not self.floating:
+            return
+        g, w, h = FLOAT_GAP, self.width(), self.height()
+        sidebar = self.panels[0].sidebar
+        bar_h = self.bar_dock.sizeHint().height()
+        self.bar_dock.setGeometry(g, g, max(0, w - 2 * g), bar_h)
+        top = 2 * g + bar_h
+        side_w = sidebar.sizeHint().width()
+        sidebar.setGeometry(w - g - side_w, top, side_w, max(0, h - top - g))
+        rail_w = self.rail_frame.sizeHint().width()
+        self.rail_frame.setGeometry(g, top, rail_w, max(0, h - top - g))
+        self.layout().setContentsMargins(0, top, side_w + 2 * g, g)
+        QTimer.singleShot(0, lambda: self._apply_inset(2 * g + rail_w))
+
+    def _apply_inset(self, left: int):
+        if not self.floating:
+            return
+        cols = self.grid[0]
+        for i, panel in enumerate(self.visible_panels()):
+            panel.set_inset(left if i % cols == 0 else 0)  # only the first column is under the rail
 
     def _build_menu(self):
         self.picker = GridPicker(self.themes.touch)
@@ -289,6 +366,7 @@ class ChartPanels(QWidget):
         self._clear_ghosts()
         self._place(self.panels, cols, rows)
         self._mark_active()
+        self._place_overlays()
         if not self._restoring:
             for panel in fresh:
                 panel.load()
@@ -375,6 +453,7 @@ class ChartPanels(QWidget):
         if panel.sidebar.is_open and panel.sidebar.current:
             panel._sidebar_shown(panel.sidebar.current)
         self._mark_active()
+        self._place_overlays()  # another toolbar: maybe another height
         if not self._restoring:
             self.remember()
 

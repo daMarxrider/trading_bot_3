@@ -274,7 +274,12 @@ QFrame#SymbolFooter {{ border: none; border-top: 1px solid {panel_border}; }}
 #: shows through.
 LIQUID_QSS = """
 QFrame#Card[lensed="true"], QFrame#Strip[lensed="true"], QFrame#ChartSidebar[lensed="true"],
-QWidget#Sidebar[lensed="true"] {{ background: transparent; border-color: transparent; }}
+QWidget#Sidebar[lensed="true"], QFrame#ToolBarDock[lensed="true"],
+QFrame#ToolDock[lensed="true"] {{ background: transparent; border-color: transparent; }}
+QFrame#ToolBarDock, QFrame#ToolDock {{ background: {panel}; border: 1px solid {panel_border};
+    border-radius: {radius}px; }}
+QFrame#ChartFrame {{ background: transparent; }}
+QFrame#ToolDock QFrame#ToolRail {{ border: none; }}
 QFrame[lensed="true"] QTableView, QFrame[lensed="true"] QListWidget {{
     background: transparent; border-color: transparent; }}
 QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}

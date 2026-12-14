@@ -9,6 +9,8 @@ How it is put together:
   own shadow).
 * :class:`LiquidController` renders that backdrop into an image, again only when the window's
   size or a panel's place changes, and puts a :class:`GlassLens` under each panel.
+* Widgets under the glass (the chart, marked with the property ``underGlass``) are painted into
+  that image too, after they repaint and only where a lens is over them.
 * A :class:`GlassLens` is a ``QOpenGLWidget`` that fills its panel below the panel's own widgets.
   One GLSL shader draws the panel from the part of the image behind it: refraction through a
   deep bevel, an RGB split at the rim, a dark tint, a specular edge that faces the pointer, and
@@ -43,6 +45,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPainterPath,
     QRadialGradient,
+    QRegion,
     QVector2D,
 )
 from PyQt6.QtOpenGL import (
@@ -53,7 +56,7 @@ from PyQt6.QtOpenGL import (
     QOpenGLVersionProfile,
 )
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QAbstractScrollArea, QWidget
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +70,7 @@ LIGHTS = (
 )
 #: the panels that become lenses, by object name; a panel inside another one stays part of that
 #: one's glass
-LENS_NAMES = frozenset({"Card", "Strip", "ChartSidebar", "Sidebar"})
+LENS_NAMES = frozenset({"Card", "Strip", "ChartSidebar", "Sidebar", "ToolBarDock", "ToolDock"})
 #: lenses with square corners: they sit flush with the window's edge
 FLUSH_NAMES = frozenset({"Sidebar"})
 
@@ -81,6 +84,7 @@ TRAIL_LIFE = 4.0  #: s a ripple lasts
 TRAIL_STEP = 14  #: px the pointer moves before it drops another ripple
 MARGIN = 64  #: px of backdrop around a lens that it can refract into view
 IDLE_MS, ACTIVE_MS = 66, 16  #: pointer poll while still, frame time while anything moves
+SOURCE_S = 0.033  #: the chart is painted into the glass at most this often (it takes ~3 ms)
 PULSE_DECAY = 0.93  #: a lens's swell left after each frame
 
 
@@ -271,6 +275,7 @@ class GlassLens(QOpenGLWidget):
         return False
 
     def detach(self):
+        self._free()
         self.panel.removeEventFilter(self)
         self.hide()
         self.deleteLater()
@@ -292,8 +297,17 @@ class GlassLens(QOpenGLWidget):
             self.controller.gl_failed("no OpenGL functions for this context")
             return
         self._prog, self._funcs = prog, funcs
+        self.context().aboutToBeDestroyed.connect(self._free)
         self._loc = {name: prog.uniformLocation(name) for name in UNIFORMS}
         self._trail_loc = [prog.uniformLocation(f"trail[{i}]") for i in range(TRAIL)]
+
+    def _free(self):
+        """Free the texture while its context is still there (Qt warns otherwise)."""
+        if self._tex is not None:
+            self.makeCurrent()
+            self._tex.destroy()
+            self._tex = None
+            self.doneCurrent()
 
     def _upload(self, image: QImage):
         if self._tex is not None:
@@ -319,7 +333,7 @@ class GlassLens(QOpenGLWidget):
         crop, origin = crop_for(lens, scene.rect(), round(MARGIN * d))
         if crop.isEmpty():
             return
-        key = (c.serial, crop.x(), crop.y(), crop.width(), crop.height())
+        key = (c.version_for(crop), crop.x(), crop.y(), crop.width(), crop.height())
         if key != self._tex_key:
             self._upload(scene.copy(crop).convertToFormat(QImage.Format.Format_RGBA8888))
             self._tex_key = key
@@ -368,9 +382,16 @@ class LiquidController(QObject):
         self.optics = Optics()
         self.panels: list[QWidget] = []
         self.lenses: dict[QWidget, GlassLens] = {}
-        self.scene: QImage | None = None  #: the backdrop in device px: what the lenses refract
-        self.serial = 0  #: bumped each time the scene is rendered again
+        self.scene: QImage | None = None  #: backdrop and chart in device px: what lenses refract
+        self._base: QImage | None = None  #: the backdrop alone
+        self.serial = 0  #: bumped on every change of the scene
+        self._base_serial = 0  #: the serial of the last whole new scene
+        self._changes: deque[tuple[QRect, int]] = deque(maxlen=64)  #: parts painted since
         self._scene_key = None
+        self.sources: dict[QWidget, QWidget] = {}  #: under the glass -> the widget that paints it
+        self._dirty: set[QWidget] = set()
+        self._rendering = False
+        self._painted_at = 0.0
         self.cursor = QPoint()  #: the pointer, global
         self.trail: deque[tuple[QPoint, float]] = deque(maxlen=TRAIL)
         self._buttons = Qt.MouseButton.NoButton
@@ -378,6 +399,9 @@ class LiquidController(QObject):
         self.timer = QTimer(self, interval=IDLE_MS, timeout=self._tick)
         root.liquid_painter = self._paint_backdrop
         themes.changed.connect(self._theme_changed)
+        app = QGuiApplication.instance()
+        if app is not None:  # the textures go while their contexts are still there
+            app.aboutToQuit.connect(self._free_textures)
 
     @property
     def active(self) -> bool:
@@ -400,17 +424,41 @@ class LiquidController(QObject):
             self.timer.stop()
             for panel in list(self.panels):
                 self._release(panel)
-            self.scene, self._scene_key = None, None
+            for source, painter in list(self.sources.items()):
+                painter.removeEventFilter(self)
+                self._unwatch(source)
+            self.scene = self._base = self._scene_key = None
 
     def rescan(self):
         """Find the panels (again): another page, a settings page built on first use."""
         if not self.active:
             return
-        for panel in self.root.findChildren(QWidget):
-            if (panel.objectName() in LENS_NAMES and panel not in self.panels
-                    and not self._nested(panel)):
-                self._adopt(panel)
+        for widget in self.root.findChildren(QWidget):
+            if (widget.objectName() in LENS_NAMES and widget not in self.panels
+                    and not self._nested(widget)):
+                self._adopt(widget)
+            elif widget.property("underGlass") and widget not in self.sources:
+                self._watch(widget)
+        self._dirty.update(self.sources)
         self._sync_scene()
+
+    def _watch(self, source: QWidget):
+        """Paint ``source`` into the scene whenever it repaints."""
+        painter = source.viewport() if isinstance(source, QAbstractScrollArea) else source
+        self.sources[source] = painter
+        painter.installEventFilter(self)
+        source.destroyed.connect(lambda _=None, w=source: self._unwatch(w))
+
+    def _unwatch(self, source):
+        self.sources.pop(source, None)
+        self._dirty.discard(source)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Paint and not self._rendering:
+            for source, painter in self.sources.items():
+                if painter is obj:
+                    self._dirty.add(source)
+        return False
 
     def _adopt(self, panel: QWidget):
         self.panels.append(panel)
@@ -445,6 +493,10 @@ class LiquidController(QObject):
         if panel in self.panels:
             self.panels.remove(panel)
         self.lenses.pop(panel, None)
+
+    def _free_textures(self):
+        for lens in self.lenses.values():
+            lens._free()
 
     def gl_failed(self, message: str):
         """A lens's shader didn't build: every panel goes back to its tinted fill, for the rest
@@ -491,11 +543,72 @@ class LiquidController(QObject):
         p = QPainter(image)
         paint_backdrop(p, w, h, rects)
         p.end()
-        self.scene = image
+        self._base, self.scene = image, image.copy()
         self.serial += 1
+        self._base_serial = self.serial
+        self._changes.clear()
+        self._dirty.update(self.sources)
         self.root.update()
         for lens in self.lenses.values():
             lens.update()
+
+    def version_for(self, crop: QRect) -> int:
+        """The serial of the last change to the scene inside ``crop`` (device px)."""
+        version = self._base_serial
+        for rect, serial in self._changes:
+            if serial > version and rect.intersects(crop):
+                version = serial
+        return version
+
+    def _glass_areas(self) -> list[QRect]:
+        """What the visible lenses can refract, with their margin, in the root's coordinates."""
+        areas = []
+        for panel, lens in self.lenses.items():
+            if lens.isVisible():
+                top_left = panel.mapTo(self.root, QPoint(0, 0))
+                rect = QRect(top_left, panel.size())
+                areas.append(rect.adjusted(-MARGIN, -MARGIN, MARGIN, MARGIN))
+        return areas
+
+    def _paint_sources(self) -> bool:
+        """Paint the widgets under the glass that repainted into the scene, where a lens is over
+        them. Whether anything changed."""
+        dirty, self._dirty = self._dirty, set()
+        if self.scene is None or not dirty:
+            return False
+        areas = self._glass_areas()
+        dpr = self.scene.devicePixelRatio()
+        changed = False
+        p = QPainter(self.scene)
+        try:
+            for source in dirty:
+                if not source.isVisible():
+                    continue
+                spot = QRect(source.mapTo(self.root, QPoint(0, 0)), source.size())
+                for area in areas:
+                    part = area.intersected(spot)
+                    if not part.isEmpty():
+                        self._paint_part(p, source, spot, part, dpr)
+                        changed = True
+        finally:
+            p.end()
+        return changed
+
+    def _paint_part(self, p: QPainter, source: QWidget, spot: QRect, part: QRect, dpr: float):
+        device = QRect(round(part.x() * dpr), round(part.y() * dpr), round(part.width() * dpr),
+                       round(part.height() * dpr))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.drawImage(QRectF(part), self._base, QRectF(device))  # the backdrop again, then on top:
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        self._rendering = True  # render() repaints it: that's no change to paint again
+        try:
+            # QWidget's render, not QGraphicsView's (the chart's): that one scales a scene rect
+            QWidget.render(source, p, part.topLeft(), QRegion(part.translated(-spot.topLeft())),
+                           QWidget.RenderFlag.DrawChildren)
+        finally:
+            self._rendering = False
+        self.serial += 1
+        self._changes.append((device, self.serial))
 
     def _paint_backdrop(self, p: QPainter):
         scene = self.scene
@@ -512,10 +625,14 @@ class LiquidController(QObject):
             return
         self._sync_scene()
         now = time.monotonic()
+        painted = False
+        if now - self._painted_at >= SOURCE_S:
+            painted = self._paint_sources()
+            self._painted_at = now if painted else self._painted_at
         moved = self._track_pointer(now)
         alive = bool(self.trail) and now - self.trail[-1][1] < TRAIL_LIFE
         swelling = self._decay_pulses()
-        busy = moved or alive or swelling
+        busy = moved or alive or swelling or painted
         if busy:
             for lens in self.lenses.values():
                 if lens.isVisible():

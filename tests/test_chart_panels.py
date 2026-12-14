@@ -14,7 +14,7 @@ pytest.importorskip("pyqtgraph")
 
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QToolButton
+from PyQt6.QtWidgets import QApplication, QLineEdit, QToolButton
 
 from tradebot.config import Settings
 from tradebot.gui.chart import ChartView
@@ -74,7 +74,7 @@ def env(tmp_path, monkeypatch):
         s.set(OPEN_KEY, sidebar_open)
         return s
 
-    yield SimpleNamespace(make=make, app=app, engine=engine, settings=settings,
+    yield SimpleNamespace(make=make, app=app, engine=engine, settings=settings, themes=themes,
                           reopen=lambda: Settings(tmp_path / "settings.json"))
     for page in pages:
         page.close()
@@ -389,3 +389,51 @@ def test_clicking_a_previewed_cell_applies_it(env):
     env.app.processEvents()
     assert page.grid == (2, 2) and len(page.panels) == 4 and page._ghosts == []
     assert all(p.isVisible() and p.df is not None for p in page.panels)
+
+
+# -- the Liquid theme: the chart under floating glass (#373) ---------------------------------------
+
+
+def _in_page(page, widget):
+    return widget.geometry().translated(widget.parentWidget().mapTo(page, QPoint(0, 0)))
+
+
+def _settle(app):
+    for _ in range(3):  # the insets follow the layout one event loop later
+        app.processEvents()
+
+
+@pytest.mark.parametrize("size", [(1250, 860), (830, 600)])  # the page at 1440x900 and 1024x640
+def test_liquid_floats_the_rail_and_sidebar_beside_the_chart(env, size):
+    page = env.make(env.settings(sidebar_open=True), size=size)
+    env.themes.apply("liquid")
+    _settle(env.app)
+    chart, sidebar = page.active, page.active.sidebar
+    plot = _in_page(page, chart)
+    assert plot.intersects(page.rail_frame.geometry())  # the chart runs on under the rail
+    assert not plot.intersects(page.bar_dock.geometry())  # but starts below the toolbar
+    assert not plot.intersects(sidebar.geometry())  # and its price axis is never under glass
+    assert chart._inset >= page.rail_frame.geometry().right()
+    buttons = [*page.bar_dock.findChildren(QToolButton), *page.rail_frame.findChildren(QToolButton)]
+    for button in buttons:
+        if button.isVisibleTo(page) and not isinstance(button.parentWidget(), QLineEdit):
+            assert_usable(button)  # (a field's own icons are part of the field)
+    for button in (chart.fit_btn, chart.log_btn, chart.vol_btn):  # out from under the rail
+        corner = button.geometry().translated(chart.canvas.mapTo(page, QPoint(0, 0)))
+        assert not corner.intersects(page.rail_frame.geometry())
+
+
+def test_glass_lets_the_first_candle_out_and_goes_with_the_theme(env):
+    page = env.make(env.settings())
+    chart = page.active
+    before = chart.price.vb.state["limits"]["xLimits"][0]
+    env.themes.apply("liquid")
+    _settle(env.app)
+    # the first candle can be panned out from under the rail
+    assert chart.price.vb.state["limits"]["xLimits"][0] < before
+    env.themes.apply("graphite")
+    _settle(env.app)
+    assert not page.floating and chart._inset == 0
+    assert chart.price.vb.state["limits"]["xLimits"][0] == pytest.approx(before)
+    assert page.layout().indexOf(page.bar_dock) == 0  # the toolbar is back above the charts
+    assert page.rail_frame.objectName() == "ChartFrame"

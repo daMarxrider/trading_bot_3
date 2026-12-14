@@ -110,3 +110,32 @@ def test_lenses_come_and_go_with_the_theme(app, tmp_path):
     assert controller.lenses == {} and controller.panels == []
     assert outer.property("lensed") is False
     window.close()
+
+
+def test_what_is_under_the_glass_is_painted_into_the_scene(app, tmp_path):
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QWidget()
+    window.resize(600, 400)
+    root = GlassBackdrop(themes, window)
+    root.setGeometry(window.rect())
+    chart = QWidget(root)  # stands in for the chart: a solid red widget under the card
+    chart.setGeometry(root.rect())
+    chart.setStyleSheet("background: #ff0000;")
+    chart.setProperty("underGlass", True)
+    card = QFrame(root, objectName="Card")
+    card.setGeometry(40, 40, 200, 120)
+    controller = liquid.LiquidController(window, root, themes)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    assert controller._paint_sources()
+    under = QColor(controller.scene.pixel(140, 100))
+    assert under.red() > 200 and under.green() < 40  # the chart, where the card refracts it
+    away = (560, 360)  # no lens near it: the backdrop stays as it was
+    assert controller.scene.pixel(*away) == controller._base.pixel(*away)
+    crop = QRect(0, 0, 300, 220)
+    assert controller.version_for(crop) > controller._base_serial
+    assert controller.version_for(QRect(500, 300, 50, 50)) == controller._base_serial
+    window.close()
