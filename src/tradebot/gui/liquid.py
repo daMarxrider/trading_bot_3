@@ -33,6 +33,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from functools import cache
+from itertools import pairwise
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
@@ -233,28 +234,72 @@ def paint_backdrop(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, f
     _paint_shadows(p, w, h, panels)
 
 
+_SHADOW_TILES: dict[tuple[float, float], tuple[QImage, int]] = {}
+
+
+def _shadow_tile(radius: float, dpr: float) -> tuple[QImage, int]:
+    """The shadow of a small panel of corner ``radius``, and the size of its corners (px): any
+    panel's shadow is its corners, edges and middle stretched (nine slices)."""
+    key = (radius, dpr)
+    if key not in _SHADOW_TILES:
+        # every layer reaches the middle
+        reach = SHADOW_OUTSIDE + math.ceil(max(radius, SHADOW_INSIDE)) + 1
+        side = 2 * reach + 1
+        tile = QImage(round(side * dpr), round(side * dpr),
+                      QImage.Format.Format_ARGB32_Premultiplied)
+        tile.setDevicePixelRatio(dpr)
+        tile.fill(Qt.GlobalColor.transparent)
+        p = QPainter(tile)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        grows = range(SHADOW_OUTSIDE, -SHADOW_INSIDE - 1, -SHADOW_STEP)
+        layer = 1 - (1 - SHADOW_ALPHA) ** (1 / len(grows))  # all layers together: SHADOW_ALPHA
+        p.setBrush(QColor(0, 0, 0, max(1, round(layer * 255))))
+        outline = QRectF(SHADOW_OUTSIDE, SHADOW_OUTSIDE, side - 2 * SHADOW_OUTSIDE,
+                         side - 2 * SHADOW_OUTSIDE)
+        for g in grows:
+            p.drawRoundedRect(outline.adjusted(-g, -g, g, g), max(radius + g, 0.0),
+                              max(radius + g, 0.0))
+        p.end()
+        _SHADOW_TILES[key] = (tile, reach)
+    return _SHADOW_TILES[key]
+
+
 def _paint_shadows(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, float]]) -> None:
-    """Soft shadows dropped below the panels, as stacked translucent outlines, never inside one."""
+    """Soft shadows dropped below the panels, never inside one. Drawn from a tile per corner
+    radius into a layer that the panels then punch holes in: clipping each of a shadow's layers
+    to the holes took 40 ms for 50 panels."""
     if not panels:
         return
+    dpr = p.device().devicePixelRatioF()
+    shadows = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)),
+                     QImage.Format.Format_ARGB32_Premultiplied)
+    shadows.setDevicePixelRatio(dpr)
+    shadows.fill(Qt.GlobalColor.transparent)
+    q = QPainter(shadows)
     holes = QPainterPath()
     for rect, radius in panels:
         holes.addRoundedRect(rect, radius, radius)
-    outside = QPainterPath()
-    outside.addRect(QRectF(0, 0, w, h))
-    p.save()
-    p.setClipPath(outside.subtracted(holes))
-    p.setPen(Qt.PenStyle.NoPen)
-    grows = range(SHADOW_OUTSIDE, -SHADOW_INSIDE - 1, -SHADOW_STEP)
-    layer = 1 - (1 - SHADOW_ALPHA) ** (1 / len(grows))  # all layers together: SHADOW_ALPHA
-    p.setBrush(QColor(0, 0, 0, max(1, round(layer * 255))))
-    for rect, radius in panels:
-        dropped = rect.translated(0, SHADOW_DROP)
-        for g in grows:
-            r = dropped.adjusted(-g, -g, g, g)
-            if r.width() > 0 and r.height() > 0:
-                p.drawRoundedRect(r, max(radius + g, 0.0), max(radius + g, 0.0))
-    p.restore()
+        tile, c = _shadow_tile(radius, dpr)
+        out = rect.translated(0, SHADOW_DROP).adjusted(-SHADOW_OUTSIDE, -SHADOW_OUTSIDE,
+                                                       SHADOW_OUTSIDE, SHADOW_OUTSIDE)
+        if out.width() < 2 * c or out.height() < 2 * c:  # smaller than the corners
+            q.drawImage(out, tile)
+            continue
+        side = 2 * c + 1
+        src = (0, c, c + 1, side)
+        xs = (out.left(), out.left() + c, out.right() - c, out.right())
+        ys = (out.top(), out.top() + c, out.bottom() - c, out.bottom())
+        for i in range(3):
+            for j in range(3):
+                q.drawImage(QRectF(xs[i], ys[j], xs[i + 1] - xs[i], ys[j + 1] - ys[j]), tile,
+                            QRectF(src[i] * dpr, src[j] * dpr, (src[i + 1] - src[i]) * dpr,
+                                   (src[j + 1] - src[j]) * dpr))
+    q.setRenderHint(QPainter.RenderHint.Antialiasing)
+    q.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+    q.fillPath(holes, Qt.GlobalColor.black)
+    q.end()
+    p.drawImage(QPointF(0, 0), shadows)
 
 
 def crop_for(lens: QRect, scene: QRect, margin: int) -> tuple[QRect, QPoint]:
@@ -262,6 +307,36 @@ def crop_for(lens: QRect, scene: QRect, margin: int) -> tuple[QRect, QPoint]:
     clipped to the scene. And the lens's top left inside that part."""
     crop = lens.adjusted(-margin, -margin, margin, margin).intersected(scene)
     return crop, lens.topLeft() - crop.topLeft()
+
+
+def disjoint(rects: list[QRect]) -> list[QRect]:
+    """The area ``rects`` cover, as rectangles that don't overlap: bands between their top and
+    bottom edges, the covered runs of each band, bands with the same runs joined. (PyQt's
+    QRegion can't hand its rectangles back.)"""
+    rects = [r for r in rects if not r.isEmpty()]
+    edges = sorted({y for r in rects for y in (r.top(), r.bottom() + 1)})
+    out: list[QRect] = []
+    open_runs: dict[tuple[int, int], QRect] = {}  # runs of the band above, to grow down
+    for top, bottom in pairwise(edges):
+        spans = sorted((r.left(), r.right() + 1) for r in rects
+                       if r.top() <= top and r.bottom() + 1 >= bottom)
+        runs: list[tuple[int, int]] = []
+        for left, right in spans:
+            if runs and left <= runs[-1][1]:
+                runs[-1] = (runs[-1][0], max(runs[-1][1], right))
+            else:
+                runs.append((left, right))
+        grown = {}
+        for run in runs:
+            rect = open_runs.pop(run, None)
+            if rect is not None and rect.bottom() + 1 == top:
+                rect.setBottom(bottom - 1)
+            else:
+                rect = QRect(run[0], top, run[1] - run[0], bottom - top)
+                out.append(rect)
+            grown[run] = rect
+        open_runs = grown
+    return out
 
 
 def trail_ages(times: list[float], now: float) -> list[float]:
@@ -368,11 +443,14 @@ class GlassLens(QOpenGLWidget):
         panel.installEventFilter(self)
 
     def eventFilter(self, obj, event):
-        if obj is self.panel and event.type() == QEvent.Type.Resize:
+        # getattr: Qt can call this before __init__ has set the panel, and raising here aborts
+        if obj is getattr(self, "panel", None) and event.type() == QEvent.Type.Resize:
             self.setGeometry(self.panel.rect())
         return False
 
     def detach(self):
+        if sip.isdeleted(self) or sip.isdeleted(self.panel):
+            return  # went with its panel
         self._free()
         self.panel.removeEventFilter(self)
         self.hide()
@@ -393,6 +471,7 @@ class GlassLens(QOpenGLWidget):
             self._tex.destroy()
             self._tex = None
             self.doneCurrent()
+        self._tex_key = None  # a new context (the panel moved to another window) uploads again
 
     def _upload(self, image: QImage):
         if self._tex is not None:
@@ -416,7 +495,7 @@ class GlassLens(QOpenGLWidget):
         if crop.isEmpty():
             return
         key = (c.version_for(crop), crop.x(), crop.y(), crop.width(), crop.height())
-        if key != self._tex_key:
+        if key != self._tex_key or self._tex is None:
             self._upload(scene.copy(crop))
             self._tex_key = key
         self._tex.bind(0)
@@ -510,6 +589,7 @@ class LiquidController(QObject):
         self._resolve_motion()
 
     def _resolve_motion(self):
+        self._prune()  # a slot: a lens Qt deleted since the last tick must not be touched
         if self._reduced is None and self.active:  # asked once the glass is first on
             self._reduced = motion.reduced_motion()
             self._watcher = motion.watch(self._system_motion)
@@ -532,6 +612,7 @@ class LiquidController(QObject):
             self.timer.start()
         else:
             self.timer.stop()
+            self._prune()
             for panel in list(self.panels):
                 self._release(panel)
             for source in list(self.sources):
@@ -612,6 +693,7 @@ class LiquidController(QObject):
             self._unwatch(source)
 
     def _free_textures(self):
+        self._prune()
         for lens in self.lenses.values():
             lens._free()
 
@@ -631,6 +713,7 @@ class LiquidController(QObject):
             self.note.emit(NO_GL_NOTE)
 
     def _drop_lenses(self):
+        self._prune()
         for panel, lens in list(self.lenses.items()):
             lens.detach()
             self._mark(panel, False)
@@ -708,11 +791,10 @@ class LiquidController(QObject):
                 if not source.isVisible():
                     continue
                 spot = QRect(source.mapTo(self.root, QPoint(0, 0)), source.size())
-                for area in areas:
-                    part = area.intersected(spot)
-                    if not part.isEmpty():
-                        self._paint_part(p, source, spot, part, dpr)
-                        changed = True
+                # the lenses' areas overlap: each pixel is rendered once
+                for part in disjoint([area.intersected(spot) for area in areas]):
+                    self._paint_part(p, source, spot, part, dpr)
+                    changed = True
         finally:
             p.end()
         return changed
@@ -754,6 +836,7 @@ class LiquidController(QObject):
     def _tick(self):
         win = self.window
         if not win.isVisible() or win.isMinimized():
+            self.timer.setInterval(IDLE_MS)  # nothing to draw: no 60 wake-ups a second
             return
         self._prune()
         self._sync_scene()

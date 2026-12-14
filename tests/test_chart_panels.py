@@ -437,3 +437,48 @@ def test_glass_lets_the_first_candle_out_and_goes_with_the_theme(env):
     assert chart.price.vb.state["limits"]["xLimits"][0] == pytest.approx(before)
     assert page.layout().indexOf(page.bar_dock) == 0  # the toolbar is back above the charts
     assert page.rail_frame.objectName() == "ChartFrame"
+
+
+@pytest.mark.parametrize("grid", [(1, 2), (2, 2)])
+def test_charts_added_under_liquid_stay_below_the_glass(env, grid):
+    page = env.make(env.settings())
+    env.themes.apply("liquid")
+    _settle(env.app)
+    grids = []
+    page.grid_changed.connect(lambda: grids.append(page.grid))
+    page.set_grid(*grid)
+    _settle(env.app)
+    assert grids == [grid]  # the window puts the new charts under the glass on this (#373)
+    rail = page.rail_frame.geometry()
+    for y in (rail.top() + 5, rail.center().y(), rail.bottom() - 5):
+        hit = page.childAt(rail.center().x(), y)
+        assert hit is page.rail_frame or page.rail_frame.isAncestorOf(hit)  # not a new chart
+    page.preview_grid((3, 2))  # the faint previews too
+    hit = page.childAt(rail.center().x(), rail.bottom() - 5)
+    assert hit is page.rail_frame or page.rail_frame.isAncestorOf(hit)
+    page.preview_grid(None)
+
+
+def test_a_category_button_opens_the_floating_sidebar_to_its_width(env):
+    page = env.make(env.settings(sidebar_open=False))
+    env.themes.apply("liquid")
+    _settle(env.app)
+    sidebar = page.active.sidebar
+    narrow = sidebar.width()
+    sidebar.show_category(sidebar.keys[0])  # not the toggle: opened all the same
+    _settle(env.app)
+    assert sidebar.is_open and sidebar.width() > narrow
+    assert sidebar.width() == sidebar.sizeHint().width()
+
+
+def test_the_first_candle_limit_follows_the_charts_width(env):
+    page = env.make(env.settings())
+    env.themes.apply("liquid")
+    _settle(env.app)
+    chart = page.active
+    wide = chart.price.vb.state["limits"]["xLimits"][0]
+    page.resize(900, 700)
+    _settle(env.app)
+    narrow = chart.price.vb.state["limits"]["xLimits"][0]
+    assert narrow != pytest.approx(wide)  # the inset is the same px, a larger share of the time
+    env.themes.apply("graphite")

@@ -976,6 +976,8 @@ class ChartView(QWidget):
         self.canvas.scene().sigMouseMoved.connect(self._mouse_moved)
         self.canvas.scene().sigMouseClicked.connect(self._mouse_clicked)
         self.price.vb.sigRangeChanged.connect(self._range_changed)
+        # how far the first candle may go right depends on the plot's width (#373)
+        self.price.vb.sigResized.connect(lambda *_: self._inset and self._lock_view())
 
         # the chart-corner buttons: no padding or min-height from the theme, so both are exactly `size` square
         self.fit_btn = QToolButton(self.canvas, text="↕", checkable=True, toolTip="Auto-fit price axis to visible candles",

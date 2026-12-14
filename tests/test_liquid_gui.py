@@ -4,13 +4,14 @@
 fallback without OpenGL."""
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QPoint, QRect, QRectF, Qt
+from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication, QFrame, QVBoxLayout, QWidget
 
@@ -21,6 +22,19 @@ from tradebot.gui.theme import BUILTIN, GlassBackdrop, ThemeManager, stylesheet
 @pytest.fixture(scope="module")
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _no_system_bus(monkeypatch):
+    """The controller asks the desktop about reduced motion: not on the test machine's bus (a
+    broken one would hang, one with animations off would make "system" mean calm)."""
+    from types import SimpleNamespace
+
+    from tradebot.gui import motion
+
+    monkeypatch.setattr(liquid, "motion", SimpleNamespace(
+        DEFAULT=motion.DEFAULT, level=motion.level, reduced_motion=lambda: False,
+        watch=lambda on_change: None))
 
 
 def _window(tmp_path):
@@ -67,9 +81,10 @@ def _backdrop(panels):
     return image
 
 
-def test_shadow_falls_below_a_panel_but_never_inside_it(app):
+@pytest.mark.parametrize("radius", [0.0, 20.0])
+def test_shadow_falls_below_a_panel_but_never_inside_it(app, radius):
     plain = _backdrop([])
-    shaded = _backdrop([(QRectF(100, 100, 150, 80), 20.0)])
+    shaded = _backdrop([(QRectF(100, 100, 150, 80), radius)])
     below = (175, 100 + 80 + liquid.SHADOW_DROP)  # just under the bottom edge
     assert QColor(shaded.pixel(*below)).lightness() < QColor(plain.pixel(*below)).lightness()
     assert shaded.pixel(175, 140) == plain.pixel(175, 140)  # inside: the glass shows the lights
@@ -295,32 +310,31 @@ def test_motion_levels_of_the_pointer(app, tmp_path, monkeypatch, case):
     window.close()
 
 
+class _Lists(QObject):
+    """The watchlists, as much as the ticker strip asks of them: one symbol."""
+
+    quoted = pyqtSignal(str)
+    changed = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.quotes = {"BTC/USDT": (100.0, 0.01, True)}
+        self.selector = SimpleNamespace(currentTextChanged=self.changed)
+
+    def symbols(self):
+        return ["BTC/USDT"]
+
+    def load_quote(self, symbol):
+        pass
+
+
 def test_a_tick_tints_its_lens_and_swells_it_only_at_full_motion(app, tmp_path):
     if not liquid.gl_available():
         pytest.skip("no OpenGL here")
-    from types import SimpleNamespace
-
-    from PyQt6.QtCore import QObject, pyqtSignal
-
     from tradebot.gui.ticker_strip import TickerStrip
 
-    class Lists(QObject):
-        quoted = pyqtSignal(str)
-        changed = pyqtSignal()
-
-        def __init__(self):
-            super().__init__()
-            self.quotes = {"BTC/USDT": (100.0, 0.01, True)}
-            self.selector = SimpleNamespace(currentTextChanged=self.changed)
-
-        def symbols(self):
-            return ["BTC/USDT"]
-
-        def load_quote(self, symbol):
-            pass
-
     themes, window, root, _outer, _inner, controller = _window(tmp_path)
-    lists = Lists()
+    lists = _Lists()
     strip = TickerStrip(lists, themes, root)
     strip.setGeometry(20, 300, 500, 40)
     window.show()
@@ -505,3 +519,95 @@ def test_a_dialog_open_as_liquid_comes_on_gets_its_glass(app, tmp_path):
         assert glass._glass[sip.unwrapinstance(dialog)][1] is not None  # glass, not the plain fill
     dialog.close()
     themes.apply("graphite")
+
+
+def test_a_panel_smaller_than_a_shadows_corners_still_casts_one(app):
+    plain = _backdrop([])
+    shaded = _backdrop([(QRectF(100, 100, 20, 12), 6.0)])
+    below = (110, 100 + 12 + liquid.SHADOW_DROP)
+    assert QColor(shaded.pixel(*below)).lightness() < QColor(plain.pixel(*below)).lightness()
+    assert shaded.pixel(110, 106) == plain.pixel(110, 106)
+
+
+def test_a_panel_qt_deleted_is_never_touched_again(app, tmp_path):
+    """Between two ticks: a slot (the motion setting, a theme switch) must not reach a lens or a
+    panel that Qt has deleted; that raised in a slot, which aborts the app (#373)."""
+    from PyQt6 import sip
+
+    themes, window, _root, outer, _inner, controller = _window(tmp_path)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    sip.delete(outer)  # in C++, with its lens, and no tick since
+    controller.set_motion("calm")
+    controller._free_textures()
+    themes.apply("graphite")
+    assert not controller.panels and not controller.lenses
+    window.close()
+
+
+def test_the_tick_draws_on_a_shown_window_and_rests_on_a_hidden_one(app, tmp_path):
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    themes, window, _root, outer, _inner, controller = _window(tmp_path)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    lens = controller.lenses[outer]
+    lens.pulse = 1.0
+    controller._tick()
+    assert 0 < lens.pulse < 1.0  # the swell fades
+    assert controller.timer.interval() == liquid.ACTIVE_MS  # while anything moves
+    shot = lens.grabFramebuffer()
+    middle = shot.pixelColor(shot.width() // 2, shot.height() // 2)
+    assert middle.alpha() == 255 and middle.lightness() < 128  # tinted glass, drawn
+    window.showMinimized()
+    window.hide()
+    controller._tick()
+    assert controller.timer.interval() == liquid.IDLE_MS  # nothing to draw
+    themes.apply("graphite")
+    window.close()
+
+
+def test_a_ticks_tint_ends_even_when_nothing_moves(app, tmp_path):
+    """At calm and off nothing else repaints a lens: the end of the tint has to (#373)."""
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    from PyQt6.QtTest import QTest
+
+    from tradebot.gui.ticker_strip import TINT_MS, TickerStrip
+
+    themes, window, root, _outer, _inner, controller = _window(tmp_path)
+    strip = TickerStrip(_Lists(), themes, root)
+    strip.setGeometry(20, 300, 500, 40)
+    window.show()
+    themes.apply("liquid")
+    controller.set_motion("off")
+    app.processEvents()
+    pill = strip.pills[0]
+    strip._tick(pill, 1)
+    QTest.qWait(TINT_MS // 2)
+    strip._tick(pill, -1)  # a second tick: its tint gets the whole time again
+    QTest.qWait(TINT_MS // 2 + 50)
+    assert pill.lens().tint is not None
+    painted = []
+    pill.lens().update = lambda: painted.append(1)
+    QTest.qWait(TINT_MS // 2 + 50)
+    assert pill.lens().tint is None and pill.price.styleSheet() == ""
+    assert painted  # and it is drawn without the tint
+    themes.apply("graphite")
+    window.close()
+
+
+
+def test_overlapping_areas_become_disjoint_rectangles_covering_the_same():
+    areas = [QRect(0, 0, 100, 20), QRect(0, 0, 20, 100), QRect(10, 10, 30, 30), QRect(200, 0, 5, 5),
+             QRect(50, 50, 0, 0)]
+    parts = liquid.disjoint(areas)
+    covered = {(x, y) for r in areas for x in range(r.left(), r.right() + 1)
+               for y in range(r.top(), r.bottom() + 1)}
+    cells = [(x, y) for r in parts for x in range(r.left(), r.right() + 1)
+             for y in range(r.top(), r.bottom() + 1)]
+    assert len(cells) == len(set(cells))  # no pixel twice
+    assert set(cells) == covered
+    assert len(parts) <= 4

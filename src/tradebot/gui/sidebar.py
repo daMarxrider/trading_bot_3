@@ -22,6 +22,7 @@ PANEL_WIDTH = 340
 class ChartSidebar(QFrame):
     #: a category's page became visible (opened, or switched to while open): the key
     shown = pyqtSignal(str)
+    opened = pyqtSignal(bool)  #: open or collapsed, by the toggle or a category button
 
     def __init__(self, settings: Settings | None = None, touch: bool = False, parent=None, themes=None):
         super().__init__(parent, objectName="ChartSidebar")
@@ -84,6 +85,7 @@ class ChartSidebar(QFrame):
         if self.settings:
             self.settings.set(OPEN_KEY, on)
         self._apply()
+        self.opened.emit(on)
         if on and self.current:
             self.shown.emit(self.current)
 

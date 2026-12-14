@@ -62,6 +62,16 @@ class TickerPill(QFrame):
         lay.addStretch(1)
         lay.addWidget(self.price)
         lay.addWidget(self.change)
+        # ends a tick's tint; one per pill, so a second tick restarts it, and it goes with the pill
+        self.untint = QTimer(self, singleShot=True, interval=TINT_MS)
+        self.untint.timeout.connect(self._untint)
+
+    def _untint(self):
+        self.price.setStyleSheet("")
+        lens = self.lens()
+        if lens is not None:
+            lens.tint = None
+            lens.update()  # at calm and off nothing else repaints it
 
     def mouseReleaseEvent(self, event: QMouseEvent):
         super().mouseReleaseEvent(event)
@@ -171,7 +181,7 @@ class TickerStrip(QWidget):
         t = self.themes.current
         color = t.up if direction > 0 else t.down
         pill.price.setStyleSheet(f"color: {color};")
-        QTimer.singleShot(TINT_MS, lambda: pill.price.setStyleSheet(""))
+        pill.untint.start()
         lens = pill.lens()
         if lens is None:
             return
@@ -179,4 +189,3 @@ class TickerStrip(QWidget):
             lens.pulse = 1.0
         lens.tint = _rgba(color, TINT_ALPHA)
         lens.update()
-        QTimer.singleShot(TINT_MS, lambda: setattr(lens, "tint", None))

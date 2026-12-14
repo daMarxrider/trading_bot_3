@@ -166,6 +166,7 @@ class ChartPanels(QWidget):
     (open a symbol, show a time, set a signal …) goes to the active panel."""
 
     status = pyqtSignal(str)
+    grid_changed = pyqtSignal()  #: panels came or went
 
     def __init__(self, themes: ThemeManager, settings: Settings | None, factory: PanelFactory):
         super().__init__()
@@ -211,7 +212,7 @@ class ChartPanels(QWidget):
         self.ticker = TickerStrip(first.watchlists, themes, self)
         self.ticker.open_symbol.connect(lambda symbol: self.active.open_symbol(symbol))
         self.ticker.hide()
-        first.sidebar.toggle.clicked.connect(lambda: QTimer.singleShot(0, self._place_overlays))
+        first.sidebar.opened.connect(lambda _: QTimer.singleShot(0, self._place_overlays))
         themes.changed.connect(lambda t: self.set_floating(t.liquid))
         self.set_floating(themes.current.liquid)
         self._restore()
@@ -231,8 +232,8 @@ class ChartPanels(QWidget):
             self._side_gap.changeSize(0, 0, *GAP_POLICY)
             self.bars.setContentsMargins(10, 8, 10, 8)
             for widget in (self.bar_dock, self.rail_frame, sidebar, self.ticker):
-                widget.raise_()
                 widget.show()
+            self._raise_overlays()
         else:
             lay.setContentsMargins(*PAGE_MARGINS)
             lay.insertWidget(0, self.bar_dock)
@@ -248,6 +249,12 @@ class ChartPanels(QWidget):
         self.rail_frame.style().polish(self.rail_frame)
         body.invalidate()
         self._place_overlays()
+
+    def _raise_overlays(self):
+        """The floating glass above the charts, also above panels and previews made later."""
+        if self.floating:
+            for widget in (self.bar_dock, self.rail_frame, self.panels[0].sidebar, self.ticker):
+                widget.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -376,6 +383,7 @@ class ChartPanels(QWidget):
         self._place(self.panels, cols, rows)
         self._mark_active()
         self._place_overlays()
+        self.grid_changed.emit()
         if not self._restoring:
             for panel in fresh:
                 panel.load()
@@ -394,6 +402,7 @@ class ChartPanels(QWidget):
             self.grid_layout.setColumnStretch(k, 1 if k < cols else 0)
         for k in range(MAX_ROWS):
             self.grid_layout.setRowStretch(k, 1 if k < rows else 0)
+        self._raise_overlays()
 
     def preview_grid(self, grid: tuple[int, int] | None):
         """Show the charts as ``cols`` × ``rows`` would arrange them, while the cursor is on a cell

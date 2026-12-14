@@ -231,6 +231,7 @@ class MainWindow(QMainWindow):
         self.liquid.set_motion(glass_motion)
         self.liquid.note.connect(lambda text: self.statusBar().showMessage(text, 15000))
         self.stack.currentChanged.connect(lambda _: self.liquid.rescan())
+        self.chart.grid_changed.connect(self.liquid.rescan)  # new charts go under the glass
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)

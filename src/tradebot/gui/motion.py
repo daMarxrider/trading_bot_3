@@ -65,16 +65,22 @@ def reduced_motion(platform: str | None = None) -> bool:
 
 
 def _portal_reduced() -> bool:
-    from PyQt6.QtDBus import QDBusConnection, QDBusInterface, QDBusMessage
+    from PyQt6.QtDBus import QDBus, QDBusConnection, QDBusMessage
 
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
         return False
-    portal = QDBusInterface(*PORTAL, bus)
-    portal.setTimeout(PORTAL_TIMEOUT_MS)
-    reply = portal.call("ReadOne", *PORTAL_KEY)
+
+    def ask(method: str) -> QDBusMessage:
+        # a bare call: QDBusInterface introspects first, with no timeout of ours (25 s on a
+        # portal that hangs, the GUI frozen)
+        message = QDBusMessage.createMethodCall(*PORTAL, method)
+        message.setArguments(list(PORTAL_KEY))
+        return bus.call(message, QDBus.CallMode.Block, PORTAL_TIMEOUT_MS)
+
+    reply = ask("ReadOne")
     if reply.type() == QDBusMessage.MessageType.ErrorMessage:  # portals before version 2
-        reply = portal.call("Read", *PORTAL_KEY)
+        reply = ask("Read")
     if reply.type() == QDBusMessage.MessageType.ErrorMessage or not reply.arguments():
         return False
     return animations_off(reply.arguments()[0])
