@@ -75,6 +75,7 @@ class SettingsDialog(QDialog):
     """Changes apply and are saved to config.toml right away; Close just closes."""
 
     theme_chosen = pyqtSignal(str)
+    glass_motion_chosen = pyqtSignal(str)  #: the Liquid theme's Glass motion (#373)
     message = pyqtSignal(str)  #: e.g. a setting that couldn't be saved, for the status bar
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
     update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
@@ -161,10 +162,29 @@ class SettingsDialog(QDialog):
         self.theme_box.setCurrentIndex(max(self.theme_box.findData(theme_key), 0))
         self.theme_box.currentIndexChanged.connect(lambda _: self.theme_chosen.emit(self.theme_box.currentData()))
         form.addRow("Theme", self.theme_box)
+        form.addRow("Glass motion", self._glass_motion_box())
         lay.addWidget(box)
         lay.addWidget(self._rendering_box())
         lay.addStretch()
         return page
+
+    def _glass_motion_box(self) -> QComboBox:
+        """How much the Liquid theme's glass moves (#373); the other themes have none."""
+        from tradebot.gui import motion
+
+        box = self.motion_box = QComboBox()
+        for key, text in motion.CHOICES:
+            box.addItem(text, key)
+        saved = load_config().get(motion.CONFIG_KEY, motion.DEFAULT)
+        box.setCurrentIndex(max(box.findData(saved), 0))
+        box.setToolTip("Liquid theme: Full has ripples behind the pointer and ticker lenses that "
+                       "swell on a tick. Calm keeps the light and the colour of a tick, without "
+                       "the movement. Off keeps the glass still. Follow the system: Calm while "
+                       "the system asks for reduced motion, else Full.")
+        box.currentIndexChanged.connect(lambda _: self.glass_motion_chosen.emit(box.currentData()))
+        box.setEnabled(self.themes.current.liquid)
+        self.themes.changed.connect(lambda t: box.setEnabled(t.liquid))
+        return box
 
     def _rendering_box(self) -> QGroupBox:
         """GPU rendering of the chart (#71): off by default, read at startup."""
