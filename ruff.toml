@@ -1,0 +1,14 @@
+# Project Ruff config: the global rules, plus Qt's virtual method names. Qt calls these overrides by
+# their camelCase names, so they can't follow pep8 naming.
+extend = "~/.config/ruff/ruff.toml"
+
+[lint.pep8-naming]
+extend-ignore-names = [
+    "*Event",           # paintEvent, resizeEvent, mousePressEvent, mouseDragEvent (pyqtgraph), ...
+    "initializeGL", "paintGL", "resizeGL",
+    "eventFilter", "sizeHint", "minimumSizeHint", "hasHeightForWidth", "heightForWidth",
+    "boundingRect", "itemChange", "nextCheckState", "hitButton",
+    "rowCount", "columnCount", "headerData", "createHandle", "calendarWidget", "highlightBlock",
+    # pyqtgraph overrides
+    "getData", "dataBounds", "viewTransformChanged", "tickValues", "tickStrings",
+]
