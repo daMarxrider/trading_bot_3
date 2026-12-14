@@ -323,15 +323,17 @@ def qcolor(css: str) -> QColor:
 
 FONT_DIR = Path(__file__).with_name("assets") / "fonts"
 ICON_DIR = Path(__file__).with_name("assets") / "icons"
-_fonts_loaded = False
+_FONTS_LOADED = "tradebot_fonts_loaded"  #: property set on the application that has the bundled fonts
 
 
 def load_fonts() -> None:
-    """Register the bundled IBM Plex fonts with Qt, once (#191). A missing file just means the fallback fonts."""
-    global _fonts_loaded
-    if _fonts_loaded:
+    """Register the bundled IBM Plex fonts with Qt, once per application (#191): a new QApplication starts with an
+    empty font database, so a flag for the whole process would leave a second one without them (#361). A missing
+    file just means the fallback fonts."""
+    app = QApplication.instance()
+    if app is None or app.property(_FONTS_LOADED):
         return
-    _fonts_loaded = True
+    app.setProperty(_FONTS_LOADED, True)
     for path in sorted(FONT_DIR.glob("*.ttf")):
         if QFontDatabase.addApplicationFont(str(path)) < 0:
             log.warning("could not load font %s", path)

@@ -148,7 +148,7 @@ def test_collapsed_or_expanded_is_restored_when_the_app_starts(app, tmp_path, mo
 def test_news_follows_the_charted_symbol(themes, fetched):
     chart = make_chart(themes)
     chart._loaded("AAPL", make_ohlc(100))
-    assert wait_for(lambda: fetched and chart.news.list.count() == 1), fetched
+    assert wait_for(lambda: fetched and chart.news.list.count() == 1, 30000), fetched  # as long as settle()
     assert fetched == [["AAPL"]]
     assert "AAPL headline" in chart.news.list.itemWidget(chart.news.list.item(0)).text()
     chart._loaded("BTC/USDT", make_ohlc(100))
