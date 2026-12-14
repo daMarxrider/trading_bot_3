@@ -4,6 +4,7 @@
 figures font, and the chart's buttons in a glass theme."""
 
 import os
+from itertools import pairwise
 
 import pytest
 
@@ -139,3 +140,26 @@ def test_a_card_casts_a_shadow_that_follows_it(app, tmp_path):
     themes.apply("graphite")
     assert root.panel_rects is None and not shadows.panels
     window.close()
+
+
+def test_soft_gradients_have_no_bands(app):
+    """A slow fade at 8 bits is flat runs of one value with steps between: rings that glass bends
+    into wavy contours (#376). Drawn deep and cut with noise, no run is long and the mean still
+    follows the fade."""
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QLinearGradient
+
+    def paint(p):
+        grad = QLinearGradient(QPointF(0, 0), QPointF(600, 0))
+        grad.setColorAt(0, QColor(20, 20, 20))
+        grad.setColorAt(1, QColor(30, 30, 30))  # 10 steps over 600 px: 60 px flat runs at 8 bits
+        p.fillRect(0, 0, 600, 40, grad)
+
+    image = theming.smooth_image(600, 40, 1.0, paint)
+    row = [image.pixelColor(x, 20).red() for x in range(600)]
+    longest, run = 1, 1
+    for a, b in pairwise(row):
+        run = run + 1 if a == b else 1
+        longest = max(longest, run)
+    assert longest < 40  # plain 8 bits: 60
+    assert abs(sum(row[:100]) / 100 - 20.8) < 1 and abs(sum(row[-100:]) / 100 - 29.2) < 1

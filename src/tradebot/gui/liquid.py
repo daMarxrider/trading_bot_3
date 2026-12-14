@@ -32,7 +32,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from functools import cache
+from functools import cache, lru_cache
 from itertools import pairwise
 
 from PyQt6 import sip
@@ -61,6 +61,7 @@ from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 from PyQt6.QtWidgets import QAbstractScrollArea, QGraphicsView, QWidget
 
 from tradebot.gui import motion
+from tradebot.gui.theme import smooth_image
 
 log = logging.getLogger(__name__)
 
@@ -185,6 +186,8 @@ void main() {
     col += spec * 0.05 * (1.0 - smoothstep(0.0, m * 0.9, p.y));
     col += wv * ripple * 0.03;
     col = mix(col, vec3(1.0), rim * 0.16 * smoothstep(-1.4 * dpr, 0.0, d));
+    // less than a step of noise: the slow fades of the tint and sheen show no bands (#376)
+    col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
     float a = clamp(-d, 0.0, 1.0);  // premultiplied: the edge fades into what's outside
     gl_FragColor = vec4(mix(bg * outside, col, a), mix(outside, 1.0, a));
 }
@@ -226,15 +229,25 @@ def paint_backdrop(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, f
     in s), and a shadow under each of ``panels`` (rectangle and corner radius, in the window's
     coordinates)."""
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.fillRect(QRectF(0, 0, w, h), QColor(BASE))
-    for i, (x, y, r, rgb, alpha) in enumerate(LIGHTS):
-        cx = (x + 0.05 * math.sin(t * 0.25 + i * 1.7)) * w
-        cy = (y + 0.06 * math.cos(t * 0.21 + i)) * h
-        grad = QRadialGradient(QPointF(cx, cy), r * max(w, h))
-        grad.setColorAt(0.0, QColor(*rgb, round(alpha * 255)))
-        grad.setColorAt(1.0, QColor(*rgb, 0))
-        p.fillRect(QRectF(0, 0, w, h), grad)
+    p.drawImage(QRectF(0, 0, w, h), _lights(w, h, p.device().devicePixelRatioF(), t))
     _paint_shadows(p, w, h, panels)
+
+
+@lru_cache(maxsize=4)
+def _lights(w: float, h: float, dpr: float, t: float) -> QImage:
+    """The base and the lights of a ``w`` x ``h`` backdrop, without bands (:func:`smooth_image`):
+    drawn again only for another size."""
+    def paint(p: QPainter):
+        p.fillRect(QRectF(0, 0, w, h), QColor(BASE))
+        for i, (x, y, r, rgb, alpha) in enumerate(LIGHTS):
+            cx = (x + 0.05 * math.sin(t * 0.25 + i * 1.7)) * w
+            cy = (y + 0.06 * math.cos(t * 0.21 + i)) * h
+            grad = QRadialGradient(QPointF(cx, cy), r * max(w, h))
+            grad.setColorAt(0.0, QColor(*rgb, round(alpha * 255)))
+            grad.setColorAt(1.0, QColor(*rgb, 0))
+            p.fillRect(QRectF(0, 0, w, h), grad)
+
+    return smooth_image(w, h, dpr, paint)
 
 
 _SHADOW_TILES: dict[tuple[float, float], tuple[QImage, int]] = {}

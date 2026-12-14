@@ -23,15 +23,18 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
+import numpy as np
 from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QFontDatabase,
+    QImage,
     QPainter,
     QRadialGradient,
     QTransform,
@@ -435,6 +438,35 @@ def qcolor(css: str) -> QColor:
     return QColor(css)
 
 
+#: the noise that brings 16-bit gradients down to 8 bits without bands: added below the cut
+_NOISE = np.random.default_rng(373).integers(0, 256, (64, 64, 1), dtype=np.uint16)
+
+
+def smooth_image(w: float, h: float, dpr: float, paint: Callable[[QPainter], None]) -> QImage:
+    """``paint`` (a ``w`` x ``h`` picture of wide, soft gradients) without bands: drawn at 16 bits
+    a channel, then cut to 8 with a little noise. At 8 bits a slow fade steps from one value to
+    the next in rings, which glass bends into wavy contours (#376); browsers dither theirs."""
+    width, height = max(1, round(w * dpr)), max(1, round(h * dpr))
+    deep = QImage(width, height, QImage.Format.Format_RGBA64_Premultiplied)
+    deep.setDevicePixelRatio(dpr)
+    p = QPainter(deep)
+    paint(p)
+    p.end()
+    out = QImage(width, height, QImage.Format.Format_RGBA8888_Premultiplied)
+    src = np.frombuffer(deep.constBits().asarray(deep.sizeInBytes()), np.uint16)
+    src = src.reshape(height, deep.bytesPerLine() // 8, 4)
+    dst = np.frombuffer(out.bits().asarray(out.sizeInBytes()), np.uint8)
+    dst = dst.reshape(height, out.bytesPerLine() // 4, 4)
+    noise = np.tile(_NOISE, (1, width // 64 + 1, 1))[:, :width]
+    for y in range(0, height, 64):  # in bands: the whole frame at once took 0.5 s at 2880 px
+        band = src[y:y + 64, :width]
+        dst[y:y + 64, :width] = np.minimum((band >> 8) + (((band & 255) + noise[:len(band)]) >> 8),
+                                           255)
+    out = out.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    out.setDevicePixelRatio(dpr)
+    return out
+
+
 FONT_DIR = Path(__file__).with_name("assets") / "fonts"
 ICON_DIR = Path(__file__).with_name("assets") / "icons"
 _FONTS_LOADED = "tradebot_fonts_loaded"  #: property set on the application that has the bundled fonts
@@ -606,8 +638,11 @@ class GlassBackdrop(QWidget):
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         p.fillRect(self.rect(), base)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        if t.lights and not blurred:
+            p.drawImage(QPointF(0, 0), self._lights_image(t))
+        elif t.lights:
+            self._paint_lights(p, t, self.BLUR_BLOB_ALPHA * 2)
         if t.lights:
-            self._paint_lights(p, t, 255 if not blurred else self.BLUR_BLOB_ALPHA * 2)
             if self.panel_rects is not None:
                 from tradebot.gui.liquid import _paint_shadows
 
@@ -623,6 +658,18 @@ class GlassBackdrop(QWidget):
                 grad.setColorAt(1.0, c)
                 p.fillRect(self.rect(), grad)
         p.end()
+
+    def _lights_image(self, t: Theme) -> QImage:
+        """The base and the lights, without bands; drawn again only for another size or theme."""
+        dpr = self.devicePixelRatioF()
+        key = (self.width(), self.height(), dpr, t.lights, t.bg)
+        if getattr(self, "_lights_key", None) != key:
+            def paint(p: QPainter):
+                p.fillRect(self.rect(), QColor(t.bg))
+                self._paint_lights(p, t, 255)
+
+            self._lights, self._lights_key = smooth_image(self.width(), self.height(), dpr, paint), key
+        return self._lights
 
     def _paint_lights(self, p: QPainter, t: Theme, alpha: int) -> None:
         """The theme's lights: ellipses of colour fading out by 70 % of their radii, as the CSS
