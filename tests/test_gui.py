@@ -222,7 +222,7 @@ def test_widgets_get_the_theme_font_without_a_style_rule(app, tmp_path):
 
 
 def test_a_system_theme_change_gets_the_theme_fonts_back(app, tmp_path):
-    """When the system's theme or fonts change at runtime (GNOME going dark in the evening), Qt may
+    """When the system's theme or fonts change at runtime (the desktop going dark in the evening), Qt may
     rebuild its class fonts from the platform: the main window sets the theme's fonts again."""
     from PyQt6.QtCore import QEvent
     from PyQt6.QtGui import QFont
