@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "mockups" / "gallery"
 SIZES = ((1440, 900), (1024, 640))
-THEMES = ("graphite", "paper", "liquid")
+THEMES = ("graphite", "paper", "liquid", "rune")
 #: the Android app's pages: the bottom-bar group, then the tab
 ANDROID_PAGES = (
     [("Markets", t) for t in ("Chart", "Screener", "Scanner", "Pairs", "News", "Calendar")]

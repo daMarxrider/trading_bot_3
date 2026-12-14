@@ -27,7 +27,15 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPainter, QRadialGradient
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontDatabase,
+    QPainter,
+    QRadialGradient,
+    QTransform,
+)
 from PyQt6.QtWidgets import QApplication, QWidget
 
 log = logging.getLogger(__name__)
@@ -56,6 +64,13 @@ class Theme:
     warn: str = "#e9c14c"
     live: str = "#cc2438"  #: fill of the kill-switch / live state; white text on it
     liquid: bool = False  #: panels are glass lenses over the backdrop (#373); implies ``glass``
+    rune: bool = False  #: Rune Vibrancy (#376): its own rules on top, shadows under the panels
+    radius_sm: int = 0  #: controls' corner radius; 0: half of ``radius``
+    menu: str = ""  #: the opaque fill of menus and popups; empty: derived from ``panel``
+    num_font: str = ""  #: the family of figures in tables; empty: the theme's font
+    #: lights behind a glass theme's panels, as (x, y, x radius, y radius, colour), the centre and
+    #: radii a share of the window's width and height; empty: :attr:`GlassBackdrop.BLOBS`
+    lights: tuple[tuple[float, float, float, float, str], ...] = ()
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
@@ -85,6 +100,20 @@ BUILTIN: dict[str, Theme] = {
         glass=True, liquid=True, font=INTER, accent_ink="#0b1030", rail="rgba(12, 15, 30, 0.66)",
         warn="#ffd27a", live="#cc2438",
         series=("#8fb4ff", "#ffd27a", "#4fe3b0", "#ff7a93", "#c4b2ff", "#7ee0ff"),
+    ),
+    # #376: Rune's dark tokens (cool neutrals at oklch hue 265) as translucent cards over three
+    # coloured lights, Inter for text and Plex Mono for figures. The values are the sketch's
+    # (.impeccable/mocks/rune-glass/rune-vibrancy.html), converted from oklch
+    "rune": Theme(
+        name="Rune Vibrancy", bg="#101218", panel="rgba(23, 24, 27, 0.82)",
+        panel_border="rgba(255, 255, 255, 0.06)", text="#eff0f2", muted="#a2a5aa", accent="#4392f7",
+        up="#42c070", down="#f75c61", grid="rgba(255, 255, 255, 0.055)",
+        input_bg="rgba(255, 255, 255, 0.045)", selection="rgba(255, 255, 255, 0.075)", radius=12,
+        radius_sm=8, glass=True, rune=True, font=INTER, num_font="IBM Plex Mono",
+        accent_ink="#0b1020", rail="rgba(21, 22, 25, 0.55)", menu="#1b1c20", warn="#ebbd57",
+        live="#cc2438", series=("#4392f7", "#f48d2f", "#42c070", "#f75c61", "#b59cf5", "#4fc3d6"),
+        lights=((0.08, 0.20, 0.60, 0.70, "#3b3fb0"), (0.30, 0.95, 0.50, 0.60, "#9a3d79"),
+                (0.95, 0.10, 0.70, 0.70, "#1d5a73")),
     ),
     "glass": Theme(
         name="Glass", bg="#0d1022", panel="rgba(255, 255, 255, 0.07)", panel_border="rgba(255, 255, 255, 0.16)",
@@ -308,6 +337,26 @@ QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
 """
 
 
+#: Appended for Rune Vibrancy (#376): quiet fills instead of outlines for hover and press, the
+#: navigation as a translucent pane over the lights.
+RUNE_QSS = """
+QPushButton {{ background: {input_bg}; border: 1px solid {panel_border}; font-weight: 500; }}
+QPushButton:hover, QToolButton:hover {{ background: {hover}; border-color: {panel_border}; }}
+QPushButton:pressed, QToolButton:pressed {{ background: {press}; }}
+QPushButton:checked, QPushButton#Primary, QToolButton:checked {{ background: {accent};
+    color: {accent_ink}; border-color: {accent}; }}
+QPushButton#Primary:hover {{ background: {accent_hover}; border-color: {accent_hover}; }}
+QPushButton#Nav {{ font-weight: 400; }}
+QPushButton#Nav:hover {{ background: {hover}; }}
+QPushButton#Nav:checked {{ background: {press}; }}
+QFrame#Segmented {{ background: {input_bg}; border: none; padding: 2px; }}
+QFrame#Segmented QToolButton {{ border-radius: 6px; padding: 3px 10px; }}
+QFrame#Segmented QToolButton:checked {{ background: {indicator}; color: {text}; }}
+QTabBar::tab:selected {{ border-bottom-color: {accent}; }}
+QHeaderView::section {{ font-weight: 500; }}
+"""
+
+
 #: Appended in touch mode: finger-sized hit targets (~40 px) and grabbable scrollbars.
 TOUCH_QSS = """
 QPushButton, QToolButton {{ min-height: 30px; padding: 8px 16px; }}
@@ -342,21 +391,31 @@ def _opaque(color: str, fallback: str) -> str:
 
 
 def stylesheet(t: Theme, touch: bool = False) -> str:
-    return (QSS + (LIQUID_QSS if t.liquid else "") + (TOUCH_QSS if touch else "")).format(
-        **asdict(t),
+    extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else "")
+    return (QSS + extra + (TOUCH_QSS if touch else "")).format(
+        **{**asdict(t), "radius_sm": t.radius_sm or max(4, t.radius // 2)},
         root_bg="transparent" if t.glass else t.bg,
-        radius_sm=max(4, t.radius // 2),
-        border_strong=_mix(t.panel_border, t.text, 0.3),
+        hover="rgba(255, 255, 255, 0.045)", press="rgba(255, 255, 255, 0.075)",
+        indicator="#4e5053", accent_hover=_mix(t.accent, "#ffffff", 0.12),
+        # a control's outline (unchecked boxes): 3:1 against the panels. A translucent border
+        # can't be mixed, so a glass theme's comes from its (solid) background
+        border_strong=_mix(t.bg if t.panel_border.startswith("rgba") else t.panel_border, t.text,
+                           0.4 if t.panel_border.startswith("rgba") else 0.3),
         check_img=(ICON_DIR / ("check-light.svg" if _luma(t.accent_ink) > 0.5 else "check-dark.svg")).as_posix(),
         spin_up=(ICON_DIR / "spin-up.svg").as_posix(),
         spin_down=(ICON_DIR / "spin-down.svg").as_posix(),
         rail_bg=t.rail or (t.bg if t.glass else t.panel),
         nav_hover=t.selection if t.glass else t.input_bg,
         status_bg=t.bg if t.glass else (t.rail or t.panel),  # the status bar sits outside the glass backdrop
-        menu_bg=_opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36"),
+        menu_bg=t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36"),
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
     )
 
+
+#: A chart's own stylesheet in a glass theme: its view is see-through, over the panel. Only the
+#: view: a rule with no selector would also clear the buttons in it (the corner buttons' fill,
+#: #376)
+GLASS_VIEW = "QGraphicsView { background: transparent; }"
 
 THEME_COLORS = ("up", "down", "accent", "muted", "text", "grid", "panel_border", "selection")
 
@@ -418,6 +477,24 @@ def set_fonts(theme: Theme) -> None:
         QApplication.setFont(default)  # this also drops the class fonts
     if QApplication.font("QWidget") != widget:
         QApplication.setFont(widget, "QWidget")
+
+
+_FIGURES: dict[tuple[str, str], QFont] = {}
+
+
+def figures_font() -> QFont | None:
+    """The font of figures in tables in the active theme (Plex Mono in Rune Vibrancy, #376), at
+    the widgets' size; None where the theme sets none, so tables keep their own."""
+    t = _active_theme()
+    if t is None or not t.num_font:
+        return None
+    widget = QApplication.font("QWidget")
+    key = (t.num_font, widget.key())
+    if key not in _FIGURES:
+        font = QFont(widget)
+        font.setFamilies([t.num_font])
+        _FIGURES[key] = font
+    return _FIGURES[key]
 
 
 def _active_theme():
@@ -502,6 +579,9 @@ class GlassBackdrop(QWidget):
         #: draws the Liquid theme's backdrop (#373), ``paint(painter)`` covers the whole widget;
         #: set by :class:`tradebot.gui.liquid.LiquidController`
         self.liquid_painter = None
+        #: the panels' rectangles and corner radii, for their shadows (Rune Vibrancy, #376); set by
+        #: :class:`tradebot.gui.vibrancy.Shadows`
+        self.panel_rects = None
         self.setObjectName("Root")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         manager.changed.connect(lambda _: self.update())
@@ -526,7 +606,13 @@ class GlassBackdrop(QWidget):
             p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         p.fillRect(self.rect(), base)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        if t.glass:
+        if t.lights:
+            self._paint_lights(p, t, 255 if not blurred else self.BLUR_BLOB_ALPHA * 2)
+            if self.panel_rects is not None:
+                from tradebot.gui.liquid import _paint_shadows
+
+                _paint_shadows(p, self.width(), self.height(), self.panel_rects())
+        elif t.glass:
             w, h = self.width(), self.height()
             for fx, fy, fr, color in self.BLOBS:
                 grad = QRadialGradient(QPointF(fx * w, fy * h), fr * max(w, h))
@@ -537,3 +623,18 @@ class GlassBackdrop(QWidget):
                 grad.setColorAt(1.0, c)
                 p.fillRect(self.rect(), grad)
         p.end()
+
+    def _paint_lights(self, p: QPainter, t: Theme, alpha: int) -> None:
+        """The theme's lights: ellipses of colour fading out by 70 % of their radii, as the CSS
+        ``radial-gradient(rx ry at x y, colour 0, transparent 70%)`` of the sketch."""
+        w, h = self.width(), self.height()
+        for x, y, rx, ry, color in t.lights:
+            grad = QRadialGradient(QPointF(0, 0), 1.0)
+            c = QColor(color)
+            c.setAlpha(alpha)
+            grad.setColorAt(0.0, c)
+            c.setAlpha(0)
+            grad.setColorAt(0.7, c)
+            brush = QBrush(grad)
+            brush.setTransform(QTransform().translate(x * w, y * h).scale(rx * w, ry * h))
+            p.fillRect(self.rect(), brush)
