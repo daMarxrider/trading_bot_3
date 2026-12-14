@@ -48,6 +48,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QRadialGradient,
     QRegion,
+    QSurfaceFormat,
     QVector2D,
 )
 from PyQt6.QtOpenGL import (
@@ -196,6 +197,18 @@ void main() {
 UNIFORMS = ("scene", "size", "origin", "texSize", "light", "radius", "dpr", "refr", "bevelDepth",
             "bevelWidth", "aber", "spec", "ripple", "visc", "pulse", "tint", "outside", "frost",
             "rim")
+
+
+def use_true_colour() -> None:
+    """Ask for 8-bit colour in every OpenGL surface; call before the application exists.
+    Asked for nothing, Wayland's drivers hand out 16-bit colour (5-6-5): once a lens, an
+    OpenGL widget, is in the window, Qt draws the whole window through OpenGL in it, and every
+    fade shows as rings 8 shades apart (#376)."""
+    fmt = QSurfaceFormat.defaultFormat()
+    # no alpha asked: an opaque window needs none, a translucent one (blur) asks for its own
+    for set_size in (fmt.setRedBufferSize, fmt.setGreenBufferSize, fmt.setBlueBufferSize):
+        set_size(8)
+    QSurfaceFormat.setDefaultFormat(fmt)
 
 
 def gl_available() -> bool:

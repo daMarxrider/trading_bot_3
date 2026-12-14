@@ -236,3 +236,39 @@ def test_the_segment_knob_goes_to_the_button_picked(app, tmp_path, monkeypatch):
     assert knob.geometry() == group.button(1).geometry()
     themes.apply("graphite")
     frame.close()
+
+
+def test_a_card_s_fill_keeps_the_dither(app, tmp_path):
+    """A translucent card painted at 8 bits over the dithered lights let through too little of the
+    noise: in the chart's card, fades showed as rings again, flat runs over 100 px (#376). The card
+    now paints its part of the backdrop with its fill blended in at 16 bits, dithered."""
+    from tradebot.gui.vibrancy import Shadows
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("rune")
+    root = theming.GlassBackdrop(themes)
+    root.resize(900, 600)
+    card = QFrame(root, objectName="Card")
+    card.setGeometry(40, 40, 600, 400)
+    shadows = Shadows(root, themes)
+    root.show()
+    app.processEvents()
+    assert card.property("tinted") is True
+    image = root.grab().toImage()
+
+    def runs(y):
+        row = [image.pixelColor(x, y).red() for x in range(60, 620)]
+        longest = run = 1
+        for a, b in pairwise(row):
+            run = run + 1 if a == b else 1
+            longest = max(longest, run)
+        return longest
+
+    assert max(runs(y) for y in range(80, 420, 40)) < 60  # at 8 bits: 96 to 311
+    # where the card is, the fill shows: darker than the lights beside it
+    inside, outside = image.pixelColor(600, 100), image.pixelColor(700, 100)
+    assert inside.lightness() < outside.lightness()
+    themes.apply("graphite")
+    assert card.property("tinted") is False
+    root.close()
+    del shadows

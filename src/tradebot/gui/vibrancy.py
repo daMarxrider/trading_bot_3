@@ -8,15 +8,22 @@ and all it holds (charts, tables) offscreen on every repaint. Instead the backdr
 shadows with the panels' rectangles (the tiled shadow of the Liquid theme, :mod:`liquid`), and
 this follows the panels: a panel that moves, resizes, shows or hides repaints only the strip of
 backdrop around where it was and where it is.
+
+It also paints the panels' translucent fill: each panel draws its part of a picture of the
+backdrop with the fill already blended in at 16 bits and dithered
+(:meth:`tradebot.gui.theme.GlassBackdrop.tinted_image`). The stylesheet's fill, blended at 8
+bits over the dithered lights, lost the dither and showed the fades as rings.
 """
 
 from __future__ import annotations
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QTimer
+from PyQt6.QtGui import QBrush, QPainter, QPainterPath, QTransform
 from PyQt6.QtWidgets import QWidget
 
 from tradebot.gui import liquid
+from tradebot.gui.theme import qcolor
 
 #: the panels that get a shadow: cards and strips, not the navigation (it is the window's edge)
 PANEL_NAMES = frozenset({"Card", "Strip", "ChartSidebar"})
@@ -32,7 +39,8 @@ class Shadows(QObject):
     def __init__(self, root: QWidget, themes):
         super().__init__(root)
         self.root, self.themes = root, themes
-        self.panels: list[QWidget] = []
+        self.panels: list[QWidget] = []  #: the outermost panels: they cast the shadows
+        self.tinted: list[QWidget] = []  #: every panel, nested ones too: they paint their fill
         self._drawn: list[tuple[QRectF, float]] = []  #: what the backdrop shows now
         self._sync = QTimer(self, singleShot=True, interval=0)  # one repaint per burst of events
         self._sync.timeout.connect(self._update)
@@ -48,10 +56,12 @@ class Shadows(QObject):
             self.root.panel_rects = lambda: self._drawn
             self.rescan()
         else:
-            for panel in self.panels:
+            for panel in self.tinted:
                 if not sip.isdeleted(panel):
                     panel.removeEventFilter(self)
+                    _set_tinted(panel, False)
             self.panels.clear()
+            self.tinted.clear()
             self._drawn = []
             self.root.panel_rects = None
 
@@ -61,29 +71,58 @@ class Shadows(QObject):
             return
         self._prune()
         for widget in self.root.findChildren(QWidget):
-            fresh = widget.objectName() in PANEL_NAMES and widget not in self.panels
-            if fresh and not self._nested(widget):
+            if widget.objectName() not in PANEL_NAMES or widget in self.tinted:
+                continue
+            self.tinted.append(widget)
+            widget.installEventFilter(self)
+            _set_tinted(widget, True)
+            if not self._nested(widget):
                 self.panels.append(widget)
-                widget.installEventFilter(self)
         self._sync.start()
 
     def _nested(self, widget: QWidget) -> bool:
-        w = widget.parentWidget()
+        return self._depth(widget) > 1
+
+    def _depth(self, widget: QWidget) -> int:
+        """1 for a panel on the backdrop, 2 for a panel in a panel, ..."""
+        depth, w = 0, widget
         while w is not None and w is not self.root:
-            if w.objectName() in PANEL_NAMES:
-                return True
+            depth += w.objectName() in PANEL_NAMES
             w = w.parentWidget()
-        return False
+        return depth
 
     def _prune(self):
         """Drop the panels Qt has deleted (a closed chart panel). No slot on ``destroyed``: a
         Python slot there runs while PyQt tears objects down and crashed (#373)."""
         self.panels = [w for w in self.panels if not sip.isdeleted(w)]
+        self.tinted = [w for w in self.tinted if not sip.isdeleted(w)]
 
     def eventFilter(self, obj, event):
-        if event.type() in _WATCHED:
+        if event.type() == QEvent.Type.Paint and self.active:
+            self._paint_fill(obj)  # under what the panel paints itself (its border, its widgets)
+        elif event.type() in _WATCHED and obj in self.panels:
             self._sync.start()
         return False
+
+    def _paint_fill(self, panel: QWidget):
+        """The panel's fill: its part of the backdrop with the fill blended in, placed where the
+        panel is now (exact while it scrolls: no geometry kept between paints)."""
+        t = self.themes.current
+        radius = float(t.radius)
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(panel.rect()), radius, radius)
+        p = QPainter(panel)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if getattr(self.root, "blur_active", False):  # the backdrop is no picture of its own
+            p.fillPath(shape, qcolor(t.panel))
+            return
+        image = self.root.tinted_image(t, self._depth(panel))
+        dpr = image.devicePixelRatio()
+        at = panel.mapTo(self.root, panel.rect().topLeft())
+        brush = QBrush(image)
+        # the brush is in the image's device pixels: scaled to logical, moved to the panel
+        brush.setTransform(QTransform().translate(-at.x(), -at.y()).scale(1 / dpr, 1 / dpr))
+        p.fillPath(shape, brush)
 
     def rects(self) -> list[tuple[QRectF, float]]:
         """Where the shown panels are in ``root``, cut to what of them shows (a card scrolled half
@@ -115,6 +154,14 @@ class Shadows(QObject):
             dirty = dirty.united(QRect(round(x), round(y), round(w), round(h))
                                  .adjusted(-REACH, -REACH, REACH, REACH))
         self.root.update(dirty)
+
+
+def _set_tinted(panel: QWidget, on: bool):
+    """Turn the stylesheet's fill of ``panel`` off (it paints its own) or back on."""
+    panel.setProperty("tinted", on)
+    panel.style().unpolish(panel)
+    panel.style().polish(panel)
+    panel.update()
 
 
 def _key(item: tuple[QRectF, float]) -> tuple[float, float, float, float]:

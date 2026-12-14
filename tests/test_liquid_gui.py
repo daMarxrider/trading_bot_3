@@ -621,3 +621,19 @@ def test_framed_dialogs_get_glass_without_a_lit_rim():
     assert liquid_popups.popup_optics("dialog", square=True).rim == 0
     assert liquid_popups.popup_optics("dialog").rim == 1
     assert liquid_popups.popup_optics("menu").rim == 1
+
+
+def test_opengl_surfaces_ask_for_8_bit_colour():
+    """Asked for nothing, Wayland's drivers gave 16-bit colour (5-6-5), and with a lens in the
+    window every fade showed rings 8 shades apart (#376)."""
+    from PyQt6.QtGui import QSurfaceFormat
+
+    from tradebot.gui import liquid
+
+    before = QSurfaceFormat.defaultFormat()
+    try:
+        liquid.use_true_colour()
+        fmt = QSurfaceFormat.defaultFormat()
+        assert (fmt.redBufferSize(), fmt.greenBufferSize(), fmt.blueBufferSize()) == (8, 8, 8)
+    finally:
+        QSurfaceFormat.setDefaultFormat(before)
