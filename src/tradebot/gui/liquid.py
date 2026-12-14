@@ -1,0 +1,551 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 daMarxrider
+"""The Liquid theme's glass (#373): every panel is a lens that refracts the backdrop behind it.
+
+How it is put together:
+
+* :func:`paint_backdrop` paints the backdrop: a near-black base, three soft coloured lights and
+  a soft drop shadow under each panel (only outside the panels, so the glass doesn't refract its
+  own shadow).
+* :class:`LiquidController` renders that backdrop into an image, again only when the window's
+  size or a panel's place changes, and puts a :class:`GlassLens` under each panel.
+* A :class:`GlassLens` is a ``QOpenGLWidget`` that fills its panel below the panel's own widgets.
+  One GLSL shader draws the panel from the part of the image behind it: refraction through a
+  deep bevel, an RGB split at the rim, a dark tint, a specular edge that faces the pointer, and
+  ripples that follow the pointer.
+
+Only uniforms change while the pointer moves; the image is uploaded again only when it changes.
+Nothing animates while the pointer is still and the ripples have died out. The pointer is polled
+(a few times a second while idle) rather than filtered out of every event, which would run
+Python for each one.
+
+Without OpenGL (no driver, a VM, a shader that doesn't build) the panels keep the theme's tinted
+fill and the backdrop still draws their shadows.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from collections import deque
+from dataclasses import dataclass
+from functools import cache
+
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PyQt6.QtGui import (
+    QColor,
+    QCursor,
+    QGuiApplication,
+    QImage,
+    QOffscreenSurface,
+    QOpenGLContext,
+    QPainter,
+    QPainterPath,
+    QRadialGradient,
+    QVector2D,
+)
+from PyQt6.QtOpenGL import (
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLTexture,
+    QOpenGLVersionFunctionsFactory,
+    QOpenGLVersionProfile,
+)
+from PyQt6.QtOpenGLWidgets import QOpenGLWidget
+from PyQt6.QtWidgets import QWidget
+
+log = logging.getLogger(__name__)
+
+BASE = "#030408"  #: the backdrop under the lights
+#: the lights: centre (fraction of width and height), radius (fraction of the longer side),
+#: colour, alpha
+LIGHTS = (
+    (0.2, 0.2, 0.35, (255, 60, 120), 0.55),
+    (0.8, 0.3, 0.4, (40, 140, 255), 0.6),
+    (0.5, 0.95, 0.45, (60, 255, 190), 0.35),
+)
+#: the panels that become lenses, by object name; a panel inside another one stays part of that
+#: one's glass
+LENS_NAMES = frozenset({"Card", "Strip", "ChartSidebar", "Sidebar"})
+#: lenses with square corners: they sit flush with the window's edge
+FLUSH_NAMES = frozenset({"Sidebar"})
+
+SHADOW_DROP = 10  #: px the shadow sits below its panel
+SHADOW_INSIDE, SHADOW_OUTSIDE = 8, 34  #: px it fades over, inside and outside the dropped outline
+SHADOW_ALPHA = 0.32  #: darkest point of a shadow
+SHADOW_STEP = 3  #: px between the shadow's layers
+
+TRAIL = 12  #: ripples alive at once
+TRAIL_LIFE = 4.0  #: s a ripple lasts
+TRAIL_STEP = 14  #: px the pointer moves before it drops another ripple
+MARGIN = 64  #: px of backdrop around a lens that it can refract into view
+IDLE_MS, ACTIVE_MS = 66, 16  #: pointer poll while still, frame time while anything moves
+PULSE_DECAY = 0.93  #: a lens's swell left after each frame
+
+
+@dataclass(frozen=True)
+class Optics:
+    """How the glass bends light; the values of the approved sketch."""
+
+    refraction: float = 0.02  #: pull towards the centre: a slight magnification
+    bevel_depth: float = 0.2  #: how far the rim bends light, a fraction of half the short side
+    bevel_width: float = 0.3  #: how wide the rim is, a fraction of half the short side
+    aberration: float = 0.35  #: RGB split at the rim
+    specular: float = 0.8
+    ripple: float = 0.8
+    viscosity: float = 0.3  #: slower, shorter ripples as it rises
+    tint: tuple[float, float, float, float] = (6 / 255, 8 / 255, 18 / 255, 0.5)  #: the glass
+
+
+VERTEX = """
+attribute vec2 a;
+void main() { gl_Position = vec4(a, 0.0, 1.0); }
+"""
+
+FRAGMENT = """
+#ifdef GL_ES
+precision highp float;
+#endif
+uniform sampler2D scene;
+uniform vec2 size;     // the lens, device px
+uniform vec2 origin;   // the lens's top left inside the scene texture, device px
+uniform vec2 texSize;  // the scene texture, device px
+uniform vec2 light;    // the pointer, lens-local device px
+uniform float radius, dpr, refr, bevelDepth, bevelWidth, aber, spec, ripple, visc, pulse;
+uniform vec4 tint;
+uniform vec3 trail[12];  // ripples: x, y (lens-local device px), age in s; age < 0: unused
+
+float sd(vec2 p) {
+    vec2 b = size * 0.5;
+    vec2 q = abs(p - b) - b + radius;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+vec3 tx(vec2 p) { return texture2D(scene, clamp((origin + p) / texSize, 0.0, 1.0)).rgb; }
+
+void main() {
+    vec2 p = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
+    vec3 bg = tx(p);
+    float d = sd(p);
+    if (d > 0.0) { gl_FragColor = vec4(bg, 1.0); return; }
+    vec2 c = size * 0.5;
+    // the rim as on a panel of the sketch's size at most: a wider one would bend light from
+    // further away than the margin of backdrop a lens gets
+    float m = min(min(size.x, size.y) * 0.5, 150.0 * dpr);
+    vec2 e = vec2(1.0, 0.0);
+    vec2 n = normalize(vec2(sd(p + e.xy) - sd(p - e.xy), sd(p + e.yx) - sd(p - e.yx)) + 1e-5);
+    float ed = 1.0 - clamp(-d / max(bevelWidth * m, 6.0 * dpr), 0.0, 1.0);
+    vec2 off = -n * ed * ed * bevelDepth * m + (c - p) * (refr + pulse * 0.07);
+    float wv = 0.0;
+    for (int j = 0; j < 12; j++) {
+        vec3 t = trail[j];
+        if (t.z < 0.0) continue;
+        vec2 dv = p - t.xy;
+        float rc = length(dv) / dpr;
+        float front = t.z * (520.0 - visc * 300.0);
+        float w = sin(rc * (0.11 - visc * 0.06) - t.z * (10.0 - visc * 5.0))
+                * exp(-t.z * (1.2 + visc * 1.6)) * exp(-rc * 0.011)
+                * (1.0 - smoothstep(front, front + 40.0, rc));
+        off += normalize(dv + 1e-4) * w * ripple * 14.0 * dpr;
+        wv += w;
+    }
+    vec2 split = n * ed * aber * 5.0 * dpr;
+    vec2 q = p + off;
+    vec3 col = vec3(tx(q + off * aber + split).r, tx(q).g, tx(q - off * aber - split).b);
+    col = mix(col, tint.rgb, tint.a);
+    float facing = 0.5 + 0.5 * dot(n, normalize(light - c + 1e-3));
+    col += spec * pow(ed, 2.6) * facing * 0.55;
+    col += spec * 0.07 * exp(-length(light - p) / (170.0 * dpr));
+    col += spec * 0.05 * (1.0 - smoothstep(0.0, m * 0.9, p.y));
+    col += wv * ripple * 0.03;
+    col = mix(col, vec3(1.0), 0.16 * smoothstep(-1.4 * dpr, 0.0, d));
+    gl_FragColor = vec4(mix(bg, col, clamp(-d, 0.0, 1.0)), 1.0);
+}
+"""
+
+UNIFORMS = ("scene", "size", "origin", "texSize", "light", "radius", "dpr", "refr", "bevelDepth",
+            "bevelWidth", "aber", "spec", "ripple", "visc", "pulse", "tint")
+
+
+def gl_available() -> bool:
+    """Whether an OpenGL context can be made here at all (no driver, a VM: no). Asked once per
+    run; a broken driver must never stop the app from starting. False before there is an
+    application: Qt can't make a context without one (it crashes)."""
+    if QGuiApplication.instance() is None:
+        return False
+    return _probe_gl()
+
+
+@cache
+def _probe_gl() -> bool:
+    context, surface = QOpenGLContext(), QOffscreenSurface()
+    try:
+        surface.create()
+        if not (surface.isValid() and context.create() and context.makeCurrent(surface)):
+            return False
+        context.doneCurrent()
+        return True
+    except Exception:
+        log.warning("no OpenGL for the Liquid theme's glass", exc_info=True)
+        return False
+    finally:
+        surface.destroy()
+
+
+def paint_backdrop(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, float]],
+                   t: float = 0.0) -> None:
+    """The backdrop of a ``w`` x ``h`` window: the base, the lights (drifting slowly with ``t``,
+    in s), and a shadow under each of ``panels`` (rectangle and corner radius, in the window's
+    coordinates)."""
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.fillRect(QRectF(0, 0, w, h), QColor(BASE))
+    for i, (x, y, r, rgb, alpha) in enumerate(LIGHTS):
+        cx = (x + 0.05 * math.sin(t * 0.25 + i * 1.7)) * w
+        cy = (y + 0.06 * math.cos(t * 0.21 + i)) * h
+        grad = QRadialGradient(QPointF(cx, cy), r * max(w, h))
+        grad.setColorAt(0.0, QColor(*rgb, round(alpha * 255)))
+        grad.setColorAt(1.0, QColor(*rgb, 0))
+        p.fillRect(QRectF(0, 0, w, h), grad)
+    _paint_shadows(p, w, h, panels)
+
+
+def _paint_shadows(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, float]]) -> None:
+    """Soft shadows dropped below the panels, as stacked translucent outlines, never inside one."""
+    if not panels:
+        return
+    holes = QPainterPath()
+    for rect, radius in panels:
+        holes.addRoundedRect(rect, radius, radius)
+    outside = QPainterPath()
+    outside.addRect(QRectF(0, 0, w, h))
+    p.save()
+    p.setClipPath(outside.subtracted(holes))
+    p.setPen(Qt.PenStyle.NoPen)
+    grows = range(SHADOW_OUTSIDE, -SHADOW_INSIDE - 1, -SHADOW_STEP)
+    layer = 1 - (1 - SHADOW_ALPHA) ** (1 / len(grows))  # all layers together: SHADOW_ALPHA
+    p.setBrush(QColor(0, 0, 0, max(1, round(layer * 255))))
+    for rect, radius in panels:
+        dropped = rect.translated(0, SHADOW_DROP)
+        for g in grows:
+            r = dropped.adjusted(-g, -g, g, g)
+            if r.width() > 0 and r.height() > 0:
+                p.drawRoundedRect(r, max(radius + g, 0.0), max(radius + g, 0.0))
+    p.restore()
+
+
+def crop_for(lens: QRect, scene: QRect, margin: int) -> tuple[QRect, QPoint]:
+    """The part of the scene a lens at ``lens`` (device px) samples: ``margin`` around it,
+    clipped to the scene. And the lens's top left inside that part."""
+    crop = lens.adjusted(-margin, -margin, margin, margin).intersected(scene)
+    return crop, lens.topLeft() - crop.topLeft()
+
+
+def trail_ages(times: list[float], now: float) -> list[float]:
+    """The ages the shader gets for ripples dropped at ``times``: -1 for a dead ripple and for
+    the unused slots."""
+    ages = [now - t if now - t < TRAIL_LIFE else -1.0 for t in times[-TRAIL:]]
+    return ages + [-1.0] * (TRAIL - len(ages))
+
+
+class GlassLens(QOpenGLWidget):
+    """The glass of one panel: fills it, below its widgets, and lets the mouse through to them."""
+
+    def __init__(self, panel: QWidget, controller: LiquidController):
+        super().__init__(panel)
+        self.panel, self.controller = panel, controller
+        self.pulse = 0.0  #: a swell, 1 right after a tick, fading (#373 step 3)
+        self.tint: tuple[float, float, float, float] | None = None  #: overrides the glass's
+        self._prog = self._funcs = self._tex = None
+        self._tex_key = None
+        self._loc: dict[str, int] = {}
+        self._trail_loc: list[int] = []
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setGeometry(panel.rect())
+        self.lower()
+        panel.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if obj is self.panel and event.type() == QEvent.Type.Resize:
+            self.setGeometry(self.panel.rect())
+        return False
+
+    def detach(self):
+        self.panel.removeEventFilter(self)
+        self.hide()
+        self.deleteLater()
+
+    def initializeGL(self):
+        prog = QOpenGLShaderProgram(self)
+        built = (prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, VERTEX)
+                 and prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, FRAGMENT))
+        prog.bindAttributeLocation("a", 0)
+        if not (built and prog.link()):
+            self.controller.gl_failed(prog.log())
+            return
+        profile = QOpenGLVersionProfile()
+        profile.setVersion(2, 0)
+        funcs = QOpenGLVersionFunctionsFactory.get(profile, self.context())
+        if funcs is None:  # e.g. an OpenGL ES context: its default functions
+            funcs = QOpenGLVersionFunctionsFactory.get(None, self.context())
+        if funcs is None:
+            self.controller.gl_failed("no OpenGL functions for this context")
+            return
+        self._prog, self._funcs = prog, funcs
+        self._loc = {name: prog.uniformLocation(name) for name in UNIFORMS}
+        self._trail_loc = [prog.uniformLocation(f"trail[{i}]") for i in range(TRAIL)]
+
+    def _upload(self, image: QImage):
+        if self._tex is not None:
+            self._tex.destroy()
+        tex = self._tex = QOpenGLTexture(QOpenGLTexture.Target.Target2D)
+        tex.setData(image, QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps)
+        tex.setMinMagFilters(QOpenGLTexture.Filter.Linear, QOpenGLTexture.Filter.Linear)
+        tex.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+
+    def _lens_rect(self, d: float) -> QRect:
+        """Where this lens sits in the scene, in device px."""
+        top_left = self.mapTo(self.controller.root, QPoint(0, 0))
+        return QRect(round(top_left.x() * d), round(top_left.y() * d), round(self.width() * d),
+                     round(self.height() * d))
+
+    def paintGL(self):
+        c = self.controller
+        scene = c.scene
+        if self._prog is None or scene is None:
+            return
+        d = self.devicePixelRatioF()
+        lens = self._lens_rect(d)
+        crop, origin = crop_for(lens, scene.rect(), round(MARGIN * d))
+        if crop.isEmpty():
+            return
+        key = (c.serial, crop.x(), crop.y(), crop.width(), crop.height())
+        if key != self._tex_key:
+            self._upload(scene.copy(crop).convertToFormat(QImage.Format.Format_RGBA8888))
+            self._tex_key = key
+        prog = self._prog
+        prog.bind()
+        self._tex.bind(0)
+        self._set_uniforms(d, lens, crop, origin)
+        prog.enableAttributeArray(0)
+        prog.setAttributeArray(0, [QVector2D(-1, -1), QVector2D(3, -1), QVector2D(-1, 3)])
+        self._funcs.glDrawArrays(0x0004, 0, 3)  # GL_TRIANGLES: one triangle covers the widget
+        prog.disableAttributeArray(0)
+        self._tex.release()
+        prog.release()
+
+    def _set_uniforms(self, d: float, lens: QRect, crop: QRect, origin: QPoint):
+        c, o, loc, prog = self.controller, self.controller.optics, self._loc, self._prog
+        prog.setUniformValue(loc["scene"], 0)
+        prog.setUniformValue(loc["size"], float(lens.width()), float(lens.height()))
+        prog.setUniformValue(loc["origin"], float(origin.x()), float(origin.y()))
+        prog.setUniformValue(loc["texSize"], float(crop.width()), float(crop.height()))
+        light = self.mapFromGlobal(QPointF(c.cursor))
+        prog.setUniformValue(loc["light"], float(light.x() * d), float(light.y() * d))
+        floats = {"radius": c.radius_for(self.panel) * d, "dpr": d, "refr": o.refraction,
+                  "bevelDepth": o.bevel_depth, "bevelWidth": o.bevel_width, "aber": o.aberration,
+                  "spec": o.specular, "ripple": o.ripple, "visc": o.viscosity, "pulse": self.pulse}
+        for name, value in floats.items():
+            prog.setUniformValue(loc[name], float(value))
+        prog.setUniformValue(loc["tint"], *(float(v) for v in (self.tint or o.tint)))
+        ages = trail_ages([t for _, t in c.trail], time.monotonic())
+        points = [pos for pos, _ in c.trail][-TRAIL:]
+        for i, at in enumerate(self._trail_loc):
+            q = self.mapFromGlobal(QPointF(points[i])) if i < len(points) else QPointF()
+            prog.setUniformValue(at, float(q.x() * d), float(q.y() * d), float(ages[i]))
+
+
+class LiquidController(QObject):
+    """Turns the window's panels into glass while the Liquid theme is on, and back after.
+
+    ``root`` is the widget behind everything (:class:`tradebot.gui.theme.GlassBackdrop`): the
+    backdrop is painted in it and lens positions are measured in it. Call :meth:`rescan` when new
+    panels appear (another page)."""
+
+    def __init__(self, window: QWidget, root: QWidget, themes):
+        super().__init__(window)
+        self.window, self.root, self.themes = window, root, themes
+        self.optics = Optics()
+        self.panels: list[QWidget] = []
+        self.lenses: dict[QWidget, GlassLens] = {}
+        self.scene: QImage | None = None  #: the backdrop in device px: what the lenses refract
+        self.serial = 0  #: bumped each time the scene is rendered again
+        self._scene_key = None
+        self.cursor = QPoint()  #: the pointer, global
+        self.trail: deque[tuple[QPoint, float]] = deque(maxlen=TRAIL)
+        self._buttons = Qt.MouseButton.NoButton
+        self._gl_broken = False
+        self.timer = QTimer(self, interval=IDLE_MS, timeout=self._tick)
+        root.liquid_painter = self._paint_backdrop
+        themes.changed.connect(self._theme_changed)
+
+    @property
+    def active(self) -> bool:
+        return bool(self.themes.current.liquid)
+
+    @property
+    def use_gl(self) -> bool:
+        return not self._gl_broken and gl_available()
+
+    def radius_for(self, panel: QWidget) -> float:
+        return 0.0 if panel.objectName() in FLUSH_NAMES else float(self.themes.current.radius)
+
+    def _theme_changed(self, theme):
+        if theme.liquid:
+            g = self.window.geometry()  # the light starts top right, as in the sketch
+            self.cursor = QPoint(g.x() + round(g.width() * 0.7), g.y() + round(g.height() * 0.2))
+            self.rescan()
+            self.timer.start()
+        else:
+            self.timer.stop()
+            for panel in list(self.panels):
+                self._release(panel)
+            self.scene, self._scene_key = None, None
+
+    def rescan(self):
+        """Find the panels (again): another page, a settings page built on first use."""
+        if not self.active:
+            return
+        for panel in self.root.findChildren(QWidget):
+            if (panel.objectName() in LENS_NAMES and panel not in self.panels
+                    and not self._nested(panel)):
+                self._adopt(panel)
+        self._sync_scene()
+
+    def _adopt(self, panel: QWidget):
+        self.panels.append(panel)
+        panel.destroyed.connect(lambda _=None, w=panel: self._forget(w))
+        if self.use_gl:
+            lens = self.lenses[panel] = GlassLens(panel, self)
+            lens.show()
+            self._mark(panel, True)
+
+    def _nested(self, widget: QWidget) -> bool:
+        w = widget.parentWidget()
+        while w is not None and w is not self.root:
+            if w.objectName() in LENS_NAMES:
+                return True
+            w = w.parentWidget()
+        return False
+
+    @staticmethod
+    def _mark(panel: QWidget, lensed: bool):
+        panel.setProperty("lensed", lensed)
+        panel.style().unpolish(panel)
+        panel.style().polish(panel)
+
+    def _release(self, panel: QWidget):
+        lens = self.lenses.pop(panel, None)
+        if lens is not None:
+            lens.detach()
+            self._mark(panel, False)
+        self._forget(panel)
+
+    def _forget(self, panel):
+        if panel in self.panels:
+            self.panels.remove(panel)
+        self.lenses.pop(panel, None)
+
+    def gl_failed(self, message: str):
+        """A lens's shader didn't build: every panel goes back to its tinted fill, for the rest
+        of the run."""
+        if self._gl_broken:
+            return
+        log.warning("Liquid glass is off, its shader didn't build: %s", message)
+        self._gl_broken = True
+        QTimer.singleShot(0, self._drop_lenses)
+
+    def _drop_lenses(self):
+        for panel, lens in list(self.lenses.items()):
+            lens.detach()
+            self._mark(panel, False)
+        self.lenses.clear()
+
+    # the backdrop
+
+    def _panel_rects(self) -> list[tuple[QRectF, float]]:
+        out = []
+        for panel in self.panels:
+            try:
+                if not panel.isVisible():
+                    continue
+                top_left = panel.mapTo(self.root, QPoint(0, 0))
+            except RuntimeError:  # deleted in C++, its destroyed signal not handled yet
+                continue
+            rect = QRectF(QPointF(top_left), QRectF(panel.rect()).size())
+            out.append((rect, self.radius_for(panel)))
+        return out
+
+    def _sync_scene(self):
+        """Render the backdrop again when the window's size or a panel's place has changed."""
+        rects = self._panel_rects()
+        dpr = self.root.devicePixelRatioF()
+        w, h = self.root.width(), self.root.height()
+        key = (w, h, dpr, tuple((r.x(), r.y(), r.width(), r.height(), rad) for r, rad in rects))
+        if key == self._scene_key:
+            return
+        self._scene_key = key
+        image = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        p = QPainter(image)
+        paint_backdrop(p, w, h, rects)
+        p.end()
+        self.scene = image
+        self.serial += 1
+        self.root.update()
+        for lens in self.lenses.values():
+            lens.update()
+
+    def _paint_backdrop(self, p: QPainter):
+        scene = self.scene
+        if scene is not None and scene.deviceIndependentSize().toSize() == self.root.size():
+            p.drawImage(QPoint(0, 0), scene)
+        else:  # resized and not rendered again yet
+            paint_backdrop(p, self.root.width(), self.root.height(), self._panel_rects())
+
+    # the pointer
+
+    def _tick(self):
+        win = self.window
+        if not win.isVisible() or win.isMinimized():
+            return
+        self._sync_scene()
+        now = time.monotonic()
+        moved = self._track_pointer(now)
+        alive = bool(self.trail) and now - self.trail[-1][1] < TRAIL_LIFE
+        swelling = self._decay_pulses()
+        busy = moved or alive or swelling
+        if busy:
+            for lens in self.lenses.values():
+                if lens.isVisible():
+                    lens.update()
+        interval = ACTIVE_MS if busy else IDLE_MS
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
+
+    def _track_pointer(self, now: float) -> bool:
+        """Follow the pointer over the window: the light, a ripple every few px and one per
+        press. Whether it moved."""
+        pos = QCursor.pos()
+        inside = self.window.rect().contains(self.window.mapFromGlobal(pos))
+        moved = inside and pos != self.cursor
+        if moved:
+            self.cursor = pos
+            last = self.trail[-1][0] if self.trail else None
+            if last is None or math.hypot(pos.x() - last.x(), pos.y() - last.y()) > TRAIL_STEP:
+                self.trail.append((pos, now))
+        buttons = QGuiApplication.mouseButtons()
+        none = Qt.MouseButton.NoButton
+        if inside and buttons != none and self._buttons == none:
+            self.trail.append((pos, now))
+        self._buttons = buttons
+        return moved
+
+    def _decay_pulses(self) -> bool:
+        swelling = False
+        for lens in self.lenses.values():
+            if lens.pulse > 0.01:
+                lens.pulse *= PULSE_DECAY
+                swelling = True
+        return swelling

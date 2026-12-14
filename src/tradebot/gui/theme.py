@@ -10,6 +10,10 @@ active theme. User themes live in ``~/.config/tradebot/themes/*.json``::
 
 Any token omitted falls back to the ``base`` theme.
 
+The *Liquid* theme (#373) is glass too, but its panels are real lenses: :mod:`tradebot.gui.liquid`
+puts a GLSL lens under each panel that refracts the backdrop behind it. Without OpenGL the panels
+keep a tinted fill.
+
 The *glass* theme renders translucent, rounded "frosted" panels above a soft,
 blurred-light gradient backdrop drawn by :class:`GlassBackdrop`. It is painted
 by the app itself, so it looks the same on every OS and needs no compositor.
@@ -51,9 +55,11 @@ class Theme:
     rail: str = ""  #: navigation rail; empty = the panel colour
     warn: str = "#e9c14c"
     live: str = "#cc2438"  #: fill of the kill-switch / live state; white text on it
+    liquid: bool = False  #: panels are glass lenses over the backdrop (#373); implies ``glass``
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
+INTER = "Inter, 'IBM Plex Sans', 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
 
 BUILTIN: dict[str, Theme] = {
     # the #191 redesign: solid warm-graphite panels, one violet accent, blue-teal up / vermilion down
@@ -68,6 +74,17 @@ BUILTIN: dict[str, Theme] = {
         accent="#5a3fd1", up="#0a7a8c", down="#bf4515", grid="rgba(0, 0, 0, 0.06)", input_bg="#f4f1e9",
         selection="#e4def8", radius=8, font=PLEX, accent_ink="#ffffff", rail="#e8e5db", warn="#916d00", live="#c8203a",
         series=("#0a7a8c", "#bf4515", "#916d00", "#5a3fd1", "#1c7f55", "#b0357f"),
+    ),
+    # #373: clear chromatic lenses over a near-black backdrop with three coloured lights. ``panel``
+    # is the fill a panel keeps when there is no lens (no OpenGL); with one, the lens is the panel
+    "liquid": Theme(
+        name="Liquid", bg="#05070d", panel="rgba(12, 15, 30, 0.66)",
+        panel_border="rgba(255, 255, 255, 0.14)", text="#f4f6ff", muted="#a6acc2", accent="#9db7ff",
+        up="#4fe3b0", down="#ff7a93", grid="rgba(255, 255, 255, 0.07)",
+        input_bg="rgba(255, 255, 255, 0.08)", selection="rgba(255, 255, 255, 0.12)", radius=20,
+        glass=True, liquid=True, font=INTER, accent_ink="#0b1030", rail="rgba(12, 15, 30, 0.66)",
+        warn="#ffd27a", live="#cc2438",
+        series=("#8fb4ff", "#ffd27a", "#4fe3b0", "#ff7a93", "#c4b2ff", "#7ee0ff"),
     ),
     "glass": Theme(
         name="Glass", bg="#0d1022", panel="rgba(255, 255, 255, 0.07)", panel_border="rgba(255, 255, 255, 0.16)",
@@ -252,6 +269,17 @@ QLabel#SymbolEmpty {{ color: {muted}; padding: 40px; }}
 QFrame#SymbolFooter {{ border: none; border-top: 1px solid {panel_border}; }}
 """
 
+#: Appended for the Liquid theme (#373): a panel with a lens under it ("lensed") draws no fill or
+#: border of its own, the lens is its surface; lists and tables inside it stay clear so the glass
+#: shows through.
+LIQUID_QSS = """
+QFrame#Card[lensed="true"], QFrame#Strip[lensed="true"], QFrame#ChartSidebar[lensed="true"],
+QWidget#Sidebar[lensed="true"] {{ background: transparent; border-color: transparent; }}
+QFrame[lensed="true"] QTableView, QFrame[lensed="true"] QListWidget {{
+    background: transparent; border-color: transparent; }}
+QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
+"""
+
 
 #: Appended in touch mode: finger-sized hit targets (~40 px) and grabbable scrollbars.
 TOUCH_QSS = """
@@ -287,7 +315,7 @@ def _opaque(color: str, fallback: str) -> str:
 
 
 def stylesheet(t: Theme, touch: bool = False) -> str:
-    return (QSS + (TOUCH_QSS if touch else "")).format(
+    return (QSS + (LIQUID_QSS if t.liquid else "") + (TOUCH_QSS if touch else "")).format(
         **asdict(t),
         root_bg="transparent" if t.glass else t.bg,
         radius_sm=max(4, t.radius // 2),
@@ -298,7 +326,7 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
         rail_bg=t.rail or (t.bg if t.glass else t.panel),
         nav_hover=t.selection if t.glass else t.input_bg,
         status_bg=t.bg if t.glass else (t.rail or t.panel),  # the status bar sits outside the glass backdrop
-        menu_bg=_opaque(t.panel, "#1a1e36"),
+        menu_bg=_opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36"),
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
     )
 
@@ -431,6 +459,9 @@ class GlassBackdrop(QWidget):
         super().__init__(parent)
         self.manager = manager
         self.blur_active = False
+        #: draws the Liquid theme's backdrop (#373), ``paint(painter)`` covers the whole widget;
+        #: set by :class:`tradebot.gui.liquid.LiquidController`
+        self.liquid_painter = None
         self.setObjectName("Root")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         manager.changed.connect(lambda _: self.update())
@@ -438,6 +469,15 @@ class GlassBackdrop(QWidget):
     def paintEvent(self, event):
         t = self.manager.current
         p = QPainter(self)
+        if t.liquid:
+            if self.liquid_painter is not None:
+                self.liquid_painter(p)
+            else:  # no controller (a test): the lights without the panels' shadows
+                from tradebot.gui.liquid import paint_backdrop
+
+                paint_backdrop(p, self.width(), self.height(), [], 0.0)
+            p.end()
+            return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         base = QColor(t.bg)
         blurred = self.blur_active and t.glass

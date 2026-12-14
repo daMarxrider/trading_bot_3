@@ -48,6 +48,7 @@ from tradebot.gui.scripts_page import ScriptsView
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
 from tradebot.gui import blur
+from tradebot.gui.liquid import LiquidController
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
 from tradebot.gui.touch import has_touchscreen
 from tradebot.gui.updates import UpdateBanner, check_enabled
@@ -225,6 +226,9 @@ class MainWindow(QMainWindow):
         lay.addWidget(sidebar)
         self.stack.currentChanged.connect(
             lambda _: self.calendar.set_active(self.stack.currentWidget() is self.calendar))
+        # the Liquid theme's glass (#373): a page's panels become lenses once it's shown
+        self.liquid = LiquidController(self, root, themes)
+        self.stack.currentChanged.connect(lambda _: self.liquid.rescan())
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
@@ -363,7 +367,8 @@ class MainWindow(QMainWindow):
         painted gradient when the compositor can't (``blur_active`` stays False)."""
         if self.blur_backend == "none" or not self.isVisible():
             return
-        self.backdrop.blur_active = blur.set_blur(self, self.blur_backend, self.themes.current.glass)
+        t = self.themes.current  # Liquid's lenses refract the painted backdrop, never the desktop's
+        self.backdrop.blur_active = blur.set_blur(self, self.blur_backend, t.glass and not t.liquid)
         self.backdrop.update()
 
     def _theme_chosen(self, key: str):

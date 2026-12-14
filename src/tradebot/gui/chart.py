@@ -95,21 +95,13 @@ def opengl_viewport():
     A plain ``QOpenGLWidget`` with 4x multisampling: QPainter draws through Qt's OpenGL paint engine, so pens,
     dashes, fills and antialiasing look as they do in software. (pyqtgraph's own ``GraphicsViewGLWidget``
     would switch curves to native GL drawing, which ignores pen width and antialiasing.)"""
-    try:
-        from PyQt6.QtGui import QOffscreenSurface, QOpenGLContext, QSurfaceFormat
-        from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-    except ImportError:
+    from PyQt6.QtGui import QSurfaceFormat
+    from PyQt6.QtOpenGLWidgets import QOpenGLWidget
+
+    from tradebot.gui.liquid import gl_available
+
+    if not gl_available():
         return None
-    context, surface = QOpenGLContext(), QOffscreenSurface()
-    try:
-        surface.create()
-        if not (surface.isValid() and context.create() and context.makeCurrent(surface)):
-            return None
-        context.doneCurrent()
-    except Exception:  # a broken driver must never stop the app from starting
-        return None
-    finally:
-        surface.destroy()
     widget = QOpenGLWidget()
     fmt = QSurfaceFormat()
     fmt.setSamples(4)
