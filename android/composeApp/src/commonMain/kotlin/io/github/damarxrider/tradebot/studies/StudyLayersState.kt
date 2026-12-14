@@ -24,35 +24,42 @@ private val renderLock = Mutex()
 /**
  * The layers [render] draws for [candles] of [series] (the symbol and timeframe charted), computed on
  * [Dispatchers.Default] instead of during composition (#359): every visible indicator over a long history takes tens
- * of milliseconds. [render] runs again when [series], [candles] or one of [keys] changes; [keys] must hold everything
- * [skeleton] depends on. Until the new layers are ready the chart draws [shownLayers]' choice: the last render if it
- * still fits, else the [skeleton] (the panes and legend, empty), so the panes never move and no other symbol's lines
- * are drawn over these candles.
+ * of milliseconds. [render] runs again when [series], [candles], [studies] or one of [keys] changes (market data, the
+ * theme). Until the new layers are ready the chart draws [shownLayers]' choice: the last render if it was made for the
+ * same [series] and [studies] and still lines up, else the [skeleton] (the panes and legend, empty). So the panes
+ * never move, no other symbol's lines are drawn over these candles, and new market data or a new candle doesn't
+ * blank the lines while they are computed again.
  */
 @Composable
-fun rememberStudyLayers(series: Any?, candles: List<Candle>, vararg keys: Any?, skeleton: () -> StudyLayers, render: () -> StudyLayers): StudyLayers {
+fun rememberStudyLayers(
+    series: Any?,
+    candles: List<Candle>,
+    studies: Any?,
+    vararg keys: Any?,
+    skeleton: () -> StudyLayers,
+    render: () -> StudyLayers,
+): StudyLayers {
     var done by remember { mutableStateOf<Rendered?>(null) }
-    val inputs = keys.toList()
-    LaunchedEffect(series, candles, *keys) {
+    LaunchedEffect(series, candles, studies, *keys) {
         val layers = renderLock.withLock {
             ensureActive() // replaced while it waited
             withContext(Dispatchers.Default) { render() }
         }
-        done = Rendered(series, candles, inputs, layers)
+        done = Rendered(series, candles, studies, layers)
     }
-    val fallback = remember(series, *keys) { skeleton() }
-    return shownLayers(done, series, candles, inputs, fallback)
+    val fallback = remember(series, studies, *keys) { skeleton() }
+    return shownLayers(done, series, candles, studies, fallback)
 }
 
-/** What a render produced, and for which series, candles and other inputs. */
-internal class Rendered(val series: Any?, val candles: List<Candle>, val inputs: List<Any?>, val layers: StudyLayers)
+/** What a render produced, and for which series, candles and studies. */
+internal class Rendered(val series: Any?, val candles: List<Candle>, val studies: Any?, val layers: StudyLayers)
 
 /**
- * What the chart draws now: the last render when it was made for the same [series] and [inputs] and still lines up
+ * What the chart draws now: the last render when it was made for the same [series] and [studies] and still lines up
  * with [candles] (a Live candle appended keeps the lines up), else [skeleton] until the new render lands.
  */
-internal fun shownLayers(last: Rendered?, series: Any?, candles: List<Candle>, inputs: List<Any?>, skeleton: StudyLayers): StudyLayers =
-    if (last != null && last.series == series && last.inputs == inputs && lineUp(last.candles, candles)) last.layers else skeleton
+internal fun shownLayers(last: Rendered?, series: Any?, candles: List<Candle>, studies: Any?, skeleton: StudyLayers): StudyLayers =
+    if (last != null && last.series == series && last.studies == studies && lineUp(last.candles, candles)) last.layers else skeleton
 
 /** Whether layers computed for [old] can be drawn over [now]: the same first candle, and no more candles than [now]. */
 internal fun lineUp(old: List<Candle>, now: List<Candle>): Boolean =

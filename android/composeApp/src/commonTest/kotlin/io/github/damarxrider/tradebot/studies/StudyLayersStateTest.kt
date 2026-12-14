@@ -58,6 +58,18 @@ class StudyLayersStateTest {
     }
 
     @Test
+    fun newMarketDataWithTheSameStudiesKeepsTheLines() {
+        // a crypto chart's funding or open interest arrives as a new map with every new candle: the lines stay until
+        // the render with it lands, they don't blank
+        val withFunding = listOf(Study(1, "funding"))
+        val candles = bars(0, 200)
+        val before = renderStudies(withFunding, candles, GraphiteColors, market = emptyMap(), marketErrors = null)
+        val old = Rendered("BTC/USDT", candles, withFunding, before)
+        val skeleton = studySkeleton(withFunding, GraphiteColors, market = mapOf("funding_rate" to DoubleArray(201)))
+        assertSame(before, shownLayers(old, "BTC/USDT", bars(0, 201), withFunding, skeleton))
+    }
+
+    @Test
     fun aStudyThatCantBeComputedKeepsItsPane() {
         // the price pane mustn't change size when the render lands with an error
         val broken = listOf(Study(1, "rsi", params = mapOf("period" to -5.0)))
