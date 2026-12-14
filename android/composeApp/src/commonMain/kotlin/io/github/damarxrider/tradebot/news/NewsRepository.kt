@@ -12,9 +12,10 @@ import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.io.readByteArray
@@ -40,7 +41,8 @@ class NewsRepository(
     var sources: List<NewsSource> = NEWS_SOURCES.filter { it.default },
     private val clock: () -> Instant = { Clock.System.now() },
 ) {
-    suspend fun fetch(symbols: List<String>, limit: Int = 150): NewsReport = coroutineScope {
+    /** Main-safe (#359): the feeds are parsed and merged on [Dispatchers.Default]. */
+    suspend fun fetch(symbols: List<String>, limit: Int = 150): NewsReport = withContext(Dispatchers.Default) {
         val now = clock()
         val permits = Semaphore(PARALLEL)
         val jobs = sources.flatMap { src ->

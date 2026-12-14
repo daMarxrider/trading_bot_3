@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
@@ -93,7 +94,7 @@ class CandleFeedTest {
             },
         )
         val http = HttpClient(engine)
-        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime })
+        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime }, work = EmptyCoroutineContext)
         var shown = emptyList<Candle>()
         var shows = 0
         runFor(60_000) {
@@ -116,7 +117,7 @@ class CandleFeedTest {
             },
         )
         val http = HttpClient(engine)
-        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime })
+        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime }, work = EmptyCoroutineContext)
         val closed = (0 until 100).map { bar(it) }
         fun live(i: Int, offset: Long, close: Double) = bar(i, close).copy(time = START + i * HOUR + offset)
         rows = closed + live(100, 30 * 60_000L + 45_000L, close = 1.0)
@@ -176,6 +177,25 @@ class CandleFeedTest {
         job.cancel()
         assertEquals(listOf("BTC/USDT", "BTC/USDT"), market.full)
         assertEquals(later, shown)
+    }
+
+    @Test
+    fun daysFromASourceStampingAnotherHourLoadTheWholeHistory() = runTest {
+        // Xetra: the history from Yahoo (08:00 UTC, the open), the newest days from EODHD (23:00 UTC the day before)
+        val yahoo = (0 until 30).map { bar(it, step = 24 * HOUR).let { c -> c.copy(time = c.time + 8 * HOUR) } }
+        val eodhd = (0 until 31).map { bar(it, step = 24 * HOUR).let { c -> c.copy(time = c.time - HOUR) } }
+        val market = CountingMarket(mapOf("SAP.DE" to yahoo), now = mapOf("SAP.DE" to eodhd))
+        var shown = emptyList<Candle>()
+        val job = launch {
+            followCandles(market, "SAP.DE", Timeframe.D1, null, null, live = false, initial = emptyList(), show = { shown = it }, fail = {})
+        }
+        runCurrent()
+        market.history = mapOf("SAP.DE" to eodhd)
+        advanceTimeBy(2 * 60_000L)
+        runCurrent()
+        job.cancel()
+        assertEquals(eodhd, shown) // loaded again in full, not days of both stamps mixed
+        assertEquals(2, market.full.size)
     }
 
     @Test
