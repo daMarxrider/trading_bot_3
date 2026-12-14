@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
-from PyQt6.QtCore import QThreadPool  # noqa: E402
+from PyQt6.QtCore import QEvent, QThreadPool  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 import tradebot.news as news  # noqa: E402
@@ -21,7 +21,7 @@ from tradebot.gui.news import NewsPanel, ago  # noqa: E402
 from tradebot.gui.sidebar import ChartSidebar  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 
-from .conftest import assert_usable, make_ohlc  # noqa: E402
+from .conftest import assert_usable, make_ohlc, wait_for  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 
@@ -53,8 +53,18 @@ def fetched(monkeypatch):
 
 
 def settle():
-    QThreadPool.globalInstance().waitForDone(5000)
+    """The background work done and its results delivered. A pool still busy after the wait fails loudly
+    instead of letting the test check results that haven't arrived yet."""
+    assert QThreadPool.globalInstance().waitForDone(30000), "background work still running after 30 s"
     QApplication.processEvents()
+
+
+def close_window(window):
+    """Gone for good, with its timers: a window that's only hidden keeps its startup work (the symbol
+    dialog's price requests) running into the next tests and fills the thread pool."""
+    window.close()
+    window.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def make_chart(themes, settings=None):
@@ -118,25 +128,28 @@ def test_collapsed_or_expanded_is_restored_when_the_app_starts(app, tmp_path, mo
 
     monkeypatch.setattr(gui.ChartView, "load", lambda self: None)
     monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
-    themes = ThemeManager(user_dir=tmp_path / "themes")
+    def themes():  # one per start, as in the app: a closed window leaves no listeners on the next one's
+        return ThemeManager(user_dir=tmp_path / "themes")
     path = tmp_path / "settings.json"
-    first = gui.MainWindow(themes, "dark", Settings(path))
+    first = gui.MainWindow(themes(), "dark", Settings(path))
     assert first.chart.sidebar.is_open  # expanded on the very first start
     first.chart.sidebar.toggle.click()
-    first.close()
-    second = gui.MainWindow(themes, "dark", Settings(path))  # the app starts again
+    close_window(first)
+    second = gui.MainWindow(themes(), "dark", Settings(path))  # the app starts again
     assert not second.chart.sidebar.is_open and not second.chart.sidebar.panel.isVisibleTo(second)
     second.chart.sidebar.toggle.click()
-    second.close()
-    assert gui.MainWindow(themes, "dark", Settings(path)).chart.sidebar.is_open
+    close_window(second)
+    third = gui.MainWindow(themes(), "dark", Settings(path))
+    assert third.chart.sidebar.is_open
+    close_window(third)
 
 
 # -- news for the charted symbol ------------------------------------------------------------------------------
 def test_news_follows_the_charted_symbol(themes, fetched):
     chart = make_chart(themes)
     chart._loaded("AAPL", make_ohlc(100))
-    settle()
-    assert fetched == [["AAPL"]] and chart.news.list.count() == 1
+    assert wait_for(lambda: fetched and chart.news.list.count() == 1), fetched
+    assert fetched == [["AAPL"]]
     assert "AAPL headline" in chart.news.list.itemWidget(chart.news.list.item(0)).text()
     chart._loaded("BTC/USDT", make_ohlc(100))
     settle()
