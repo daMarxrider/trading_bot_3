@@ -41,8 +41,10 @@ def pytest_sessionfinish(session):
     if "PyQt6.QtCore" in sys.modules:
         from PyQt6.QtCore import QThreadPool
         pool = QThreadPool.globalInstance()  # None when no test made a Qt application
-        if pool is not None:
-            pool.waitForDone(10_000)
+        if pool is not None and not pool.waitForDone(10_000):
+            # too late for a test failure; say it on stderr, which also reaches the log from an xdist worker
+            sys.__stderr__.write(f"\nWARNING: {pool.activeThreadCount()} background task(s) of the GUI tests still "
+                                 "running 10 s after the session ended; a test left work behind (#361)\n")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -74,18 +76,36 @@ def _flush_deferred_deletes(module):
         qapp.processEvents()
 
 
-_application = []  #: the session's QApplication, see _keep_the_application
+_session_app = {}  #: the session's QApplication and the font and palette it started with
 
 
-def _keep_the_application():
-    """Keep the first QApplication for the whole session. A GUI module's ``app`` fixture holds the only reference
-    to the application it creates, so at the end of that module Qt destroys it and the next GUI module builds a
-    new one, without the fonts the first had registered (and a collected QApplication can crash Qt). Which module
-    comes first depends on the order, and with pytest-xdist on how the modules are split between workers (#361)."""
+@pytest.fixture(autouse=True, scope="module")
+def _one_application_reset_per_module(request):
+    """One QApplication for the whole session, reset to how it started at the beginning of every GUI module.
+
+    A GUI module's ``app`` fixture would otherwise hold the only reference to the application it creates, so Qt
+    destroys it at the end of that module and the next module builds a new one, without the fonts the first had
+    registered (and a collected QApplication can crash Qt). With pytest-xdist, which module comes first in a worker
+    depends on the split (#361). Sharing it means one module's theme or touch styling would reach the next one's
+    size checks, so each GUI module starts with the original stylesheet, font and palette and no active theme.
+    Runs before the module's own fixtures, which then find this application."""
+    if not hasattr(request.module, "QApplication"):  # only GUI test modules use Qt
+        yield
+        return
+    from PyQt6.QtGui import QFont, QPalette
     from PyQt6.QtWidgets import QApplication
-    app = QApplication.instance()
-    if app is not None and not _application:
-        _application.append(app)
+
+    from tradebot.gui.theme import ThemeManager
+    if not _session_app:
+        app = QApplication.instance() or QApplication([])
+        _session_app.update(app=app, font=QFont(app.font()), palette=QPalette(app.palette()))
+    else:
+        app = _session_app["app"]
+        app.setStyleSheet("")
+        app.setFont(_session_app["font"])
+        app.setPalette(_session_app["palette"])
+        ThemeManager.active = None
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -100,12 +120,10 @@ def _collect_garbage_between_gui_tests(request):
     if not hasattr(request.module, "QApplication"):  # only GUI test modules run Qt's event loop
         yield
         return
-    _keep_the_application()
     gc.disable()
     try:
         yield
     finally:
-        _keep_the_application()  # also one the test made itself
         _flush_deferred_deletes(request.module)
         gc.enable()
         gc.collect()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs the test suite on every pull request; release.yml reuses it when a build has no green run to rely on.
-# The `pytest` job (Linux) is a required status check for merging into main; `pytest-os` runs the same suite on
-# Windows and macOS (#6). Tests marked slow run only on PRs
+# `pytest` (Linux) and `pytest-os`, the same suite on Windows and macOS (#6), are all required status checks for
+# merging into main: `pytest`, `pytest (windows-latest)` and `pytest (macos-latest)`. Tests marked slow run only on PRs
 # labelled `slow tests` (adding the label reruns the job).
 # No run on pushes to main (#361): main's ruleset makes a PR's branch be up to date before it merges, so the PR's run
 # already tested the exact tree that lands; release.yml checks that before it builds.

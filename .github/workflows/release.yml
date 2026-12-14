@@ -36,23 +36,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          green() {  # the URL of a successful tests.yml run for commit $1 and event $2, or nothing
-            gh api "repos/$GH_REPO/actions/workflows/tests.yml/runs?head_sha=$1&event=$2&status=success&per_page=1" \
-              --jq '.workflow_runs[0].html_url // empty'
+          green() {  # the URL of a successful tests.yml run of commit $1 (event $2) aimed at main, or nothing
+            # $3: the head branch of the merged PR. A push run must be of main. A PR run must be of a PR into main: it
+            # lists that PR, or, once GitHub has dropped the list (it does after the merge), it ran on the merged PR's
+            # branch. A run that lists only PRs into other branches tested a merge with those, not with main.
+            gh api "repos/$GH_REPO/actions/workflows/tests.yml/runs?head_sha=$1&event=$2&status=success&per_page=20" \
+              --jq "[.workflow_runs[] | select(if .event == \"push\" then .head_branch == \"main\"
+                      elif (.pull_requests | length) > 0 then any(.pull_requests[]; .base.ref == \"main\")
+                      else .head_branch == \"${3:-}\" end)][0].html_url // empty"
           }
           find_run() {  # any failing lookup ends here without a run, and the tests run instead
             [[ "$GITHUB_REF" == refs/tags/v* ]] || return 0
             run=$(green "$GITHUB_SHA" push) || return 1  # a push run tested exactly this commit
             [ -n "$run" ] && return 0
             tree=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.tree.sha) || return 1
-            heads=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" --jq '.[] | select(.merged_at) | .head.sha') || return 1
-            for head in $heads; do
+            prs=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+              --jq '.[] | select(.merged_at and .base.ref == "main") | "\(.head.sha) \(.head.ref)"') || return 1
+            while read -r head branch; do
+              [ -n "$head" ] || continue
               # the PR run tested the merge of main into the head; with the head up to date that is the head's tree,
               # and the squash commit has the same tree
               [ "$(gh api "repos/$GH_REPO/commits/$head" --jq .commit.tree.sha)" = "$tree" ] || continue
-              run=$(green "$head" pull_request) || return 1
+              run=$(green "$head" pull_request "$branch") || return 1
               [ -n "$run" ] && return 0
-            done
+            done <<< "$prs"
             return 0
           }
           run=""

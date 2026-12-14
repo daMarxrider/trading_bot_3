@@ -58,8 +58,9 @@ platform, so they never touch your real menu. The icons come from one source ima
 
 ## Continuous integration
 
-* `tests.yml`: runs on every pull request. The Linux job (`pytest`, Python 3.14, offscreen Qt) is a
-  **required check** for merging; `pytest-os` runs the same suite on Windows and macOS. Slow tests run only on PRs
+* `tests.yml`: runs on every pull request: `pytest` (Linux, Python 3.14, offscreen Qt) and `pytest-os`, the same suite
+  on Windows and macOS. All three (`pytest`, `pytest (windows-latest)`, `pytest (macos-latest)`) are **required
+  checks** for merging. Slow tests run only on PRs
   labelled `slow tests`. CI runs pytest in parallel (`pytest-xdist`, `-n auto --dist loadfile`: each test module stays in
   one worker); run it single-process locally. There is no second run on the push to `main`: a branch must be up to date
   before it merges, so the PR's run already tested the tree that lands.
