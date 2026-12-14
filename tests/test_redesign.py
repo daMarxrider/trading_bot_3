@@ -54,9 +54,12 @@ def test_bundled_fonts_register(qapp):
     load_fonts()
     assert sorted(p.name for p in FONT_DIR.glob("*.ttf")) == [
         "IBMPlexMono-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-Regular.ttf",
-        "IBMPlexSans-SemiBold.ttf"]
+        "IBMPlexSans-SemiBold.ttf", "Inter-Medium.ttf", "Inter-Regular.ttf", "Inter-SemiBold.ttf"]
     assert "IBM Plex Sans" in QFontDatabase.families() and (FONT_DIR / "OFL.txt").is_file()
     assert "IBM Plex Mono" in QFontDatabase.families()
+    # each weight the themes ask for is drawn, not a thickened Regular (blurry, #373)
+    assert {"Regular", "Medium", "SemiBold"} <= set(QFontDatabase.styles("Inter"))
+    assert (FONT_DIR / "Inter-OFL.txt").is_file()
     assert PATHS  # the icon set ships with the package
 
 
