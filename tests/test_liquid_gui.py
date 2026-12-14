@@ -375,6 +375,7 @@ def test_a_popup_leaves_nothing_behind_once_hidden_and_deleted(app, tmp_path):
     ``destroyed`` crashed during garbage collection), and deleting it is safe (#373)."""
     import gc
 
+    from PyQt6 import sip
     from PyQt6.QtWidgets import QMainWindow, QMenu
 
     from tradebot.gui import liquid_popups
@@ -389,10 +390,11 @@ def test_a_popup_leaves_nothing_behind_once_hidden_and_deleted(app, tmp_path):
     menu.addAction("Remove")
     menu.popup(window.mapToGlobal(window.rect().center()))
     app.processEvents()
-    assert glass._glass  # its glass, while it shows
+    address = sip.unwrapinstance(menu)
+    assert address in glass._glass  # its glass, while it shows
     menu.close()
     app.processEvents()
-    assert not glass._glass
+    assert address not in glass._glass
     menu.deleteLater()
     app.processEvents()
     gc.collect()
@@ -418,3 +420,30 @@ def test_the_popup_filter_never_raises_without_an_active_theme(app, tmp_path):
     finally:
         ThemeManager.active = themes
         themes.apply("graphite")
+
+
+def test_popups_lose_the_glass_with_the_theme(app, tmp_path):
+    """Back in another theme, a dialog is painted again: translucent with no glass under it, it
+    came out black (#373)."""
+    from PyQt6.QtWidgets import QDialog
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("liquid")
+    dialog = QDialog()
+    dialog.resize(200, 120)
+    dialog.show()
+    app.processEvents()
+    assert dialog.property("liquidPopup") == "dialog"
+    dialog.hide()
+    t = themes.apply("graphite")
+    dialog.show()
+    app.processEvents()
+    assert not dialog.property("liquidPopup")
+    assert not dialog.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    assert dialog.grab().toImage().pixelColor(1, 1).name() == QColor(t.bg).name()
+    later = QDialog()  # made after the switch: never adopted
+    later.show()
+    app.processEvents()
+    assert not later.property("liquidPopup")
+    dialog.close()
+    later.close()

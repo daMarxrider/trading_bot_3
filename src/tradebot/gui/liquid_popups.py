@@ -52,6 +52,7 @@ POPUP_FROST = 0.8  #: and frosted, so what's under it doesn't read through the t
 FALLBACK_FILL = "#0e1124"  #: a popup without OpenGL
 MOVE_MS = 60  #: a moved dialog's glass is drawn again this long after the last move
 _ADOPTED = "liquidPopup"  #: property on the popups that have glass
+_MADE_CLEAR = "liquidPopupClear"  #: the glass made it translucent (to undo on release)
 
 
 def popup_kind(widget: QWidget) -> str | None:
@@ -143,6 +144,15 @@ class GlassRenderer:
             self._context.doneCurrent()
 
 
+def _set_translucent(widget: QWidget, on: bool):
+    created = widget.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, on)
+    if not on:  # set along with translucency, and left set by Qt when it's turned off
+        widget.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
+    if created and not widget.isVisible():
+        widget.destroy()  # its native window keeps the old format: made again when shown
+
+
 class PopupGlass(QObject):
     """Glass under the app's popups while the Liquid theme is on."""
 
@@ -166,11 +176,21 @@ class PopupGlass(QObject):
             return
         widget.setProperty(_ADOPTED, kind)
         if not widget.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
-            created = widget.testAttribute(Qt.WidgetAttribute.WA_WState_Created)
-            widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            if created and not widget.isVisible():
-                widget.destroy()  # its window was made opaque: made again, translucent, when shown
+            widget.setProperty(_MADE_CLEAR, True)
+            _set_translucent(widget, True)
         widget.installEventFilter(self)
+
+    def release(self, widget: QWidget):
+        """Take the glass off ``widget`` again: another theme is on (it is polished again then),
+        and with nothing painting under it a translucent popup would come out black."""
+        if not widget.property(_ADOPTED):
+            return
+        widget.setProperty(_ADOPTED, None)
+        widget.removeEventFilter(self)
+        self._forget(sip.unwrapinstance(widget))
+        if widget.property(_MADE_CLEAR):
+            widget.setProperty(_MADE_CLEAR, None)
+            _set_translucent(widget, False)
 
     def _forget(self, address: int):
         """Drop a popup's glass once it's hidden: popups hide before they go, and nothing
@@ -181,18 +201,21 @@ class PopupGlass(QObject):
             timer.stop()
 
     def eventFilter(self, obj, event):
-        theme = self._theme()  # None once no theme manager is active (it never raises: see install)
-        if theme is None or not theme.liquid or not isinstance(obj, QWidget):
+        if not isinstance(obj, QWidget):
             return False
         kind = event.type()
+        if kind == QEvent.Type.Hide:
+            self._forget(sip.unwrapinstance(obj))
+            return False
+        theme = self._theme()  # None once no theme manager is active (it never raises: see install)
+        if theme is None or not theme.liquid:
+            return False
         if kind == QEvent.Type.Paint:
             self._paint(obj)
         elif kind in (QEvent.Type.Show, QEvent.Type.Resize) and obj.isVisible():
             self._refresh(obj)
         elif kind == QEvent.Type.Move and obj.isVisible():
             self._later(obj)
-        elif kind == QEvent.Type.Hide:
-            self._forget(sip.unwrapinstance(obj))
         return False
 
     def _later(self, widget: QWidget):
@@ -304,9 +327,15 @@ class LiquidStyle(QProxyStyle):
         self.glass = glass
 
     def polish(self, target):
+        """Qt polishes every widget again when the stylesheet changes: a theme switch puts the
+        glass on the popups, or takes it off."""
         result = super().polish(target)
         if isinstance(target, QWidget):
-            self.glass.adopt(target)
+            theme = self.glass._theme()
+            if theme is not None and theme.liquid:
+                self.glass.adopt(target)
+            else:
+                self.glass.release(target)
         return result
 
 
