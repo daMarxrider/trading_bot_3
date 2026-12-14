@@ -39,11 +39,12 @@ class YahooClient(
             )
         }
         if (bars.isEmpty()) throw MarketDataException("$SOURCE: no candles for $symbol")
-        val lastTrade = result["meta"]?.obj?.get("regularMarketTime").long()?.times(1000)
+        val meta = result["meta"]?.obj
+        val lastTrade = meta?.get("regularMarketTime").long()?.times(1000)
         val live = bars.last().time.let { it == lastTrade || it % 60_000L != 0L }
         val span = if (timeframe == Timeframe.H4) Timeframe.H1.millis else timeframe.millis // H4 is built from hours
         // the forming bar is stamped with its last trade, not its start (#360): fold it into the bar it belongs to
-        val whole = if (live) foldLiveRow(bars, span) else bars
+        val whole = if (live) foldLiveRow(bars, span, meta?.get("gmtoffset").long()?.times(1000) ?: 0L) else bars
         return if (timeframe == Timeframe.H4) resample(whole, timeframe.millis) else whole
     }
 
@@ -142,17 +143,37 @@ class YahooClient(
  * [bars] whose last row is Yahoo's live row, stamped with the last trade's time (23:30:45 on an hourly chart, a
  * Friday 21:00:01 row after a weekly bar), made a whole bar of [span] (#360): within the previous bar's span it is
  * folded into that bar, else it gets the start of its own bar, counted in spans from the previous one.
+ *
+ * Daily bars go by the exchange's day instead ([exchangeOffset], Yahoo's `gmtoffset`): counting whole days from the
+ * previous bar dates a row a day early when the stamps' hour moved (a change to or from summer time) or when the row
+ * comes before the bar's stamp (forex and futures trade from Sunday evening for Monday's bar). A row on a Saturday or
+ * Sunday, exchange time, belongs to Monday's bar unless the market has weekend bars (crypto).
+ *
+ * The volume of a folded row is the bar's: Yahoo's week row already counts the live day's volume (seen 2026-12-14:
+ * AAPL's week row was the sum of its five days, the live row that Friday's alone).
  */
-internal fun foldLiveRow(bars: List<Candle>, span: Long): List<Candle> {
+internal fun foldLiveRow(bars: List<Candle>, span: Long, exchangeOffset: Long? = null): List<Candle> {
     if (bars.size < 2) return bars
     val live = bars.last()
     val prev = bars[bars.lastIndex - 1]
-    val whole = if (live.time < prev.time + span) {
-        prev.copy(high = maxOf(prev.high, live.high), low = minOf(prev.low, live.low), close = live.close, volume = maxOf(prev.volume, live.volume))
-    } else {
-        live.copy(time = prev.time + (live.time - prev.time) / span * span)
+    val daysLater = if (span == Timeframe.D1.millis && exchangeOffset != null) exchangeDaysAfter(bars, exchangeOffset) else null
+    val folds = daysLater?.let { it <= 0 } ?: (live.time < prev.time + span)
+    if (folds) {
+        val whole = prev.copy(high = maxOf(prev.high, live.high), low = minOf(prev.low, live.low), close = live.close, volume = maxOf(prev.volume, live.volume))
+        return bars.dropLast(2) + whole
     }
-    return if (live.time < prev.time + span) bars.dropLast(2) + whole else bars.dropLast(1) + whole
+    val time = if (daysLater != null) prev.time + daysLater * span else prev.time + (live.time - prev.time) / span * span
+    return bars.dropLast(1) + live.copy(time = time)
+}
+
+/** How many exchange days the live (last) row's bar comes after the bar before it. */
+private fun exchangeDaysAfter(bars: List<Candle>, offset: Long): Long {
+    fun day(t: Long) = (t + offset).floorDiv(Timeframe.D1.millis)
+    fun weekend(day: Long) = (day + 3).mod(7L) >= 5 // day 0 was a Thursday
+    val trades7Days = bars.dropLast(1).takeLast(10).any { weekend(day(it.time)) }
+    var target = day(bars.last().time)
+    if (!trades7Days) while (weekend(target)) target++
+    return target - day(bars[bars.lastIndex - 1].time)
 }
 
 /** Merges [bars] into buckets of [millis] aligned to the epoch (UTC), e.g. 60m bars into 4h candles. */

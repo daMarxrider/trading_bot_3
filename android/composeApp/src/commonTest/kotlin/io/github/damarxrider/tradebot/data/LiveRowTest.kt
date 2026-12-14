@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package io.github.damarxrider.tradebot.data
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+/** Yahoo's live daily row given the bar it belongs to, and which stamps merge without a full load (#360). */
+class LiveRowTest {
+    private val day = Timeframe.D1.millis
+    private val hour = 3_600_000L
+
+    // UTC; 2026-12-11 was a Friday
+    private val friday = 1_796_947_200_000L
+
+    private fun c(time: Long, close: Double = 1.0, volume: Double = 1.0) = Candle(time, close, close, close, close, volume)
+
+    /** Monday to Friday of that week, stamped 00:00 UTC + [stamp], then [live]. */
+    private fun week(stamp: Long, live: Candle) = (4 downTo 0).map { c(friday - it * day + stamp) } + live
+
+    @Test
+    fun forexSundayEveningIsMondaysBar() {
+        // EURUSD=X: days stamped 00:00 London, the market opens Sunday evening
+        val live = c(friday + 2 * day + 23 * hour + 39 * 60_000L, close = 2.0)
+        val bars = foldLiveRow(week(0, live), day, exchangeOffset = 0)
+        assertEquals(friday + 3 * day, bars.last().time)
+        assertEquals(6, bars.size)
+    }
+
+    @Test
+    fun futuresSundayEveningNewYorkIsMondaysBar() {
+        // GC=F: days stamped 05:00 UTC (00:00 New York); a trade at 00:08 UTC Monday is Sunday 19:08 there
+        val live = c(friday + 3 * day + 8 * 60_000L, close = 2.0)
+        val bars = foldLiveRow(week(5 * hour, live), day, exchangeOffset = -5 * hour)
+        assertEquals(friday + 3 * day + 5 * hour, bars.last().time)
+    }
+
+    @Test
+    fun aStockAfterTheCloseFoldsIntoTodaysBar() {
+        // AAPL: today's bar at 14:30 UTC, the live row at 21:00:01
+        val live = c(friday + 21 * hour + 1_000L, close = 2.0, volume = 5.0)
+        val bars = foldLiveRow(week(14 * hour + 30 * 60_000L, live), day, exchangeOffset = -5 * hour)
+        assertEquals(5, bars.size)
+        assertEquals(friday + 14 * hour + 30 * 60_000L, bars.last().time)
+        assertEquals(2.0, bars.last().close)
+    }
+
+    @Test
+    fun theFirstDayAfterSummerTimeStartsIsNotDatedADayEarly() {
+        // New York, 2026-03-06 (Fri, 14:30 UTC open) to Monday 03-09 (13:30 UTC open, offset now -4 h)
+        val prevFriday = 1_772_807_400_000L
+        val bars = listOf(c(prevFriday - day), c(prevFriday), c(1_773_063_900_000L)) // Monday 13:45 UTC
+        val folded = foldLiveRow(bars, day, exchangeOffset = -4 * hour)
+        assertEquals((1_773_063_900_000L - 13 * hour - 45 * 60_000L).floorDiv(day), folded.last().time.floorDiv(day))
+        assertEquals(3, folded.size)
+    }
+
+    @Test
+    fun cryptoKeepsItsWeekendBars() {
+        val days = (0 until 9).map { c(friday - 8 * day + it * day) } // every day, Saturdays and Sundays too
+        val saturday = c(friday + day + 10 * hour, close = 2.0)
+        assertEquals(friday + day, foldLiveRow(days + saturday, day, exchangeOffset = 0).last().time)
+    }
+
+    @Test
+    fun daysStampedAtAnotherHourAreAHole() {
+        // Xetra: Yahoo stamps the open (08:00 UTC), EODHD the exchange's midnight (23:00 UTC the day before)
+        val yahoo = (0 until 5).map { c(friday - (4 - it) * day + 8 * hour) }
+        val eodhd = (0 until 5).map { c(friday - (4 - it) * day - hour) }
+        assertFalse(overlaps(yahoo, eodhd.takeLast(3), Timeframe.D1))
+        assertFalse(overlaps(eodhd, yahoo.takeLast(3), Timeframe.D1))
+        assertTrue(overlaps(yahoo, yahoo.takeLast(3), Timeframe.D1))
+    }
+}
