@@ -44,6 +44,11 @@ jobs:
       - name: Debug APK
         run: ./gradlew :androidApp:assembleDebug --stacktrace
 
+      # R8 shrinks the release build (#358): a missing keep rule fails here, not on a phone. Unsigned; the release
+      # APK is signed locally by scripts/release-apk.sh.
+      - name: Release build (R8)
+        run: ./gradlew :androidApp:assembleRelease --stacktrace
+
       - uses: actions/upload-artifact@v7
         with:
           name: tradebot-debug-apk

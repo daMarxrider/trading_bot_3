@@ -11,6 +11,10 @@
 # leave the work already scheduled by an earlier version unable to run.
 -keepnames class * extends androidx.work.ListenableWorker
 
+# Glance keeps, across updates, which widget each receiver serves by the GlanceAppWidget's canonical class name
+# (GlanceAppWidgetManager.getGlanceIds, used by updateAll): a renamed widget would find none of the placed ones.
+-keepnames class * extends androidx.glance.appwidget.GlanceAppWidget
+
 # Messages name a class: an exception without a message shows its class name (Http.kt, Brokers.kt, the news), and
 # the script interpreter's errors name the type of a value it can't use (PyRuntime.typeName).
 -keepnames class * extends java.lang.Throwable
