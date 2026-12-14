@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.studies
 
+import io.github.damarxrider.tradebot.theme.solid
 import io.github.damarxrider.tradebot.theme.solidSurface
 import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.chart.ClearDrawingsDialog
@@ -500,6 +501,8 @@ private fun ReorderableStudies(state: StudiesState, studies: List<Study>) {
                     .zIndex(if (lifted) 1f else 0f)
                     .graphicsLayer { translationY = if (lifted) dragOffset else 0f }
                     .then(if (lifted) Modifier.shadow(6.dp) else Modifier)
+                    // the row's own fill: Liquid's backdrop shows through at rest, a lifted row hides the rows it passes
+                    .background(if (lifted || !LocalTradebotColors.current.liquid) LocalTradebotColors.current.solid(LocalTradebotColors.current.bg) else Color.Transparent)
                     .pointerInput(study.key) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
@@ -540,7 +543,7 @@ private fun ActiveStudyRow(
     val type = LocalTradebotType.current
     val title = study.title
     Row(
-        modifier.fillMaxWidth().height(ROW_HEIGHT).background(colors.bg)
+        modifier.fillMaxWidth().height(ROW_HEIGHT)
             .selectable(selected = false, role = Role.Button, onClick = onOpen)
             .semantics {
                 customActions = listOf(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solid
 import io.github.damarxrider.tradebot.theme.solidSurface
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -108,7 +109,7 @@ internal fun DrawScope.drawDrawings(
                     val text = measurer.measure(measureLabel(d, ::formatPriceCompact), label)
                     val left = (b.x + pad).coerceAtMost(plotW - text.size.width - pad).coerceAtLeast(0f)
                     val boxTop = if (b.y < a.y) b.y - text.size.height - pad else b.y + pad
-                    drawRoundRect(colors.surfaceTop.copy(alpha = 0.92f), Offset(left - pad, boxTop - pad / 2), Size(text.size.width + 2 * pad, text.size.height + pad), CornerRadius(4.dp.toPx()))
+                    drawRoundRect(colors.solid(colors.surfaceTop).copy(alpha = 0.92f), Offset(left - pad, boxTop - pad / 2), Size(text.size.width + 2 * pad, text.size.height + pad), CornerRadius(4.dp.toPx()))
                     drawText(text, topLeft = Offset(left, boxTop))
                 }
                 is Drawing.Note -> {
@@ -116,7 +117,7 @@ internal fun DrawScope.drawDrawings(
                     val text = measurer.measure(d.text, label)
                     val size = Size(text.size.width + 2 * pad, text.size.height + 2 * pad)
                     val tl = Offset(at.x, at.y - size.height)
-                    drawRoundRect(colors.surfaceTop.copy(alpha = 0.88f), tl, size, CornerRadius(4.dp.toPx()))
+                    drawRoundRect(colors.solid(colors.surfaceTop).copy(alpha = 0.88f), tl, size, CornerRadius(4.dp.toPx()))
                     drawRoundRect(color, tl, size, CornerRadius(4.dp.toPx()), style = Stroke(1.dp.toPx()))
                     drawText(text, topLeft = Offset(at.x + pad, at.y - size.height + pad))
                 }

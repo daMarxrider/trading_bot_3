@@ -46,8 +46,12 @@ data class TradebotColors(
     val liquid: Boolean = false,
 )
 
-/** [surface] over [bg]: for what must hide what is under it (chart markers, menus) even in the Liquid theme. */
-val TradebotColors.solidSurface: Color get() = surface.compositeOver(bg)
+/** [color] over [bg]: for what must hide what is under it (labels, tooltips, menus) even in the Liquid theme,
+ * whose surfaces are see-through; the same colour in the other palettes, whose surfaces are opaque. */
+fun TradebotColors.solid(color: Color): Color = color.compositeOver(bg)
+
+/** [solid] [surface]. */
+val TradebotColors.solidSurface: Color get() = solid(surface)
 
 val GraphiteColors = TradebotColors(
     isDark = true,

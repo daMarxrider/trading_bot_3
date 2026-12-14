@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.ui
 
+import io.github.damarxrider.tradebot.theme.solid
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,7 +46,7 @@ fun Tip(text: String?, modifier: Modifier = Modifier, title: String? = null, con
                 title = title?.let { { Text(it, style = type.secondary.copy(fontWeight = FontWeight.SemiBold)) } },
                 shape = RoundedCornerShape(8.dp),
                 colors = TooltipDefaults.richTooltipColors(
-                    containerColor = colors.surfaceTop,
+                    containerColor = colors.solid(colors.surfaceTop),
                     contentColor = colors.text,
                     titleContentColor = colors.text,
                 ),

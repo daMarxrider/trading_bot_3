@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.theme
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
@@ -39,9 +40,12 @@ class LiquidTest {
             assertTrue(contrast(c.accent, peak) >= 4.5, "accent at ${light.color}")
             assertTrue(contrast(c.up, peak) >= 3.0, "up at ${light.color}")
             assertTrue(contrast(c.down, peak) >= 3.0, "down at ${light.color}")
-            // a glass panel: the lights unveiled under the glass's tint
-            val glass = GLASS_TINT.compositeOver(light.color.compositeOver(BACKDROP_BASE))
+            // a glass panel: the lights unveiled under the glass's tint, with the shader's glow and sheen on top
+            val tinted = GLASS_TINT.compositeOver(light.color.compositeOver(BACKDROP_BASE))
+            fun lift(v: Float) = (v + GLASS_HIGHLIGHT).coerceAtMost(1f)
+            val glass = Color(lift(tinted.red), lift(tinted.green), lift(tinted.blue))
             assertTrue(contrast(c.muted, glass) >= 4.5, "muted on glass at ${light.color}")
+            assertTrue(contrast(c.down, glass) >= 3.0, "down on glass at ${light.color}")
         }
     }
 
@@ -89,5 +93,44 @@ class LiquidTest {
     private fun contrast(a: Color, b: Color): Double {
         val (hi, lo) = listOf(a.luminance().toDouble(), b.luminance().toDouble()).sortedDescending()
         return (hi + 0.05) / (lo + 0.05)
+    }
+
+    @Test
+    fun glassRunsPastTheEdgesIntoTheScreenOnly() {
+        val (shift, box) = glassBox(Size(400f, 80f), setOf(Edge.Start, Edge.End, Edge.Bottom), bleed = 64f)
+        assertEquals(Offset(-64f, 0f), shift)
+        assertEquals(Size(528f, 144f), box) // the panel lies wholly inside it, so all of it is painted
+        assertEquals(Offset.Zero to Size(400f, 80f), glassBox(Size(400f, 80f), emptySet(), bleed = 64f))
+    }
+
+    @Test
+    fun calmingDropsTheRipplesAndOffAlsoTheLight() {
+        val s = LiquidState()
+        s.touch(Offset(5f, 5f), down = true, step = 14f)
+        s.motion = MotionLevel.Calm
+        s.calm()
+        assertTrue(s.ripples.isEmpty())
+        assertNotNull(s.light)
+        s.motion = MotionLevel.Off
+        s.calm()
+        assertNull(s.light)
+    }
+
+    @Test
+    fun aGlassThatCanNotShowTouchesDoesNotRecordThem() {
+        val s = LiquidState().apply { animated = false }
+        s.touch(Offset(5f, 5f), down = true, step = 14f)
+        assertNull(s.light)
+        assertTrue(s.ripples.isEmpty())
+    }
+
+    @Test
+    fun rippleSlotsAreRelativeToTheGlass() {
+        val r = Ripple(Offset(100f, 50f), start = 0L)
+        val slots = rippleSlots(listOf(r), 1_000_000_000L, at = Offset(40f, 20f))
+        assertEquals(60f, slots[0])
+        assertEquals(30f, slots[1])
+        assertEquals(1f, slots[2])
+        assertEquals(-1f, slots[5]) // an empty slot
     }
 }

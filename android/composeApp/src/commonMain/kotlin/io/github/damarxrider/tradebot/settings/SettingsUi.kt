@@ -320,7 +320,8 @@ private fun ThemeScreen(settings: AppSettings) {
         if (supported) "Accent from your wallpaper; up / down stay fixed" else "Needs Android 12 or newer",
         settings.materialYou && supported, enabled = supported,
     ) { settings.chooseMaterialYou(it) }
-    Row(null, "Up / down colours", "Blue-teal up, vermilion down, always with a triangle") {
+    val upDown = if (colors.liquid) "Mint up, rose down" else "Blue-teal up, vermilion down"
+    Row(null, "Up / down colours", "$upDown, always with a triangle") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Triangle(true, colors.up)
             Triangle(false, colors.down)

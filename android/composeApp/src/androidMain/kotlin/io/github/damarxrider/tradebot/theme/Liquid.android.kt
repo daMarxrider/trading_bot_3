@@ -5,22 +5,46 @@ import android.graphics.RuntimeShader
 import android.os.Build
 import android.provider.Settings
 import androidx.annotation.RequiresApi
+import android.content.ContentResolver
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.platform.LocalContext
 import kotlin.math.max
 
-@Composable
-actual fun rememberGlassPainter(): GlassPainter = remember {
+/** One shader for every panel: each sets its uniforms right before it draws, all on the main thread. */
+private val sharedGlass: GlassPainter by lazy {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) AgslGlass() else PlainGlass
 }
 
 @Composable
+actual fun rememberGlassPainter(): GlassPainter = sharedGlass
+
+private fun animationsOff(resolver: ContentResolver) =
+    Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+/** The animator scale, followed while the app runs: changing it doesn't restart the activity. */
+@Composable
 actual fun systemReducedMotion(): Boolean {
     val resolver = LocalContext.current.contentResolver
-    // read once per composition of the theme: the scale changes in the settings, while the app is in the background
-    return remember(resolver) { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    var off by remember(resolver) { mutableStateOf(animationsOff(resolver)) }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                off = animationsOff(resolver)
+            }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return off
 }
 
 /** Optics of the glass (desktop `liquid.Optics`, the sketch's FX): refraction, bevel, aberration, light, ripples. */
@@ -44,6 +68,7 @@ uniform float dpr;
 uniform float2 light;
 uniform half4 tint;
 uniform float3 ripple[$TRAIL];
+uniform float rippling;
 uniform half3 base;
 uniform float3 lightAt[3];
 uniform half4 lightColor[3];
@@ -77,12 +102,12 @@ half4 main(float2 p) {
     float wave = 0.0;
     for (int j = 0; j < $TRAIL; j++) {
         float3 t = ripple[j];
-        if (t.z >= 0.0) {
+        if (rippling > 0.5 && t.z >= 0.0) {
             float2 dv = p - t.xy;
             float rc = length(dv) / dpr;
             float reach = t.z * (520.0 - $VISCOSITY * 300.0);
             float w = sin(rc * (0.11 - $VISCOSITY * 0.06) - t.z * (10.0 - $VISCOSITY * 5.0))
-                * exp(-t.z * (1.2 + $VISCOSITY * 1.6)) * exp(-rc * 0.011) * smoothstep(reach + 40.0, reach, rc);
+                * exp(-t.z * (1.2 + $VISCOSITY * 1.6)) * exp(-rc * 0.011) * (1.0 - smoothstep(reach, reach + 40.0, rc));
             off += normalize(dv + 1e-4) * w * $RIPPLE * 14.0 * dpr;
             wave += w;
         }
@@ -104,6 +129,7 @@ half4 main(float2 p) {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class AgslGlass : GlassPainter {
+    override val animated = true
     private val shader = RuntimeShader(SHADER)
     private val brush = ShaderBrush(shader)
     private val base = floatArrayOf(BACKDROP_BASE.red, BACKDROP_BASE.green, BACKDROP_BASE.blue)
@@ -119,6 +145,7 @@ private class AgslGlass : GlassPainter {
         shader.setFloatUniform("light", glass.light.x, glass.light.y)
         shader.setFloatUniform("tint", glass.tint.red, glass.tint.green, glass.tint.blue, glass.tint.alpha)
         shader.setFloatUniform("ripple", glass.ripples)
+        shader.setFloatUniform("rippling", if ((0 until TRAIL).any { glass.ripples[it * 3 + 2] >= 0f }) 1f else 0f)
         shader.setFloatUniform("base", base)
         shader.setFloatUniform(
             "lightAt",

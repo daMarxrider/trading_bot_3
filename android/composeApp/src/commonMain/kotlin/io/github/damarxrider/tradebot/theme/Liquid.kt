@@ -85,8 +85,14 @@ val BACKDROP_LIGHTS = listOf(
  */
 const val SCREEN_VEIL = 0.5f
 
-/** The tint of a panel's glass (desktop `Optics.tint`). */
-val GLASS_TINT = Color(6, 8, 18).copy(alpha = 0.5f)
+/**
+ * The tint of a panel's glass (desktop `Optics.tint`): dark enough that muted text stays at 4.5:1 at a light's
+ * centre with the shader's glow and sheen ([GLASS_HIGHLIGHT]) added on top.
+ */
+val GLASS_TINT = Color(6, 8, 18).copy(alpha = 0.6f)
+
+/** The most the shader adds over a panel's inside: the glow under the finger and the sheen at the top. */
+const val GLASS_HIGHLIGHT = 0.8f * (0.07f + 0.05f)
 
 /** Ripples alive at once, how long one lasts, and how far a finger moves before the next one. */
 const val TRAIL = 6
@@ -108,6 +114,8 @@ fun rippleAges(ripples: List<Ripple>, now: Long): FloatArray = FloatArray(TRAIL)
 @Stable
 class LiquidState {
     var motion by mutableStateOf(MotionLevel.Full)
+    /** Whether the glass can show touches at all ([GlassPainter.animated]); else they are not even recorded. */
+    var animated = true
     /** The app's size, px: the backdrop's lights are placed in it. */
     var window by mutableStateOf(Size.Zero)
     /** The last touch, px in the app; null before the first one. */
@@ -120,7 +128,7 @@ class LiquidState {
     /** A finger at [at]: the light follows it (not at [MotionLevel.Off]), and at [MotionLevel.Full] a ripple goes down
      * when it touches down or has moved [step] px since the last one. */
     fun touch(at: Offset, down: Boolean, step: Float) {
-        if (motion == MotionLevel.Off) return
+        if (motion == MotionLevel.Off || !animated) return
         light = at
         if (motion != MotionLevel.Full) return
         val previous = last
@@ -168,14 +176,14 @@ fun Modifier.liquidRoot(state: LiquidState): Modifier = composed {
         }
 }
 
-/** The backdrop as seen from a box at [origin] (px in the app) of an app of [window] size. */
-fun DrawScope.drawBackdrop(origin: Offset, window: Size) {
-    drawRect(BACKDROP_BASE)
+/** The backdrop as seen from a box of [box] size at [origin] (px in the app), in an app of [window] size. */
+fun DrawScope.drawBackdrop(origin: Offset, window: Size, box: Size = size) {
+    drawRect(BACKDROP_BASE, size = box)
     if (window.width <= 0f || window.height <= 0f) return
     val longer = max(window.width, window.height)
     BACKDROP_LIGHTS.forEach { light ->
         val centre = Offset(light.x * window.width, light.y * window.height) - origin
-        drawRect(Brush.radialGradient(listOf(light.color, light.color.copy(alpha = 0f)), centre, light.radius * longer))
+        drawRect(Brush.radialGradient(listOf(light.color, light.color.copy(alpha = 0f)), centre, light.radius * longer), size = box)
     }
 }
 
@@ -208,7 +216,10 @@ class GlassSpec(
 )
 
 /** Draws a panel's glass: AGSL on Android 13 and newer, [PlainGlass] before that. */
-fun interface GlassPainter {
+interface GlassPainter {
+    /** Whether it shows the light and the ripples: if not, touches are neither recorded nor redrawn. */
+    val animated: Boolean
+
     fun DrawScope.paint(glass: GlassSpec)
 }
 
@@ -220,17 +231,32 @@ expect fun rememberGlassPainter(): GlassPainter
 expect fun systemReducedMotion(): Boolean
 
 /** The glass without a shader: the backdrop straight through, the tint, a sheen at the top and a lit rim. */
-val PlainGlass = GlassPainter { glass ->
-    val shape = RoundRect(0f, 0f, glass.box.width, glass.box.height, CornerRadius(glass.radius))
-    clipPath(Path().apply { addRoundRect(shape) }) {
-        drawBackdrop(glass.origin, glass.window)
-        drawRect(glass.tint)
-        drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.06f), Color.Transparent), endY = size.height * 0.45f))
+object PlainGlass : GlassPainter {
+    override val animated = false
+
+    override fun DrawScope.paint(glass: GlassSpec) {
+        val box = glass.box
+        val shape = RoundRect(0f, 0f, box.width, box.height, CornerRadius(glass.radius))
+        clipPath(Path().apply { addRoundRect(shape) }) {
+            drawBackdrop(glass.origin, glass.window, box)
+            drawRect(glass.tint, size = box)
+            drawRect(
+                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.06f), Color.Transparent), endY = box.height * 0.45f),
+                size = box,
+            )
+        }
+        drawRoundRect(
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.07f)), endY = box.height),
+            size = box, cornerRadius = CornerRadius(glass.radius), style = Stroke(glass.density),
+        )
     }
-    drawRoundRect(
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.30f), Color.White.copy(alpha = 0.07f)), endY = glass.box.height),
-        size = glass.box, cornerRadius = CornerRadius(glass.radius), style = Stroke(glass.density),
-    )
+}
+
+/** Where a panel's glass sits and how big it is, px: [size] grown by [bleed] past each of [edges]. */
+fun glassBox(size: Size, edges: Set<Edge>, bleed: Float): Pair<Offset, Size> {
+    fun out(edge: Edge) = if (edge in edges) bleed else 0f
+    val shift = Offset(0f - out(Edge.Start), 0f - out(Edge.Top)) // not -0f: Offset compares its bits
+    return shift to Size(size.width + out(Edge.Start) + out(Edge.End), size.height + out(Edge.Top) + out(Edge.Bottom))
 }
 
 /** A side of a panel that runs into the screen's edge: its glass carries on past it, with no rim there. */
@@ -240,9 +266,12 @@ enum class Edge { Start, Top, End, Bottom }
 private val BLEED = 64.dp
 
 /**
- * A panel: glass in the Liquid theme, else [fill] (the surface by default) in a rounded rectangle of [radius].
- * [edges] are the sides that run into the screen's edge (the navigation bar's start, end and bottom; a sheet's
- * bottom): no rim and no rounded corners there.
+ * A panel: glass in the Liquid theme, else [fill] (the surface by default; callers with a [radius] clip to their
+ * shape). [edges] are the sides that run into the screen's edge (the navigation bar's start, end and bottom; a
+ * sheet's bottom): no rim and no rounded corners there.
+ *
+ * The backdrop is placed by the panel's position in the app's root: a panel inside a dialog or a bottom sheet
+ * (another window, another root) would show the wrong part of it. None is today.
  */
 fun Modifier.panel(
     radius: Dp = 0.dp,
@@ -252,44 +281,44 @@ fun Modifier.panel(
 ): Modifier = composed {
     val colors = LocalTradebotColors.current
     val liquid = LocalLiquid.current
-    if (!colors.liquid || liquid == null) {
-        fun corner(a: Edge, b: Edge) = if (a in edges || b in edges) 0.dp else radius
-        val shape = RoundedCornerShape(
-            corner(Edge.Top, Edge.Start), corner(Edge.Top, Edge.End), corner(Edge.Bottom, Edge.End), corner(Edge.Bottom, Edge.Start),
-        )
-        return@composed background(fill ?: colors.surface, shape)
-    }
+    if (!colors.liquid || liquid == null) return@composed background(fill ?: colors.surface)
     val painter = rememberGlassPainter()
     var origin by remember { mutableStateOf(Offset.Zero) }
     onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {
-        val bleed = BLEED.toPx()
-        fun out(edge: Edge) = if (edge in edges) bleed else 0f
-        // the glass's box, from its top left (px in the panel) and in the app
-        val shift = Offset(-out(Edge.Start), -out(Edge.Top))
-        val box = Size(size.width + out(Edge.Start) + out(Edge.End), size.height + out(Edge.Top) + out(Edge.Bottom))
+        val (shift, box) = glassBox(size, edges, BLEED.toPx())
         val at = origin + shift
-        val ages = rippleAges(liquid.ripples, liquid.now)
-        val ripples = FloatArray(TRAIL * 3) { k ->
-            val i = k / 3
-            when (k % 3) {
-                0 -> (liquid.ripples.getOrNull(i)?.at?.x ?: 0f) - at.x
-                1 -> (liquid.ripples.getOrNull(i)?.at?.y ?: 0f) - at.y
-                else -> ages[i]
-            }
-        }
+        // the touch state is read only by a painter that shows it: each read redraws the panel on every touch
+        val ripples = if (painter.animated) rippleSlots(liquid.ripples, liquid.now, at) else NO_RIPPLES
+        val touched = if (painter.animated) liquid.light else null
         // before any touch the light sits up and to the right, as on the desktop
-        val light = (liquid.light ?: Offset(liquid.window.width * 0.7f, liquid.window.height * 0.2f)) - at
+        val light = (touched ?: Offset(liquid.window.width * 0.7f, liquid.window.height * 0.2f)) - at
         val spec = GlassSpec(at, liquid.window, radius.toPx(), light, tint, ripples, density, box)
         // only the panel is drawn of a glass that carries on past it
         clipRect { translate(shift.x, shift.y) { with(painter) { paint(spec) } } }
     }
 }
 
-/** The Liquid state for [motion], with the frame loop and the reset when motion goes down. */
+/** Per ripple slot x, y (px from [at]) and age (s, -1 for none), for the shader. */
+fun rippleSlots(ripples: List<Ripple>, now: Long, at: Offset): FloatArray {
+    val ages = rippleAges(ripples, now)
+    return FloatArray(TRAIL * 3) { k ->
+        val r = ripples.getOrNull(k / 3)
+        when (k % 3) {
+            0 -> (r?.at?.x ?: 0f) - at.x
+            1 -> (r?.at?.y ?: 0f) - at.y
+            else -> ages[k / 3]
+        }
+    }
+}
+
+private val NO_RIPPLES = FloatArray(TRAIL * 3) { if (it % 3 == 2) -1f else 0f }
+
+/** The Liquid state for [motion]: its level from the first frame on, calmed when the level goes down. */
 @Composable
 fun rememberLiquidState(motion: GlassMotion): LiquidState {
-    val state = remember { LiquidState() }
     val level = motionLevel(motion, systemReducedMotion())
+    val animated = rememberGlassPainter().animated
+    val state = remember { LiquidState().apply { this.motion = level; this.animated = animated } }
     LaunchedEffect(level) {
         state.motion = level
         if (level != MotionLevel.Full) state.calm()
