@@ -511,10 +511,12 @@ def test_a_dialog_open_as_liquid_comes_on_gets_its_glass(app, tmp_path):
     dialog.show()
     app.processEvents()
     themes.apply("liquid")
-    app.processEvents()
+    from PyQt6.QtTest import QTest
+
+    QTest.qWait(liquid_popups.MOVE_MS + 60)  # after the theme is in, so it frosts the new one
     glass = app.findChild(liquid_popups.PopupGlass)
     assert dialog.property("liquidPopup") == "dialog"
-    assert sip.unwrapinstance(dialog) in glass._glass  # rendered now, not on its next move
+    assert sip.unwrapinstance(dialog) in glass._glass  # rendered, not left for its next move
     if liquid.gl_available():
         assert glass._glass[sip.unwrapinstance(dialog)][1] is not None  # glass, not the plain fill
     dialog.close()
@@ -611,3 +613,11 @@ def test_overlapping_areas_become_disjoint_rectangles_covering_the_same():
     assert len(cells) == len(set(cells))  # no pixel twice
     assert set(cells) == covered
     assert len(parts) <= 4
+
+
+def test_framed_dialogs_get_glass_without_a_lit_rim():
+    from tradebot.gui import liquid_popups
+
+    assert liquid_popups.popup_optics("dialog", square=True).rim == 0
+    assert liquid_popups.popup_optics("dialog").rim == 1
+    assert liquid_popups.popup_optics("menu").rim == 1

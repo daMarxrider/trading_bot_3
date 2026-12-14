@@ -84,7 +84,7 @@ def popup_optics(kind: str, square: bool = False) -> liquid.Optics:
     base = liquid.Optics()
     alpha = DIALOG_TINT if kind == "dialog" else MENU_TINT
     optics = replace(base, ripple=0.0, frost=POPUP_FROST, tint=(*base.tint[:3], alpha))
-    return replace(optics, bevel_depth=0.0, aberration=0.0) if square else optics
+    return replace(optics, bevel_depth=0.0, aberration=0.0, rim=0.0) if square else optics
 
 
 class GlassRenderer:
@@ -185,7 +185,9 @@ class PopupGlass(QObject):
             _set_translucent(widget, True)
         widget.installEventFilter(self)
         if widget.isVisible():  # open as the theme changed: no Show to come
-            self._refresh(widget)
+            # later: this runs inside the theme's stylesheet change, the window still in the old
+            # theme and without its backdrop
+            self._later(widget)
 
     def release(self, widget: QWidget):
         """Take the glass off ``widget`` again: another theme is on (it is polished again then),
@@ -317,9 +319,9 @@ class PopupGlass(QObject):
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
         p.fillRect(widget.rect(), Qt.GlobalColor.transparent)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        if radius == 0:  # the system's frame meets it: no see-through edge
+            p.fillRect(widget.rect(), QColor(FALLBACK_FILL))
         if image is not None:
-            if radius == 0:  # the system's frame meets it: no see-through edge
-                p.fillRect(widget.rect(), QColor(FALLBACK_FILL))
             p.drawImage(QPoint(0, 0), image)
         else:
             path = QPainterPath()

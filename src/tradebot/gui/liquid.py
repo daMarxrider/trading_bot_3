@@ -105,6 +105,7 @@ class Optics:
     ripple: float = 0.8
     viscosity: float = 0.3  #: slower, shorter ripples as it rises
     frost: float = 0.0  #: 0: clear; up to 1: frosted, for text over a busy background
+    rim: float = 1.0  #: the lit bevel and edge; 0 where a window frame is the edge
     tint: tuple[float, float, float, float] = (6 / 255, 8 / 255, 18 / 255, 0.5)  #: the glass
 
 
@@ -125,6 +126,7 @@ uniform vec2 light;    // the pointer, lens-local device px
 uniform float radius, dpr, refr, bevelDepth, bevelWidth, aber, spec, ripple, visc, pulse;
 uniform float outside;  // what shows outside the rounded corners: 1 the scene, 0 nothing
 uniform float frost;    // 0: clear glass; up to 1: frosted, the scene blurred over ~22 px
+uniform float rim;      // the lit bevel and edge: 1, or 0 where a window frame is the edge
 uniform vec4 tint;
 uniform vec3 trail[12];  // ripples: x, y (lens-local device px), age in s; age < 0: unused
 
@@ -178,18 +180,19 @@ void main() {
     }
     col = mix(col, tint.rgb, tint.a);
     float facing = 0.5 + 0.5 * dot(n, normalize(light - c + 1e-3));
-    col += spec * pow(ed, 2.6) * facing * 0.55;
+    col += rim * spec * pow(ed, 2.6) * facing * 0.55;
     col += spec * 0.07 * exp(-length(light - p) / (170.0 * dpr));
     col += spec * 0.05 * (1.0 - smoothstep(0.0, m * 0.9, p.y));
     col += wv * ripple * 0.03;
-    col = mix(col, vec3(1.0), 0.16 * smoothstep(-1.4 * dpr, 0.0, d));
+    col = mix(col, vec3(1.0), rim * 0.16 * smoothstep(-1.4 * dpr, 0.0, d));
     float a = clamp(-d, 0.0, 1.0);  // premultiplied: the edge fades into what's outside
     gl_FragColor = vec4(mix(bg * outside, col, a), mix(outside, 1.0, a));
 }
 """
 
 UNIFORMS = ("scene", "size", "origin", "texSize", "light", "radius", "dpr", "refr", "bevelDepth",
-            "bevelWidth", "aber", "spec", "ripple", "visc", "pulse", "tint", "outside", "frost")
+            "bevelWidth", "aber", "spec", "ripple", "visc", "pulse", "tint", "outside", "frost",
+            "rim")
 
 
 def gl_available() -> bool:
@@ -250,19 +253,32 @@ def _shadow_tile(radius: float, dpr: float) -> tuple[QImage, int]:
         tile.setDevicePixelRatio(dpr)
         tile.fill(Qt.GlobalColor.transparent)
         p = QPainter(tile)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        grows = range(SHADOW_OUTSIDE, -SHADOW_INSIDE - 1, -SHADOW_STEP)
-        layer = 1 - (1 - SHADOW_ALPHA) ** (1 / len(grows))  # all layers together: SHADOW_ALPHA
-        p.setBrush(QColor(0, 0, 0, max(1, round(layer * 255))))
-        outline = QRectF(SHADOW_OUTSIDE, SHADOW_OUTSIDE, side - 2 * SHADOW_OUTSIDE,
-                         side - 2 * SHADOW_OUTSIDE)
-        for g in grows:
-            p.drawRoundedRect(outline.adjusted(-g, -g, g, g), max(radius + g, 0.0),
-                              max(radius + g, 0.0))
+        inner = side - 2 * SHADOW_OUTSIDE
+        _stack_shadow(p, QRectF(SHADOW_OUTSIDE, SHADOW_OUTSIDE - SHADOW_DROP, inner, inner), radius)
         p.end()
         _SHADOW_TILES[key] = (tile, reach)
     return _SHADOW_TILES[key]
+
+
+def _shadow_layers():
+    grows = range(SHADOW_OUTSIDE, -SHADOW_INSIDE - 1, -SHADOW_STEP)
+    layer = 1 - (1 - SHADOW_ALPHA) ** (1 / len(grows))  # all layers together: SHADOW_ALPHA
+    return grows, QColor(0, 0, 0, max(1, round(layer * 255)))
+
+
+def _stack_shadow(p: QPainter, rect: QRectF, radius: float) -> None:
+    """A panel's shadow as stacked translucent outlines, grown from its dropped outline."""
+    grows, color = _shadow_layers()
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    dropped = rect.translated(0, SHADOW_DROP)
+    for g in grows:
+        r = dropped.adjusted(-g, -g, g, g)
+        if r.width() > 0 and r.height() > 0:
+            p.drawRoundedRect(r, max(radius + g, 0.0), max(radius + g, 0.0))
+    p.restore()
 
 
 def _paint_shadows(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, float]]) -> None:
@@ -283,8 +299,8 @@ def _paint_shadows(p: QPainter, w: float, h: float, panels: list[tuple[QRectF, f
         tile, c = _shadow_tile(radius, dpr)
         out = rect.translated(0, SHADOW_DROP).adjusted(-SHADOW_OUTSIDE, -SHADOW_OUTSIDE,
                                                        SHADOW_OUTSIDE, SHADOW_OUTSIDE)
-        if out.width() < 2 * c or out.height() < 2 * c:  # smaller than the corners
-            q.drawImage(out, tile)
+        if out.width() < 2 * c or out.height() < 2 * c:  # smaller than the tile's corners
+            _stack_shadow(q, rect, radius)
             continue
         side = 2 * c + 1
         src = (0, c, c + 1, side)
@@ -400,7 +416,8 @@ class GlassProgram:
         floats = {"radius": glass.radius, "dpr": glass.dpr, "refr": o.refraction,
                   "bevelDepth": o.bevel_depth, "bevelWidth": o.bevel_width, "aber": o.aberration,
                   "spec": o.specular, "ripple": o.ripple, "visc": o.viscosity,
-                  "pulse": glass.pulse, "outside": glass.outside, "frost": o.frost}
+                  "pulse": glass.pulse, "outside": glass.outside, "frost": o.frost,
+                  "rim": o.rim}
         for name, value in floats.items():
             prog.setUniformValue(loc[name], float(value))
         prog.setUniformValue(loc["tint"], *(float(v) for v in (glass.tint or o.tint)))
