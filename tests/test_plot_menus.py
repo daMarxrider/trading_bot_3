@@ -58,3 +58,49 @@ def test_view_all_from_the_menu_still_works(plot):
     vb.menu.viewAll.trigger()  # the real menu's action, built on demand
     (x0, x1), _ = vb.viewRange()
     assert x0 <= 0 and x1 >= 3
+
+
+def test_a_built_backtest_lab_has_no_plot_menu_or_calendar_yet(tmp_path):
+    """The gain can't quietly go away: building a page with plots and date fields builds neither menus
+    nor calendars."""
+    from pyqtgraph.graphicsItems.ViewBox.ViewBoxMenu import ViewBoxMenu
+
+    from tradebot.gui.common import _Calendar
+    from tradebot.gui.theme import ThemeManager
+    from tradebot.gui.views import BacktestView
+
+    app = QApplication.instance() or QApplication([])
+
+    def built():
+        return sum(isinstance(w, (ViewBoxMenu, _Calendar)) for w in QApplication.allWidgets())
+
+    before = built()
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("dark")
+    lab = BacktestView(None, themes, ["TEST"])
+    lab.show()
+    app.processEvents()
+    try:
+        menus = [item.vb.menu for item in lab.findChildren(pg.PlotWidget) for item in [item.getPlotItem()]]
+        assert menus and all(isinstance(m, LazyViewBoxMenu) and not m.built for m in menus)
+        assert built() == before
+    finally:
+        lab.close()
+        lab.deleteLater()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_without_the_private_pyqtgraph_name_plots_keep_their_own_menus(monkeypatch, caplog):
+    """pyqtgraph isn't pinned: if a version moves the menu class, the app still starts, with eager menus."""
+    from tradebot.gui import plot_menus
+
+    module = plot_menus.importlib.import_module("pyqtgraph.graphicsItems.ViewBox.ViewBox")
+    monkeypatch.delattr(module, "ViewBoxMenu")
+    assert plot_menus.install() is False
+    assert "built with their plots" in caplog.text
+
+    def missing(name):
+        raise ImportError(name)
+
+    monkeypatch.setattr(plot_menus.importlib, "import_module", missing)
+    assert plot_menus.install() is False

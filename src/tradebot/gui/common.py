@@ -405,8 +405,10 @@ class _Calendar(QCalendarWidget):
 
 
 class _DateEdit(QDateEdit):
-    """A date field whose calendar popup is built when it's first needed (a click, a key, or asked for): a
-    calendar is ~56 hidden widgets, and every theme switch restyles each of them (#354)."""
+    """A date field whose calendar popup is built on the first interaction with it (any click
+    or key press in the field, not only one that opens the popup) or a call of
+    :meth:`calendarWidget`: a calendar is ~56 hidden widgets, and every theme switch restyles
+    each of them (#354)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -415,7 +417,8 @@ class _DateEdit(QDateEdit):
     def _ensure_calendar(self) -> None:
         if not self._has_calendar:
             self._has_calendar = True
-            self.setCalendarWidget(_Calendar(self))  # the edit doesn't take ownership: parented to it
+            # the edit doesn't take ownership: the calendar is parented to it
+            self.setCalendarWidget(_Calendar(self))
 
     def calendarWidget(self) -> QCalendarWidget:
         self._ensure_calendar()
