@@ -117,7 +117,7 @@ class CandleFeedTest {
             },
         )
         val http = HttpClient(engine)
-        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime })
+        val market = CachedMarketData(PublicMarketData(BinanceClient(http), YahooClient(http)), clock = { testScheduler.currentTime }, work = EmptyCoroutineContext)
         val closed = (0 until 100).map { bar(it) }
         fun live(i: Int, offset: Long, close: Double) = bar(i, close).copy(time = START + i * HOUR + offset)
         rows = closed + live(100, 30 * 60_000L + 45_000L, close = 1.0)

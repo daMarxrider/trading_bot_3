@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.indicators
 
+import kotlin.concurrent.Volatile
+
 /**
  * Candles, oldest first. [time] is each candle's open time in Unix seconds (null: no timestamps, so the calendar
  * indicators give NaN); [volume] is null or all NaN for symbols without volume data, and the volume indicators then
@@ -196,8 +198,13 @@ object Indicators {
 
     private val byId = builtIn.associateBy { it.id }
 
-    /** Indicators from the user's scripts (Strategies → Scripts), by id. */
-    private val scripts = LinkedHashMap<String, Indicator>()
+    /**
+     * Indicators from the user's scripts (Strategies → Scripts), by id. Copied on every change and read without a
+     * lock: the chart's studies are computed off the main thread while a script may be registered (#359). Scripts
+     * register on the main thread only.
+     */
+    @Volatile
+    private var scripts: Map<String, Indicator> = emptyMap()
 
     /** Built-in ones first, then the scripts'. */
     val all: List<Indicator> get() = builtIn + scripts.values
@@ -215,11 +222,11 @@ object Indicators {
     /** Adds or replaces a script's indicator; built-in names can't be taken. */
     fun register(indicator: Indicator) {
         require(indicator.id !in byId) { "'${indicator.id}' is a built-in indicator; choose another name" }
-        scripts[indicator.id] = indicator
+        scripts = LinkedHashMap(scripts).apply { put(indicator.id, indicator) }
     }
 
     fun unregister(id: String) {
-        scripts.remove(id)
+        scripts = LinkedHashMap(scripts).apply { remove(id) }
     }
 
     fun inCategory(category: Category): List<Indicator> = all.filter { it.category == category }.sortedBy { it.id }
