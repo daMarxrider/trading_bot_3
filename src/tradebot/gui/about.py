@@ -8,6 +8,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from tradebot import __version__
+from tradebot.gui.theme import ThemeManager
 from tradebot.legal import NO_WARRANTY, NOT_AFFILIATED
 
 SOURCE_URL = "https://github.com/daMarxrider/trading_bot_3"
@@ -25,8 +26,11 @@ class AboutDialog(QDialog):
         head.addWidget(title)
         head.addWidget(version)
         head.addStretch()
-        links = QLabel(f"<a href='{LICENCE_URL}'>Licence: GPL-3.0-or-later</a> &nbsp;&nbsp; "
-                       f"<a href='{SOURCE_URL}'>Source code</a> &nbsp;&nbsp; "
+        # links in the theme's accent, as on the sync page: Qt's own link blue is unreadable on the dark themes
+        theme = ThemeManager.active.current if ThemeManager.active is not None else None
+        style = f" style='color:{theme.accent}'" if theme is not None else ""
+        links = QLabel(f"<a href='{LICENCE_URL}'{style}>Licence: GPL-3.0-or-later</a> &nbsp;&nbsp; "
+                       f"<a href='{SOURCE_URL}'{style}>Source code</a> &nbsp;&nbsp; "
                        "Licences of the bundled libraries: THIRD_PARTY_NOTICES.txt next to the program",
                        textFormat=Qt.TextFormat.RichText, openExternalLinks=True, wordWrap=True)
         close = QPushButton("Close", objectName="Primary")
@@ -44,3 +48,16 @@ class AboutDialog(QDialog):
         lay.addWidget(links)
         lay.addWidget(rule)
         lay.addLayout(foot)
+
+    def _fit_height(self) -> None:
+        # A top-level window takes its height from the layout's size hint, which wraps the labels at a different
+        # width than the dialog ends up with, so the last disclaimer came out clipped. Ask at the real width.
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_height()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_height()

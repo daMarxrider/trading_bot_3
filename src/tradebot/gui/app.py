@@ -122,8 +122,9 @@ class MainWindow(QMainWindow):
         brand = QLabel("tradebot")
         brand.setObjectName("Brand")
         head.addWidget(brand)
-        version = QLabel(f"v{__version__}")
+        version = QLabel(f"v{__version__.split('+')[0]}")  # the tag only: a checkout's "+3.dirty" won't fit here
         version.setObjectName("Muted")
+        version.setToolTip(f"tradebot {__version__}")
         head.addWidget(version)
         head.addStretch()
         side.addLayout(head)
