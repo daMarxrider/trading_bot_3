@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.theme
 
+import kotlin.math.pow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -89,10 +90,19 @@ const val SCREEN_VEIL = 0.5f
  * The tint of a panel's glass (desktop `Optics.tint`): dark enough that muted text stays at 4.5:1 at a light's
  * centre with the shader's glow and sheen ([GLASS_HIGHLIGHT]) added on top.
  */
-val GLASS_TINT = Color(6, 8, 18).copy(alpha = 0.6f)
+val GLASS_TINT = Color(6, 8, 18).copy(alpha = 0.65f)
 
-/** The most the shader adds over a panel's inside: the glow under the finger and the sheen at the top. */
-const val GLASS_HIGHLIGHT = 0.8f * (0.07f + 0.05f)
+/** How wide a panel's lit bevel is at most: text sits at least [TEXT_INSET_DP] in, past most of it. */
+const val BEVEL_MAX_DP = 24f
+
+/** The least a panel's text sits from its edge. */
+const val TEXT_INSET_DP = 16f
+
+/**
+ * The most the shader adds where text is: the glow under the finger, the sheen at the top, and the
+ * bevel's light [TEXT_INSET_DP] in from the edge.
+ */
+val GLASS_HIGHLIGHT = 0.8f * (0.07f + 0.05f + 0.55f * (1f - TEXT_INSET_DP / BEVEL_MAX_DP).pow(2.6f))
 
 /** Ripples alive at once, how long one lasts, and how far a finger moves before the next one. */
 const val TRAIL = 6

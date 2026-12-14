@@ -96,7 +96,7 @@ half4 main(float2 p) {
     float2 n = normalize(float2(sdRound(p + e.xy, h, r) - sdRound(p - e.xy, h, r),
                                 sdRound(p + e.yx, h, r) - sdRound(p - e.yx, h, r)) + 1e-5);
     float m = min(min(h.x, h.y), 150.0 * dpr);
-    float bw = max($BEVEL_WIDTH * m, 6.0 * dpr);
+    float bw = clamp($BEVEL_WIDTH * m, 6.0 * dpr, $BEVEL_MAX_DP * dpr);
     float ed = 1.0 - clamp(-d / bw, 0.0, 1.0);
     float2 off = -n * ed * ed * $BEVEL_DEPTH * m + (h - p) * $REFRACTION;
     float wave = 0.0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solid
 import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -357,7 +358,7 @@ fun ChartPage(
                     Text(
                         "Not updated: ${error!!}",
                         Modifier.align(Alignment.TopStart).padding(horizontal = 16.dp).clip(RoundedCornerShape(6.dp))
-                            .background(LocalTradebotColors.current.surfaceTop).padding(horizontal = 8.dp, vertical = 4.dp),
+                            .background(LocalTradebotColors.current.solid(LocalTradebotColors.current.surfaceTop)).padding(horizontal = 8.dp, vertical = 4.dp),
                         color = LocalTradebotColors.current.text,
                         style = LocalTradebotType.current.label,
                         maxLines = 2,

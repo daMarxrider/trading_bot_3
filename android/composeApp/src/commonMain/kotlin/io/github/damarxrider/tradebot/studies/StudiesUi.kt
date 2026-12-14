@@ -463,7 +463,7 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, ch
         }
         message?.let { text ->
             androidx.compose.runtime.LaunchedEffect(text) { kotlinx.coroutines.delay(4000); message = null }
-            Text(text, Modifier.fillMaxWidth().background(colors.surfaceTop).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
+            Text(text, Modifier.fillMaxWidth().background(colors.solid(colors.surfaceTop)).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
         }
     }
 }
