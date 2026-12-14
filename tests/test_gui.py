@@ -166,6 +166,138 @@ def test_date_range_widget(app):
     assert dr.range() == (None, None)
 
 
+def test_date_calendar_is_built_when_the_popup_opens(app):
+    """The calendar popup (~56 widgets each, restyled on every theme switch) waits for its first use (#354),
+    and it's still the app's calendar: dark-theme-proof month arrows, opening on this month."""
+    from PyQt6.QtCore import QDate, QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QToolButton
+
+    from tradebot.gui.common import DateRange, _Calendar
+
+    dates = DateRange()
+    dates.resize(400, 40)
+    dates.show()
+    app.processEvents()
+    edit = dates.start
+    assert not edit.findChildren(_Calendar)  # nothing built yet
+    QTest.mouseClick(edit, Qt.MouseButton.LeftButton, pos=QPoint(edit.width() - 8, edit.height() // 2))  # the arrow
+    calendar = edit.calendarWidget()
+    assert isinstance(calendar, _Calendar) and calendar.isVisible()
+    assert calendar.findChild(QToolButton, "qt_calendar_prevmonth").text() == "‹"
+    assert calendar.yearShown() == QDate.currentDate().year()  # an unset field opens on today, not 1970
+    calendar.hide()
+    dates.close()
+
+
+def _family_and_px(widget) -> tuple[str, int]:
+    """The font a widget is drawn with: Qt resolves it when the widget is polished (shown)."""
+    QApplication.processEvents()
+    return widget.font().families()[0], widget.font().pixelSize()
+
+
+def test_widgets_get_the_theme_font_without_a_style_rule(app, tmp_path):
+    """The theme's family at 13 px reaches every widget through the class font, not a ``* { font }``
+    rule (#354): widgets that existed before, ones made after, and both again on a switch to a theme
+    with another family (Graphite's Plex to Glass's Inter)."""
+    from PyQt6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+
+    from tradebot.gui.theme import WIDGET_FONT_PX
+
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QWidget()
+    QVBoxLayout(window).addWidget(before := QLabel("before"))
+    window.show()
+    themes.apply("graphite")
+    window.layout().addWidget(after := QPushButton("after"))
+    assert BUILTIN["graphite"].font.startswith("'IBM Plex Sans'")
+    assert _family_and_px(before) == _family_and_px(after) == ("IBM Plex Sans", WIDGET_FONT_PX)
+    themes.apply("glass")
+    assert BUILTIN["glass"].font.startswith("Inter")
+    assert _family_and_px(before) == _family_and_px(after) == ("Inter", WIDGET_FONT_PX)
+    themes.apply("graphite")
+    assert _family_and_px(before) == ("IBM Plex Sans", WIDGET_FONT_PX)
+    window.close()
+    window.deleteLater()
+
+
+def test_a_system_theme_change_gets_the_theme_fonts_back(app, tmp_path):
+    """When the system's theme or fonts change at runtime (GNOME going dark in the evening), Qt may
+    rebuild its class fonts from the platform: the main window sets the theme's fonts again."""
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QFont
+    from PyQt6.QtWidgets import QLabel, QMainWindow
+
+    from tradebot.gui.app import THEME_CHANGE, MainWindow
+    from tradebot.gui.theme import WIDGET_FONT_PX
+
+    from .conftest import wait_for
+
+    class BareWindow(MainWindow):  # only the event handling: no pages, data or network
+        def __init__(self, themes):
+            QMainWindow.__init__(self)
+            self.themes = themes
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("graphite")
+    window = BareWindow(themes)
+    window.setCentralWidget(label := QLabel("x"))
+    window.show()
+    theme_font = ("IBM Plex Sans", WIDGET_FONT_PX)
+    assert _family_and_px(label) == theme_font
+
+    # Qt resets the fonts to the platform's: the new application font reaches the window
+    platform = QFont("Sans Serif", 10)
+    QApplication.setFont(platform)
+    QApplication.setFont(platform, "QWidget")
+    assert label.font().families()[0] == "Sans Serif"  # before the deferred refresh has run
+    assert wait_for(lambda: _family_and_px(label) == theme_font, 2000)
+    assert QApplication.font("QWidget").pixelSize() == WIDGET_FONT_PX
+
+    # the system's theme changed: a refresh is queued (whatever Qt rebuilt by then gets fixed)
+    refreshed = []
+    themes.refresh_fonts = lambda: refreshed.append(True)
+    QApplication.sendEvent(window, QEvent(THEME_CHANGE))
+    assert wait_for(lambda: refreshed, 2000)
+    window.close()
+    window.deleteLater()
+
+
+def test_only_the_active_theme_manager_restores_fonts(app, tmp_path):
+    """Two windows with their own managers (or one left over from an earlier test) don't take
+    turns putting their theme's fonts back: only the manager that styled the app last does."""
+    from PyQt6.QtWidgets import QLabel, QMainWindow
+
+    from tradebot.gui.app import MainWindow
+    from tradebot.gui.theme import WIDGET_FONT_PX
+
+    from .conftest import wait_for
+
+    class BareWindow(MainWindow):  # only the event handling: no pages, data or network
+        def __init__(self, themes):
+            QMainWindow.__init__(self)
+            self.themes = themes
+
+    old, new = ThemeManager(user_dir=tmp_path), ThemeManager(user_dir=tmp_path)
+    windows = [BareWindow(old), BareWindow(new)]
+    old.apply("graphite")
+    new.apply("glass")
+    for window in windows:
+        window.setCentralWidget(QLabel("x"))
+        window.show()
+    label = windows[0].centralWidget()
+    inter = ("Inter", WIDGET_FONT_PX)
+    assert wait_for(lambda: _family_and_px(label) == inter, 2000)
+    old.refresh_fonts()  # the inactive manager leaves the fonts alone
+    assert QApplication.font("QWidget").families()[0] == "Inter"
+    for _ in range(5):  # and nothing snaps back over a few rounds of queued refreshes
+        assert _family_and_px(label) == inter
+    for window in windows:
+        window.close()
+        window.deleteLater()
+    ThemeManager(user_dir=tmp_path).apply("graphite")
+
+
 def test_chart_and_lab_request_a_candle_count_or_the_date_range(app, tmp_path):
     from PyQt6.QtCore import QDate
 

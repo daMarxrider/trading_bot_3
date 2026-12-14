@@ -46,9 +46,12 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.gui.icons import icon, pixmap
+from tradebot.gui.plot_menus import install as install_lazy_plot_menus
 from tradebot.gui.symbol_cell import SymbolDelegate
 from tradebot.names import NAMES
 from tradebot.symbols import SymbolSearch, share_class
+
+install_lazy_plot_menus()  # every page with a plot imports this module first (#354)
 
 
 class _Signals(QObject):
@@ -401,6 +404,35 @@ class _Calendar(QCalendarWidget):
             self.setCurrentPage(today.year(), today.month())
 
 
+class _DateEdit(QDateEdit):
+    """A date field whose calendar popup is built on the first interaction with it (any click
+    or key press in the field, not only one that opens the popup) or a call of
+    :meth:`calendarWidget`: a calendar is ~56 hidden widgets, and every theme switch restyles
+    each of them (#354)."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._has_calendar = False
+
+    def _ensure_calendar(self) -> None:
+        if not self._has_calendar:
+            self._has_calendar = True
+            # the edit doesn't take ownership: the calendar is parented to it
+            self.setCalendarWidget(_Calendar(self))
+
+    def calendarWidget(self) -> QCalendarWidget:
+        self._ensure_calendar()
+        return super().calendarWidget()
+
+    def mousePressEvent(self, event):
+        self._ensure_calendar()  # before Qt opens the popup with a plain calendar of its own
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event):
+        self._ensure_calendar()  # F4 / Alt+Down open the popup too
+        super().keyPressEvent(event)
+
+
 class DateRange(QWidget):
     """Optional From/To dates as an alternative to a candle count.
 
@@ -420,11 +452,10 @@ class DateRange(QWidget):
 
     @staticmethod
     def _edit(unset_text: str, tip: str) -> QDateEdit:
-        edit = QDateEdit(calendarPopup=True, displayFormat="yyyy-MM-dd", toolTip=tip)
+        edit = _DateEdit(calendarPopup=True, displayFormat="yyyy-MM-dd", toolTip=tip)
         edit.setMinimumWidth(96)  # not the font-dependent size hint: a wide font must not widen the side panels
         edit.setMinimumDate(QDate(1970, 1, 1))
         edit.setSpecialValueText(unset_text)  # shown while the date sits at the minimum, i.e. unset
-        edit.setCalendarWidget(_Calendar(edit))  # the edit doesn't take ownership: parent it so it outlives Python's ref
         edit.setDate(edit.minimumDate())
         return edit
 

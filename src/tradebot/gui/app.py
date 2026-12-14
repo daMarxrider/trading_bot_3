@@ -9,7 +9,7 @@ import os
 import sys
 from functools import partial
 
-from PyQt6.QtCore import QSize, Qt, QTimer
+from PyQt6.QtCore import QEvent, QSize, Qt, QTimer
 from PyQt6.QtGui import QGuiApplication, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
@@ -57,6 +57,13 @@ from tradebot.gui.symbol_dialog import SymbolContext
 from tradebot.symbols import disk_symbol_search, symbol_name, yahoo_search
 
 log = logging.getLogger(__name__)
+
+THEME_CHANGE = QEvent.Type(210)  #: QEvent::ThemeChange, which PyQt6 doesn't name
+#: a system theme change, or a new application font reaching the window (Qt hands
+#: ApplicationFontChange to event() only; changeEvent sees it as the window's FontChange) (#354).
+#: StyleChange in case Qt turns a theme change into one. None of them loops: set_fonts
+#: changes nothing when the fonts are already right.
+SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange, QEvent.Type.StyleChange)
 
 
 class MainWindow(QMainWindow):
@@ -342,6 +349,14 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_blur()  # the native window only exists once shown
+
+    def changeEvent(self, event):
+        """A system theme or font change (e.g. GNOME's dark mode in the evening) gets the theme's
+        fonts back. Here rather than in an app-wide event filter, which would run Python for every
+        event (#353). Deferred, so it runs after Qt has finished its own update."""
+        super().changeEvent(event)
+        if event.type() in SYSTEM_LOOK_CHANGES:
+            QTimer.singleShot(0, self.themes.refresh_fonts)
 
     def _sync_blur(self):
         """Blur behind the window while the Glass theme is on; other themes stay opaque. Falls back to the
