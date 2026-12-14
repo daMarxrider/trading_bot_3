@@ -122,6 +122,8 @@ half4 main(float2 p) {
     col += $SPECULAR * 0.05 * (1.0 - smoothstep(0.0, m * 0.9, p.y));
     col += wave * $RIPPLE * 0.03;
     col = mix(col, half3(1.0), 0.16 * smoothstep(-1.4 * dpr, 0.0, d));
+    // less than a step of noise: the slow fades show no bands (#376)
+    col += (fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
     float a = clamp(0.5 - d, 0.0, 1.0);
     return half4(col * a, a);
 }

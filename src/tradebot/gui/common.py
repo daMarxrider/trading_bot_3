@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.plot_menus import install as install_lazy_plot_menus
 from tradebot.gui.symbol_cell import SymbolDelegate
+from tradebot.gui.theme import figures_font
 from tradebot.names import NAMES
 from tradebot.symbols import SymbolSearch, share_class
 
@@ -151,6 +152,8 @@ class DataFrameModel(QAbstractTableModel):
             return self.colors(col, value)
         if role == Qt.ItemDataRole.TextAlignmentRole and not isinstance(value, str):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.FontRole and not isinstance(value, str):
+            return figures_font()  # None: the table's own
         if role == Qt.ItemDataRole.UserRole:
             return value
         if role == Qt.ItemDataRole.ToolTipRole and self.row_tips:

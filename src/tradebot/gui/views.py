@@ -94,7 +94,7 @@ from tradebot.gui.symbol_cell import (
     request_names,
     symbol_tip,
 )
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import GLASS_VIEW, ThemeManager, qcolor
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
 from tradebot.symbols import SymbolSearch
 
@@ -1609,7 +1609,7 @@ class BacktestView(QWidget):
 
     def _style(self, t):
         self.plot.setBackground(None if t.glass else qcolor(t.panel))
-        self.plot.setStyleSheet("background: transparent;" if t.glass else "")
+        self.plot.setStyleSheet(GLASS_VIEW if t.glass else "")
         for name in ("left", "bottom"):
             self.plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
             self.plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

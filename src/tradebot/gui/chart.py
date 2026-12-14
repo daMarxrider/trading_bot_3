@@ -76,7 +76,7 @@ from tradebot.gui.depth import DepthPanel
 from tradebot.gui.sidebar import ChartSidebar
 from tradebot.gui.style_dialog import StyleDialog
 from tradebot.gui.symbol_dialog import forward_key
-from tradebot.gui.theme import Theme, ThemeManager, qcolor, resolve_color
+from tradebot.gui.theme import GLASS_VIEW, Theme, ThemeManager, qcolor, resolve_color
 from tradebot.gui.touch import PlotTouchHandler, TouchController
 from tradebot.gui.watchlists import WatchlistPanel
 from tradebot.indicators import INDICATORS, Style
@@ -1572,7 +1572,7 @@ class ChartView(QWidget):
     def _style(self, t: Theme):
         bg = None if t.glass else t.panel
         self.canvas.setBackground(qcolor(bg) if bg else None)
-        self.canvas.setStyleSheet("background: transparent;" if t.glass else "")
+        self.canvas.setStyleSheet(GLASS_VIEW if t.glass else "")
         for plot in [self.price, *self.panes]:
             for name in ("left", "right", "bottom"):
                 ax = plot.getAxis(name)

@@ -49,6 +49,7 @@ from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
 from tradebot.gui import blur, motion
 from tradebot.gui.liquid import LiquidController
+from tradebot.gui.vibrancy import Shadows
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
 from tradebot.gui.touch import has_touchscreen
 from tradebot.gui.updates import UpdateBanner, check_enabled
@@ -232,6 +233,10 @@ class MainWindow(QMainWindow):
         self.liquid.note.connect(lambda text: self.statusBar().showMessage(text, 15000))
         self.stack.currentChanged.connect(lambda _: self.liquid.rescan())
         self.chart.grid_changed.connect(self.liquid.rescan)  # new charts go under the glass
+        # Rune Vibrancy's shadows under the cards (#376), found the same way
+        self.shadows = Shadows(root, themes)
+        self.stack.currentChanged.connect(lambda _: self.shadows.rescan())
+        self.chart.grid_changed.connect(self.shadows.rescan)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
