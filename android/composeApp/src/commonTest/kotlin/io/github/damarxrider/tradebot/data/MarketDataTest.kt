@@ -27,6 +27,13 @@ private const val YAHOO_CHART = """{"chart":{"result":[{
   "indicators":{"quote":[{"open":[10.0,null,12.0],"high":[11.0,null,13.0],"low":[9.0,null,11.5],
     "close":[10.5,null,12.5],"volume":[100,null,null]}]}}],"error":null}}"""
 
+/** A Yahoo chart answer of [times] (seconds), the last of them the live row; [meta] is extra meta fields. */
+private fun yahooRows(meta: String, vararg times: Long): String {
+    val ones = times.joinToString(",") { "1.0" }
+    return """{"chart":{"result":[{"meta":{$meta"regularMarketTime":${times.last()}},"timestamp":[${times.joinToString(",")}],
+      "indicators":{"quote":[{"open":[$ones],"high":[$ones],"low":[$ones],"close":[$ones],"volume":[$ones]}]}}],"error":null}}"""
+}
+
 /** Records every request and answers from [routes] by the first matching path fragment; unknown paths get 404. */
 private class FakeApi(vararg routes: Pair<String, Pair<HttpStatusCode, String>>) {
     val requests = mutableListOf<HttpRequestData>()
@@ -100,6 +107,25 @@ class YahooClientTest {
         val url = api.requests.single().url
         assertEquals("/v8/finance/chart/AAPL", url.encodedPath)
         assertEquals("1d", url.parameters["interval"])
+    }
+
+    @Test
+    fun aFuturesWeekStartsOnSundayEveningNewYork() = runTest {
+        // GC=F, 1wk (seen 2026-12-14): weeks stamped Monday 05:00 UTC, the live row Monday 00:23 UTC = Sunday evening
+        val chart = { type: String -> yahooRows("\"instrumentType\":\"$type\",\"gmtoffset\":-18000,", 1796619600, 1797207795) }
+        val futures = YahooClient(FakeApi("chart" to (HttpStatusCode.OK to chart("FUTURE"))).client).candles("GC=F", Timeframe.W1)
+        assertEquals(listOf(1796619600_000L, 1797224400_000L), futures.map { it.time })
+        // elsewhere a Sunday row stays in the week that ends with it
+        val stock = YahooClient(FakeApi("chart" to (HttpStatusCode.OK to chart("EQUITY"))).client).candles("X", Timeframe.W1)
+        assertEquals(listOf(1796619600_000L), stock.map { it.time })
+    }
+
+    @Test
+    fun withoutAnExchangeOffsetTheLiveRowCountsDays() = runTest {
+        // no gmtoffset: whole days from the previous bar, not exchange days at UTC
+        val chart = yahooRows("", 1796860800, 1796947200, 1797205140)
+        val candles = YahooClient(FakeApi("chart" to (HttpStatusCode.OK to chart)).client).candles("EURUSD=X", Timeframe.D1)
+        assertEquals(1797120000_000L, candles.last().time) // Sunday, counted; at offset 0 it would be Monday
     }
 
     @Test

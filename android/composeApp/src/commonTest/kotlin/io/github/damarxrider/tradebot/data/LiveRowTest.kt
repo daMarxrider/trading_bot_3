@@ -57,6 +57,24 @@ class LiveRowTest {
     }
 
     @Test
+    fun aSundayAfterAThursdayIsItsOwnDay() {
+        // 2222.SR (Riyadh, +3 h) trades Sunday to Thursday: a window of Sunday to Thursday, then Sunday's live row
+        val days = (5 downTo 1).map { c(friday - it * day + 7 * hour) }
+        val sunday = c(friday + 2 * day + 12 * hour + 17 * 60_000L, close = 2.0)
+        val bars = foldLiveRow(days + sunday, day, exchangeOffset = 3 * hour)
+        assertEquals(friday + 2 * day + 7 * hour, bars.last().time)
+        assertEquals(6, bars.size)
+        // Monday to Thursday only, as the 5d range gives on a Sunday
+        assertEquals(friday + 2 * day + 7 * hour, foldLiveRow(days.drop(1) + sunday, day, exchangeOffset = 3 * hour).last().time)
+    }
+
+    @Test
+    fun withoutAnOffsetTheSpansAreCounted() {
+        val live = c(friday + 2 * day + 23 * hour, close = 2.0)
+        assertEquals(friday + 2 * day, foldLiveRow(week(0, live), day, exchangeOffset = null).last().time)
+    }
+
+    @Test
     fun cryptoKeepsItsWeekendBars() {
         val days = (0 until 9).map { c(friday - 8 * day + it * day) } // every day, Saturdays and Sundays too
         val saturday = c(friday + day + 10 * hour, close = 2.0)
