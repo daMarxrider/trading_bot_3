@@ -302,7 +302,6 @@ QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:
     background: {selection}; color: {text}; }}
 QToolTip {{ background: transparent; border: none; padding: 5px 9px; }}
 QDialog, QDialog#SymbolDialog, QDialog#StudyDialog {{ background: transparent; border: none; }}
-QCalendarWidget QWidget {{ background: transparent; alternate-background-color: transparent; }}
 QFrame[lensed="true"] QTableView, QFrame[lensed="true"] QListWidget {{
     background: transparent; border-color: transparent; }}
 QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}

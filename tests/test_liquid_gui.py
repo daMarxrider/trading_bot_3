@@ -447,3 +447,61 @@ def test_popups_lose_the_glass_with_the_theme(app, tmp_path):
     assert not later.property("liquidPopup")
     dialog.close()
     later.close()
+
+
+@pytest.mark.parametrize(
+    "order", [("graphite", "liquid", "graphite"), ("liquid", "graphite", "liquid")])
+def test_switching_theme_after_a_combo_list_was_open(app, tmp_path, order):
+    """A combo box's list is a window Qt makes itself: taking its native window down must not
+    go through QWidget.destroy(), which PyQt refuses there; that aborted the app (#373)."""
+    from PyQt6.QtWidgets import QComboBox, QDateEdit
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply(order[0])
+    window = QWidget()
+    combo = QComboBox(window)
+    combo.addItems(["Graphite", "Liquid"])
+    date = QDateEdit(window, calendarPopup=True)
+    date.move(0, 40)
+    window.show()
+    for picker in (combo, date):
+        picker.showPopup() if picker is combo else date.calendarWidget().window().show()
+        app.processEvents()
+        combo.hidePopup()
+        date.calendarWidget().window().hide()
+        app.processEvents()
+    for key in order[1:]:
+        themes.apply(key)  # adopts or releases both lists: no abort, no exception
+        app.processEvents()
+    combo.showPopup()
+    app.processEvents()
+    view = combo.view().window()
+    liquid_now = themes.current.liquid
+    assert bool(view.property("liquidPopup")) is liquid_now
+    assert view.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground) is liquid_now
+    combo.hidePopup()
+    themes.apply("graphite")
+    window.close()
+
+
+def test_a_dialog_open_as_liquid_comes_on_gets_its_glass(app, tmp_path):
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QDialog
+
+    from tradebot.gui import liquid_popups
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("graphite")
+    dialog = QDialog()
+    dialog.resize(220, 140)
+    dialog.show()
+    app.processEvents()
+    themes.apply("liquid")
+    app.processEvents()
+    glass = app.findChild(liquid_popups.PopupGlass)
+    assert dialog.property("liquidPopup") == "dialog"
+    assert sip.unwrapinstance(dialog) in glass._glass  # rendered now, not on its next move
+    if liquid.gl_available():
+        assert glass._glass[sip.unwrapinstance(dialog)][1] is not None  # glass, not the plain fill
+    dialog.close()
+    themes.apply("graphite")

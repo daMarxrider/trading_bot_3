@@ -78,11 +78,13 @@ def popup_radius(widget: QWidget, kind: str) -> float:
     return DIALOG_RADIUS if frameless else 0.0
 
 
-def popup_optics(kind: str) -> liquid.Optics:
-    """Popup glass: darker than a panel's, for reading, and still (no ripples, no swell)."""
+def popup_optics(kind: str, square: bool = False) -> liquid.Optics:
+    """Popup glass: darker than a panel's, for reading, and still (no ripples, no swell). A
+    ``square`` one (a dialog in the system's frame) has no bevel: its edges are the frame's."""
     base = liquid.Optics()
     alpha = DIALOG_TINT if kind == "dialog" else MENU_TINT
-    return replace(base, ripple=0.0, frost=POPUP_FROST, tint=(*base.tint[:3], alpha))
+    optics = replace(base, ripple=0.0, frost=POPUP_FROST, tint=(*base.tint[:3], alpha))
+    return replace(optics, bevel_depth=0.0, aberration=0.0) if square else optics
 
 
 class GlassRenderer:
@@ -149,8 +151,11 @@ def _set_translucent(widget: QWidget, on: bool):
     widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, on)
     if not on:  # set along with translucency, and left set by Qt when it's turned off
         widget.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, False)
-    if created and not widget.isVisible():
-        widget.destroy()  # its native window keeps the old format: made again when shown
+    handle = widget.windowHandle()
+    if created and handle is not None and not widget.isVisible():
+        # its native window keeps the old format: made again when shown. (QWidget.destroy() is
+        # protected, and PyQt refuses it on the popups Qt makes itself: a combo box's list)
+        handle.destroy()
 
 
 class PopupGlass(QObject):
@@ -179,6 +184,8 @@ class PopupGlass(QObject):
             widget.setProperty(_MADE_CLEAR, True)
             _set_translucent(widget, True)
         widget.installEventFilter(self)
+        if widget.isVisible():  # open as the theme changed: no Show to come
+            self._refresh(widget)
 
     def release(self, widget: QWidget):
         """Take the glass off ``widget`` again: another theme is on (it is polished again then),
@@ -249,7 +256,7 @@ class PopupGlass(QObject):
         scene = self._behind(widget, margin, dpr)
         size = QSize(round(widget.width() * dpr), round(widget.height() * dpr))
         pointer = widget.mapFromGlobal(QPointF(QCursor.pos()))
-        optics = popup_optics(kind)
+        optics = popup_optics(kind, square=popup_radius(widget, kind) == 0)
         glass = liquid.Glass(size=(size.width(), size.height()),
                              origin=(margin * dpr, margin * dpr),
                              tex_size=(scene.width(), scene.height()),
@@ -271,7 +278,11 @@ class PopupGlass(QObject):
         image.setDevicePixelRatio(dpr)
         p = QPainter(image)
         liquid.paint_backdrop(p, area.width(), area.height(), [])
-        below = self._window_below(widget, area)
+        # on Wayland an app doesn't know where its windows are: a dialog would frost the main
+        # window's top left wherever it sits, so it frosts the lights alone (#373)
+        wayland = QGuiApplication.platformName().startswith("wayland")
+        placed = not (wayland and popup_kind(widget) == "dialog")
+        below = self._window_below(widget, area) if placed else None
         if below is not None:
             top_left = below.mapToGlobal(QPoint(0, 0))
             local = area.translated(-top_left).intersected(below.rect())
@@ -307,6 +318,8 @@ class PopupGlass(QObject):
         p.fillRect(widget.rect(), Qt.GlobalColor.transparent)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         if image is not None:
+            if radius == 0:  # the system's frame meets it: no see-through edge
+                p.fillRect(widget.rect(), QColor(FALLBACK_FILL))
             p.drawImage(QPoint(0, 0), image)
         else:
             path = QPainterPath()
@@ -331,11 +344,14 @@ class LiquidStyle(QProxyStyle):
         glass on the popups, or takes it off."""
         result = super().polish(target)
         if isinstance(target, QWidget):
-            theme = self.glass._theme()
-            if theme is not None and theme.liquid:
-                self.glass.adopt(target)
-            else:
-                self.glass.release(target)
+            try:  # an exception here would abort the app
+                theme = self.glass._theme()
+                if theme is not None and theme.liquid:
+                    self.glass.adopt(target)
+                else:
+                    self.glass.release(target)
+            except Exception:
+                log.exception("popup glass: %s", type(target).__name__)
         return result
 
 
@@ -364,7 +380,5 @@ def install(theme) -> PopupGlass | None:
     key = app.property(_STYLE_KEY) or "fusion"
     glass = PopupGlass(theme)
     glass.setParent(app)
-    app.setStyle(LiquidStyle(key, glass))
-    for widget in app.topLevelWidgets():  # windows that were already polished
-        glass.adopt(widget)
+    app.setStyle(LiquidStyle(key, glass))  # polishes every widget again, adopting the popups
     return glass
