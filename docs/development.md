@@ -58,13 +58,18 @@ platform, so they never touch your real menu. The icons come from one source ima
 
 ## Continuous integration
 
-* `tests.yml`: runs on every pull request and on pushes to `main`. The Linux job (`pytest`, Python 3.14, offscreen Qt) is a
-  **required check** for merging; `pytest-os` runs the same suite on Windows and macOS. Slow tests run only on PRs
-  labelled `slow tests`.
+* `tests.yml`: runs on every pull request: `pytest` (Linux, Python 3.14, offscreen Qt) and `pytest-os`, the same suite
+  on Windows and macOS. All three (`pytest`, `pytest (windows-latest)`, `pytest (macos-latest)`) are **required
+  checks** for merging. Slow tests run only on PRs
+  labelled `slow tests`. CI runs pytest in parallel (`pytest-xdist`, `-n auto --dist loadfile`: each test module stays in
+  one worker); run it single-process locally. There is no second run on the push to `main`: a branch must be up to date
+  before it merges, so the PR's run already tested the tree that lands.
 * `docs.yml`: checks the documentation, see below.
 * `tag.yml`: tags every merge into `main` with the next version.
-* `release.yml`: after the tests pass, builds the standalone binaries with PyInstaller (`packaging/tradebot.spec`) and
-  publishes them on the GitHub Release of a `v*` tag. The Linux tarball also holds `install.sh` and the Windows zip `install.ps1`; the smoke tests
+* `release.yml`: once the tests have passed, builds the standalone binaries with PyInstaller (`packaging/tradebot.spec`) and
+  publishes them on the GitHub Release of a `v*` tag. For a tag it first looks for the green `tests` run of the merged PR
+  whose head has the tagged commit's tree and only runs `tests.yml` itself when there is none (a manual run from a
+  branch, a tag pushed by hand). The Linux tarball also holds `install.sh` and the Windows zip `install.ps1`; the smoke tests
   install and remove the launcher entry on each OS (Linux: also `desktop-file-validate` and `appstreamcli`; macOS: the
   copied bundle must still pass `codesign --verify`).
   On a tag it first stamps `__version__` in `src/tradebot/__init__.py` with the tag's version (the file in the repo is

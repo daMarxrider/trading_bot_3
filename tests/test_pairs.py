@@ -291,7 +291,7 @@ class StubData:
 
 
 def stub_broker(data, fail_on=None):
-    from tradebot.brokers.base import BaseBroker
+    from tradebot.brokers.base import BROKERS, BaseBroker
     from tradebot.core.models import Order, OrderStatus, OrderType, Ticker
 
     class Stub(BaseBroker):
@@ -316,6 +316,9 @@ def stub_broker(data, fail_on=None):
         def get_balance(self):
             return {}
 
+    # defining a broker registers it; the tests use the instance, so keep it out of the broker list later tests
+    # see (the Portfolio page's broker checkboxes grew wider than a 1024 px window, #361)
+    BROKERS.unregister(Stub.name)
     return Stub()
 
 
