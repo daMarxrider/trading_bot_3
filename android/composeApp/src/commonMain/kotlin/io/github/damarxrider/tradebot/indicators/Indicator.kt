@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+@file:OptIn(ExperimentalAtomicApi::class)
+
 package io.github.damarxrider.tradebot.indicators
+
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * Candles, oldest first. [time] is each candle's open time in Unix seconds (null: no timestamps, so the calendar
@@ -196,8 +201,20 @@ object Indicators {
 
     private val byId = builtIn.associateBy { it.id }
 
-    /** Indicators from the user's scripts (Strategies → Scripts), by id. */
-    private val scripts = LinkedHashMap<String, Indicator>()
+    /**
+     * Indicators from the user's scripts (Strategies → Scripts), by id. Copied on every change and swapped in atomically,
+     * so reads need no lock: the chart's studies are computed off the main thread (#359), and the background alert
+     * worker registers scripts too (ScriptStore.ensureLoaded), so two changes may race; neither is lost.
+     */
+    private val registry = AtomicReference<Map<String, Indicator>>(emptyMap())
+    private val scripts: Map<String, Indicator> get() = registry.load()
+
+    private inline fun change(edit: (MutableMap<String, Indicator>) -> Unit) {
+        while (true) {
+            val old = registry.load()
+            if (registry.compareAndSet(old, LinkedHashMap(old).also(edit))) return
+        }
+    }
 
     /** Built-in ones first, then the scripts'. */
     val all: List<Indicator> get() = builtIn + scripts.values
@@ -215,11 +232,11 @@ object Indicators {
     /** Adds or replaces a script's indicator; built-in names can't be taken. */
     fun register(indicator: Indicator) {
         require(indicator.id !in byId) { "'${indicator.id}' is a built-in indicator; choose another name" }
-        scripts[indicator.id] = indicator
+        change { it[indicator.id] = indicator }
     }
 
     fun unregister(id: String) {
-        scripts.remove(id)
+        change { it.remove(id) }
     }
 
     fun inCategory(category: Category): List<Indicator> = all.filter { it.category == category }.sortedBy { it.id }
