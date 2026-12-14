@@ -20,6 +20,7 @@ from PyQt6.QtCore import QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QFont,
     QFontDatabase,
+    QFontMetrics,
     QKeySequence,
     QPainter,
     QShortcut,
@@ -147,10 +148,10 @@ class _LineNumbers(QWidget):
 class CodeEdit(QPlainTextEdit):
     def __init__(self, theme: Theme, parent=None):
         super().__init__(parent)
+        # the text is in the app's widget font; the tab stops stay as wide as in the fixed font (#354)
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(max(font.pointSize(), 10))
-        self.setFont(font)
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(" ") * len(INDENT))
+        self.setTabStopDistance(QFontMetrics(font).horizontalAdvance(" ") * len(INDENT))
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.theme = theme
         self.error_line: int | None = None

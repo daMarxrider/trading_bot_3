@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -275,9 +275,6 @@ class EvolveView(QWidget):
         # -- results ----------------------------------------------------------------------------------
         self.rules = QLabel("Press Evolve to search for a strategy.", wordWrap=True)
         self.rules.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        mono = QFont("monospace")
-        mono.setStyleHint(QFont.StyleHint.Monospace)
-        self.rules.setFont(mono)
         self.rules.setToolTip(tooltip(explain("rules")))
         self.info = QLabel(objectName="Muted", wordWrap=True)
         self.warnings = QLabel(wordWrap=True)
