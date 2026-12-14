@@ -351,7 +351,7 @@ class MainWindow(QMainWindow):
         self._sync_blur()  # the native window only exists once shown
 
     def changeEvent(self, event):
-        """A system theme or font change (e.g. GNOME's dark mode in the evening) gets the theme's
+        """A system theme or font change (e.g. the desktop switching to dark mode in the evening) gets the theme's
         fonts back. Here rather than in an app-wide event filter, which would run Python for every
         event (#353). Deferred, so it runs after Qt has finished its own update."""
         super().changeEvent(event)
