@@ -12,8 +12,10 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.appendPathSegments
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -290,8 +292,13 @@ class FundamentalsClient(
         return http.getJson(SOURCE, url).obj?.get("chart")?.obj?.get("result")?.arr?.firstOrNull()?.obj?.get("events")?.obj
     }
 
-    /** The snapshot of [symbol], from the day-old cache or fetched; never throws ([Snapshot.error] says why it's empty). */
-    suspend fun load(symbol: String, refresh: Boolean = false): Snapshot {
+    /**
+     * The snapshot of [symbol], from the day-old cache or fetched; never throws ([Snapshot.error] says why it's empty).
+     * Main-safe (#359): the stored snapshot and the answers are read and parsed on [Dispatchers.Default].
+     */
+    suspend fun load(symbol: String, refresh: Boolean = false): Snapshot = withContext(Dispatchers.Default) { loadHere(symbol, refresh) }
+
+    private suspend fun loadHere(symbol: String, refresh: Boolean): Snapshot {
         if (!FundamentalsParser.supported(symbol)) return Snapshot(symbol, error = "No fundamentals for crypto, indices or ratios")
         if (!refresh) read(symbol)?.takeIf { now() - it.fetched < CACHE_MILLIS }?.let { return it }
         return try {

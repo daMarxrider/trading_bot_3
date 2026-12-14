@@ -8,6 +8,8 @@ import io.ktor.client.HttpClient
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import io.ktor.http.appendPathSegments
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.time.Clock
 
 /**
@@ -30,8 +32,14 @@ class MarketExtras(
 
     private val cache = TtlCache<String, List<Pair<Long, Double>>>(FRESH_MS, clock, maxEntries = 64)
 
-    /** The [columns] for [candles] of [symbol]: aligned arrays, and why the missing ones are missing. */
-    suspend fun attach(symbol: String, candles: List<Candle>, columns: Set<String>): Pair<Map<String, DoubleArray>, Map<String, String>> {
+    /**
+     * The [columns] for [candles] of [symbol]: aligned arrays, and why the missing ones are missing. Main-safe (#359):
+     * parsing and lining up the series run on [Dispatchers.Default].
+     */
+    suspend fun attach(symbol: String, candles: List<Candle>, columns: Set<String>): Pair<Map<String, DoubleArray>, Map<String, String>> =
+        withContext(Dispatchers.Default) { attachHere(symbol, candles, columns) }
+
+    private suspend fun attachHere(symbol: String, candles: List<Candle>, columns: Set<String>): Pair<Map<String, DoubleArray>, Map<String, String>> {
         val out = mutableMapOf<String, DoubleArray>()
         val errors = mutableMapOf<String, String>()
         if (candles.size < 2) return out to errors

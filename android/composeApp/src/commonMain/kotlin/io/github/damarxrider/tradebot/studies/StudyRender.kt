@@ -145,22 +145,16 @@ fun renderStudies(
         if (!study.visible) continue
         val indicator = study.indicator
         wanted += indicator.marketData
+        val note = marketNote(study, market, marketErrors)
         val out = try {
             indicator.compute(ohlc, study.params)
         } catch (e: IllegalArgumentException) {
             errors[study.key] = e.message ?: "can't be computed"
+            // its pane stays, empty, as [studySkeleton] laid it out: the price pane doesn't change size
+            if (!indicator.overlay) panes += ChartPane(study.caption + note, studyLines(study, palette) { DoubleArray(0) }, indicator.levels)
             continue
         }
-        val lines = indicator.plotOutputs.mapIndexed { j, name ->
-            OverlaySeries(if (j == 0) study.title else "", palette[(study.color + j).mod(palette.size)], out.getValue(name), study.width.dp, study.dash)
-        }
-        // a market data study without its data says why (as the desktop's legend does), else it would sit empty
-        val gone = indicator.marketData.filter { it !in market }
-        val note = when {
-            gone.isEmpty() -> ""
-            marketErrors == null -> " · loading market data…"
-            else -> marketErrors[gone.first()]?.let { " · no data: ${it.take(70)}" } ?: " · loading market data…"
-        }
+        val lines = studyLines(study, palette) { out.getValue(it) }
         if (indicator.overlay) overlays += lines else panes += ChartPane(study.title + note, lines, indicator.levels)
         if (indicator.overlay) {
             for (output in indicator.labels.keys) labels += placeLabels(indicator, output, out, ohlc.close, colors)
@@ -186,4 +180,45 @@ fun renderStudies(
         }
     }
     return StudyLayers(overlays, panes, errors, labels, zones, wanted, shades)
+}
+
+/**
+ * The panes and overlay lines [renderStudies] will draw for [studies], with their captions and legend names but no
+ * values yet (#359): the chart lays them out at once and fills them in when the render lands, so nothing moves and the
+ * previous symbol's lines are never drawn over new candles. Labels, zones, shades and errors come with the render.
+ */
+fun studySkeleton(
+    studies: List<Study>,
+    colors: TradebotColors,
+    market: Map<String, DoubleArray> = emptyMap(),
+    marketErrors: Map<String, String>? = emptyMap(),
+): StudyLayers {
+    val overlays = mutableListOf<OverlaySeries>()
+    val panes = mutableListOf<ChartPane>()
+    for (study in studies) {
+        if (!study.visible) continue
+        val lines = studyLines(study, colors.series) { DoubleArray(0) }
+        if (study.indicator.overlay) overlays += lines
+        else panes += ChartPane(study.caption + marketNote(study, market, marketErrors), lines, study.indicator.levels)
+    }
+    return StudyLayers(overlays, panes, marketData = studies.filter { it.visible }.flatMap { it.indicator.marketData }.toSet())
+}
+
+/** A study's lines: the first takes its colour and its legend entry, further ones the next colours, unnamed. */
+private fun studyLines(study: Study, palette: List<Color>, values: (String) -> DoubleArray): List<OverlaySeries> =
+    study.indicator.plotOutputs.mapIndexed { j, name ->
+        OverlaySeries(if (j == 0) study.caption else "", palette[(study.color + j).mod(palette.size)], values(name), study.width.dp, study.dash)
+    }
+
+/** The study's title, or the indicator's name when its parameters can't be used (its error says why). */
+private val Study.caption: String get() = runCatching { title }.getOrDefault(indicator.displayName)
+
+/** A market data study without its data says why (as the desktop's legend does), else it would sit empty. */
+private fun marketNote(study: Study, market: Map<String, DoubleArray>, marketErrors: Map<String, String>?): String {
+    val gone = study.indicator.marketData.filter { it !in market }
+    return when {
+        gone.isEmpty() -> ""
+        marketErrors == null -> " · loading market data…"
+        else -> marketErrors[gone.first()]?.let { " · no data: ${it.take(70)}" } ?: " · loading market data…"
+    }
 }
