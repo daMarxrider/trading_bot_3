@@ -100,6 +100,8 @@ class WatchlistPanel(QWidget):
     changed = pyqtSignal()
     #: a note for the status bar, e.g. a failed save
     status = pyqtSignal(str)
+    #: a symbol's quote came in (the Liquid theme's ticker strip follows these, #373)
+    quoted = pyqtSignal(str)
 
     def __init__(self, engine, themes: ThemeManager, settings: Settings | None = None,
                  symbol_search: SymbolSearch | None = None, parent=None):
@@ -261,7 +263,7 @@ class WatchlistPanel(QWidget):
             if name == self.current:
                 self._render()
                 if self._visible:
-                    self._load_quote(symbol)
+                    self.load_quote(symbol)
 
     def remove_symbol(self, symbol: str):
         symbols = [s for s in self.lists[self.current] if s != symbol]
@@ -336,9 +338,9 @@ class WatchlistPanel(QWidget):
 
     def refresh(self):
         for symbol in self.symbols():
-            self._load_quote(symbol)
+            self.load_quote(symbol)
 
-    def _load_quote(self, symbol: str):
+    def load_quote(self, symbol: str):
         """The disk cache's daily candles right away, then current ones; the full name once."""
         engine = self.engine
         if engine is None:
@@ -359,6 +361,7 @@ class WatchlistPanel(QWidget):
         last, change = last_and_change(df)
         self.quotes[symbol] = (last, change, fresh)
         self._update_row(symbol)
+        self.quoted.emit(symbol)
 
 
     # -- rendering -------------------------------------------------------------------------------------

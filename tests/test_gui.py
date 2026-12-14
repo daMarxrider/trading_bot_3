@@ -133,7 +133,10 @@ def test_param_dialog_uses_theme_background(app, key, tmp_path):
     img = dlg.grab().toImage()
     # a dialog is its own window: without a background rule it was default light grey, which made
     # the glass theme's near-white text invisible
-    assert img.pixelColor(1, 1).name() == qcolor(t.bg).name()
+    if t.liquid:  # frosted glass over the backdrop, with a lit rim: dark inside, not one colour
+        assert img.pixelColor(img.width() // 2, img.height() // 2).lightnessF() < 0.3
+    else:
+        assert img.pixelColor(1, 1).name() == qcolor(t.bg).name()
     dlg.close()
 
 

@@ -1,0 +1,29 @@
+# Project Ruff config, self-contained (CI has no home config to extend): the usual rules, plus
+# Qt's virtual method names. Qt calls these overrides by their camelCase names, so they can't
+# follow pep8 naming.
+line-length = 100
+target-version = "py312"
+
+[lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "N", "C90", "PLR", "RUF"]
+ignore = ["PLR2004"]  # magic-value comparison: too noisy
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-args = 5
+max-branches = 12
+max-returns = 6
+max-statements = 50
+
+[lint.pep8-naming]
+extend-ignore-names = [
+    "*Event",           # paintEvent, resizeEvent, mousePressEvent, mouseDragEvent (pyqtgraph), ...
+    "initializeGL", "paintGL", "resizeGL",
+    "eventFilter", "sizeHint", "minimumSizeHint", "hasHeightForWidth", "heightForWidth",
+    "boundingRect", "itemChange", "nextCheckState", "hitButton",
+    "rowCount", "columnCount", "headerData", "createHandle", "calendarWidget", "highlightBlock",
+    # pyqtgraph overrides
+    "getData", "dataBounds", "viewTransformChanged", "tickValues", "tickStrings",
+]

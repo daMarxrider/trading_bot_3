@@ -8,7 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
-from PyQt6.QtGui import QFontDatabase  # noqa: E402
+from PyQt6.QtGui import QFont, QFontDatabase, QRawFont  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 from tradebot.config import Settings  # noqa: E402
@@ -54,9 +54,17 @@ def test_bundled_fonts_register(qapp):
     load_fonts()
     assert sorted(p.name for p in FONT_DIR.glob("*.ttf")) == [
         "IBMPlexMono-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-Regular.ttf",
-        "IBMPlexSans-SemiBold.ttf"]
+        "IBMPlexSans-SemiBold.ttf", "Inter-Bold.ttf", "Inter-Medium.ttf", "Inter-Regular.ttf",
+        "Inter-SemiBold.ttf"]
     assert "IBM Plex Sans" in QFontDatabase.families() and (FONT_DIR / "OFL.txt").is_file()
     assert "IBM Plex Mono" in QFontDatabase.families()
+    # each weight the themes ask for is drawn, not a thickened Regular (blurry, #373)
+    assert {"Regular", "Medium", "SemiBold", "Bold"} <= set(QFontDatabase.styles("Inter"))
+    for weight in (400, 500, 600, 700):  # the face drawn has that weight (bold isn't made up)
+        font = QFont("Inter")
+        font.setWeight(QFont.Weight(weight))
+        assert QRawFont.fromFont(font).weight() == weight
+    assert (FONT_DIR / "Inter-OFL.txt").is_file()
     assert PATHS  # the icon set ships with the package
 
 

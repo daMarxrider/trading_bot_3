@@ -64,6 +64,9 @@ def render() -> str:
     ofl = ROOT_DIR / "src" / "tradebot" / "gui" / "assets" / "fonts" / "OFL.txt"
     if ofl.is_file():  # the bundled UI fonts (#191)
         sections.append(("IBM Plex Sans and IBM Plex Mono (fonts)", "OFL-1.1", [ofl.read_text(encoding="utf-8").strip()]))
+    inter = ofl.with_name("Inter-OFL.txt")
+    if inter.is_file():  # the Liquid theme's font (#373)
+        sections.append(("Inter (font)", "OFL-1.1", [inter.read_text(encoding="utf-8").strip()]))
     for dist in bundled():
         meta = dist.metadata
         licence = meta.get("License-Expression") or (meta.get("License") or "").split("\n")[0]

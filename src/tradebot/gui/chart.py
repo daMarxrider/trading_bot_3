@@ -95,21 +95,13 @@ def opengl_viewport():
     A plain ``QOpenGLWidget`` with 4x multisampling: QPainter draws through Qt's OpenGL paint engine, so pens,
     dashes, fills and antialiasing look as they do in software. (pyqtgraph's own ``GraphicsViewGLWidget``
     would switch curves to native GL drawing, which ignores pen width and antialiasing.)"""
-    try:
-        from PyQt6.QtGui import QOffscreenSurface, QOpenGLContext, QSurfaceFormat
-        from PyQt6.QtOpenGLWidgets import QOpenGLWidget
-    except ImportError:
+    from PyQt6.QtGui import QSurfaceFormat
+    from PyQt6.QtOpenGLWidgets import QOpenGLWidget
+
+    from tradebot.gui.liquid import gl_available
+
+    if not gl_available():
         return None
-    context, surface = QOpenGLContext(), QOffscreenSurface()
-    try:
-        surface.create()
-        if not (surface.isValid() and context.create() and context.makeCurrent(surface)):
-            return None
-        context.doneCurrent()
-    except Exception:  # a broken driver must never stop the app from starting
-        return None
-    finally:
-        surface.destroy()
     widget = QOpenGLWidget()
     fmt = QSurfaceFormat()
     fmt.setSamples(4)
@@ -836,6 +828,7 @@ class ChartView(QWidget):
         self._hover: int | None = None  # bar under the cursor; None = show the latest bar
         self._rows: dict = {}  # plot -> [(label, [(values, colour), …])] for the value lines (#45)
         self._legend: dict = {}  # plot -> LabelItem in its top-left corner
+        self._inset = 0  # px of the plot's left edge under floating glass (#373)
         self._positions = None  # the signal's target position per bar
         self._slots: dict[int, int] = {}  # id(indicator) -> first palette index of its outputs
         self._next_slot = 0
@@ -956,6 +949,7 @@ class ChartView(QWidget):
 
         # -- plot area ---------------------------------------------------------------------------
         self.canvas = pg.GraphicsLayoutWidget()
+        self.canvas.setProperty("underGlass", True)  # the Liquid theme's lenses refract it (#373)
         self.opengl = False  # whether the canvas draws through OpenGL (#71)
         self.opengl_note = ""  # why the OpenGL viewport couldn't be used, for the status bar
         if opengl:
@@ -982,6 +976,8 @@ class ChartView(QWidget):
         self.canvas.scene().sigMouseMoved.connect(self._mouse_moved)
         self.canvas.scene().sigMouseClicked.connect(self._mouse_clicked)
         self.price.vb.sigRangeChanged.connect(self._range_changed)
+        # how far the first candle may go right depends on the plot's width (#373)
+        self.price.vb.sigResized.connect(lambda *_: self._inset and self._lock_view())
 
         # the chart-corner buttons: no padding or min-height from the theme, so both are exactly `size` square
         self.fit_btn = QToolButton(self.canvas, text="↕", checkable=True, toolTip="Auto-fit price axis to visible candles",
@@ -1604,9 +1600,24 @@ class ChartView(QWidget):
         """Text block in the plot's top-left corner, a child of its view box: never part of auto-fit or ranges."""
         label = pg.LabelItem(justify="left")
         label.setParentItem(plot.vb)
-        label.anchor(itemPos=(0, 0), parentPos=(0, 0), offset=(6, 2))
         label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)  # clicks and drags go to the chart below
         self._legend[plot] = label
+        self._place_legend(plot, label)
+
+    def _place_legend(self, plot, label):
+        label.anchor(itemPos=(0, 0), parentPos=(0, 0), offset=(6 + self._inset, 2))
+
+    def set_inset(self, left: int):
+        """Floating glass over the plot's left edge (the Liquid theme's chart page, #373): ``left``
+        px are under it. The legends and corner buttons move out from under it, and panning lets
+        the first candle out from under it."""
+        if left == self._inset:
+            return
+        self._inset = left
+        for plot, label in self._legend.items():
+            self._place_legend(plot, label)
+        self._place_corner()
+        self._lock_view()
 
     def _show_values(self):
         """Fill every pane's corner with its values at the hovered bar, or the latest one."""
@@ -2276,11 +2287,20 @@ class ChartView(QWidget):
         if changed[0] and self.autofit and not self._adjusting:
             self.fit_y()  # scrolled or zoomed in time
 
+    def _place_corner(self):
+        """The corner buttons in the plot's bottom left, right of any glass over its edge (#373)."""
+        bottom = self.canvas.height() - self.fit_btn.height() - 8
+        left = 8 + self._inset
+        self.fit_btn.move(left, bottom)
+        self.log_btn.move(left + self.fit_btn.width() + 4, bottom)
+        self.vol_btn.move(left + self.fit_btn.width() + self.log_btn.width() + 8, bottom)
+
     def _lock_view(self):
         """While auto-fit is on, mouse and touch move only the time axis, and not past the data."""
         on = self.autofit and len(self._x) > 0
         margin = float(np.median(np.diff(self._x))) if len(self._x) > 1 else 86400.0  # keep the edge candles whole
-        limits = dict(xMin=self._x[0] - margin, xMax=self._x[-1] + margin) if on else dict(xMin=None, xMax=None)
+        start = self._x[0] - margin - self._under_glass(margin) if on else None
+        limits = dict(xMin=start, xMax=self._x[-1] + margin) if on else dict(xMin=None, xMax=None)
         for plot in [self.price, *self.panes]:
             plot.vb.setMouseEnabled(x=True, y=not on)
         self.price.vb.setLimits(**limits)
@@ -2300,6 +2320,14 @@ class ChartView(QWidget):
                 pane.vb.setLimits(**limits)
         finally:
             self.price.vb.blockLink(False)
+
+    def _under_glass(self, margin: float) -> float:
+        """How much further left than the first candle the view may go, so that candle can leave
+        the glass over the plot's left edge (#373) even with all the data in view."""
+        left, width = self._inset, self.price.vb.width()
+        if not left or width <= left:
+            return 0.0
+        return (self._x[-1] - self._x[0] + 2 * margin) * left / (width - left)
 
     def _autofit_toggled(self, on):
         if self.settings:
@@ -2365,10 +2393,7 @@ class ChartView(QWidget):
         if obj is self.canvas and event.type() == QEvent.Type.KeyPress and self._type_to_search(event):
             return True  # typing on the chart opens the symbol dialog (#220), "/" the indicator dialog (#230)
         if obj is self.canvas and event.type() == QEvent.Type.Resize:
-            bottom = self.canvas.height() - self.fit_btn.height() - 8
-            self.fit_btn.move(8, bottom)
-            self.log_btn.move(8 + self.fit_btn.width() + 4, bottom)
-            self.vol_btn.move(8 + self.fit_btn.width() + self.log_btn.width() + 8, bottom)
+            self._place_corner()
             self.state.setGeometry(self.canvas.rect())
         elif obj is self.canvas and event.type() == QEvent.Type.Leave and self._hover is not None:
             self._hover = None  # cursor left the chart: show the latest bar again
