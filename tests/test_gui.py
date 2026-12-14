@@ -166,6 +166,30 @@ def test_date_range_widget(app):
     assert dr.range() == (None, None)
 
 
+def test_date_calendar_is_built_when_the_popup_opens(app):
+    """The calendar popup (~56 widgets each, restyled on every theme switch) waits for its first use (#354),
+    and it's still the app's calendar: dark-theme-proof month arrows, opening on this month."""
+    from PyQt6.QtCore import QDate, QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QToolButton
+
+    from tradebot.gui.common import DateRange, _Calendar
+
+    dates = DateRange()
+    dates.resize(400, 40)
+    dates.show()
+    app.processEvents()
+    edit = dates.start
+    assert not edit.findChildren(_Calendar)  # nothing built yet
+    QTest.mouseClick(edit, Qt.MouseButton.LeftButton, pos=QPoint(edit.width() - 8, edit.height() // 2))  # the arrow
+    calendar = edit.calendarWidget()
+    assert isinstance(calendar, _Calendar) and calendar.isVisible()
+    assert calendar.findChild(QToolButton, "qt_calendar_prevmonth").text() == "‹"
+    assert calendar.yearShown() == QDate.currentDate().year()  # an unset field opens on today, not 1970
+    calendar.hide()
+    dates.close()
+
+
 def test_chart_and_lab_request_a_candle_count_or_the_date_range(app, tmp_path):
     from PyQt6.QtCore import QDate
 
