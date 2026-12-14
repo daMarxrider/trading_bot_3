@@ -406,8 +406,10 @@ class ThemeManager(QObject):
         """Set the current theme's fonts again after the system changed its theme or fonts (dark
         mode in the evening, another UI font). Qt may rebuild its fonts per class from the platform
         then, which would leave widgets at the platform size until the next theme switch. Nothing
-        happens if they're still right."""
-        set_fonts(self.current)
+        happens if they're still right. Only the manager that styled the app last does it: another
+        window's manager would put its own theme's fonts back, and two would take turns."""
+        if ThemeManager.active is self:
+            set_fonts(self.current)
 
 
 class GlassBackdrop(QWidget):

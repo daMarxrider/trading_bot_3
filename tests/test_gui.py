@@ -263,6 +263,41 @@ def test_a_system_theme_change_gets_the_theme_fonts_back(app, tmp_path):
     window.deleteLater()
 
 
+def test_only_the_active_theme_manager_restores_fonts(app, tmp_path):
+    """Two windows with their own managers (or one left over from an earlier test) don't take
+    turns putting their theme's fonts back: only the manager that styled the app last does."""
+    from PyQt6.QtWidgets import QLabel, QMainWindow
+
+    from tradebot.gui.app import MainWindow
+    from tradebot.gui.theme import WIDGET_FONT_PX
+
+    from .conftest import wait_for
+
+    class BareWindow(MainWindow):  # only the event handling: no pages, data or network
+        def __init__(self, themes):
+            QMainWindow.__init__(self)
+            self.themes = themes
+
+    old, new = ThemeManager(user_dir=tmp_path), ThemeManager(user_dir=tmp_path)
+    windows = [BareWindow(old), BareWindow(new)]
+    old.apply("graphite")
+    new.apply("glass")
+    for window in windows:
+        window.setCentralWidget(QLabel("x"))
+        window.show()
+    label = windows[0].centralWidget()
+    inter = ("Inter", WIDGET_FONT_PX)
+    assert wait_for(lambda: _family_and_px(label) == inter, 2000)
+    old.refresh_fonts()  # the inactive manager leaves the fonts alone
+    assert QApplication.font("QWidget").families()[0] == "Inter"
+    for _ in range(5):  # and nothing snaps back over a few rounds of queued refreshes
+        assert _family_and_px(label) == inter
+    for window in windows:
+        window.close()
+        window.deleteLater()
+    ThemeManager(user_dir=tmp_path).apply("graphite")
+
+
 def test_chart_and_lab_request_a_candle_count_or_the_date_range(app, tmp_path):
     from PyQt6.QtCore import QDate
 

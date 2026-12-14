@@ -60,8 +60,10 @@ log = logging.getLogger(__name__)
 
 THEME_CHANGE = QEvent.Type(210)  #: QEvent::ThemeChange, which PyQt6 doesn't name
 #: a system theme change, or a new application font reaching the window (Qt hands
-#: ApplicationFontChange to event() only; changeEvent sees it as the window's FontChange) (#354)
-SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange)
+#: ApplicationFontChange to event() only; changeEvent sees it as the window's FontChange) (#354).
+#: StyleChange in case Qt turns a theme change into one. None of them loops: set_fonts
+#: changes nothing when the fonts are already right.
+SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange, QEvent.Type.StyleChange)
 
 
 class MainWindow(QMainWindow):
