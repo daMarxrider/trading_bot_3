@@ -21,6 +21,13 @@ import io.github.damarxrider.tradebot.resources.ibm_plex_mono_regular
 import io.github.damarxrider.tradebot.resources.ibm_plex_sans_medium
 import io.github.damarxrider.tradebot.resources.ibm_plex_sans_regular
 import io.github.damarxrider.tradebot.resources.ibm_plex_sans_semibold
+import io.github.damarxrider.tradebot.resources.inter_medium
+import io.github.damarxrider.tradebot.resources.inter_regular
+import io.github.damarxrider.tradebot.resources.inter_semibold
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.compositeOver
 import org.jetbrains.compose.resources.Font
 
 val LocalTradebotColors = staticCompositionLocalOf { GraphiteColors }
@@ -55,24 +62,45 @@ class TradebotType(val sans: FontFamily, val mono: FontFamily) {
     val search = TextStyle(fontFamily = sans, fontSize = 16.sp, lineHeight = 22.sp)
 }
 
-/** Graphite (dark) / Paper (light) theme with IBM Plex; [choice] defaults to following the system setting. */
+/**
+ * Graphite (dark) / Paper (light) theme with IBM Plex, or Liquid with Inter and glass ([LocalLiquid]); [choice]
+ * defaults to following the system setting. [glassMotion] is how much Liquid's glass moves.
+ */
 @Composable
-fun TradebotTheme(choice: ThemeChoice = ThemeChoice.System, materialYou: Boolean = false, content: @Composable () -> Unit) {
+fun TradebotTheme(
+    choice: ThemeChoice = ThemeChoice.System,
+    materialYou: Boolean = false,
+    glassMotion: GlassMotion = GlassMotion.System,
+    content: @Composable () -> Unit,
+) {
     val base = resolveColors(choice, isSystemInDarkTheme())
     val dynamic = if (materialYou) dynamicAccent(base.isDark) else null
     val colors = dynamic?.let { base.withAccent(it) } ?: base
-    val sans = FontFamily(
-        Font(Res.font.ibm_plex_sans_regular, FontWeight.Normal),
-        Font(Res.font.ibm_plex_sans_medium, FontWeight.Medium),
-        Font(Res.font.ibm_plex_sans_semibold, FontWeight.SemiBold),
-    )
+    val sans = if (colors.liquid) {
+        FontFamily(
+            Font(Res.font.inter_regular, FontWeight.Normal),
+            Font(Res.font.inter_medium, FontWeight.Medium),
+            Font(Res.font.inter_semibold, FontWeight.SemiBold),
+        )
+    } else {
+        FontFamily(
+            Font(Res.font.ibm_plex_sans_regular, FontWeight.Normal),
+            Font(Res.font.ibm_plex_sans_medium, FontWeight.Medium),
+            Font(Res.font.ibm_plex_sans_semibold, FontWeight.SemiBold),
+        )
+    }
     val mono = FontFamily(Font(Res.font.ibm_plex_mono_regular, FontWeight.Normal))
+    val liquid = if (colors.liquid) rememberLiquidState(glassMotion) else null
     SystemBarsAppearance(darkTheme = colors.isDark)
     CompositionLocalProvider(
         LocalTradebotColors provides colors,
         LocalTradebotType provides TradebotType(sans, mono),
+        LocalLiquid provides liquid,
     ) {
-        MaterialTheme(colorScheme = colors.toColorScheme(), typography = plexTypography(sans), content = content)
+        MaterialTheme(colorScheme = colors.toColorScheme(), typography = plexTypography(sans)) {
+            // one Box in every theme: switching themes changes its modifier, never the tree below (the pages keep their state)
+            Box(Modifier.fillMaxSize().then(if (liquid != null) Modifier.liquidRoot(liquid) else Modifier)) { content() }
+        }
     }
 }
 
@@ -104,13 +132,14 @@ fun TradebotColors.toColorScheme(): ColorScheme {
         onBackground = text,
         surface = bg,
         onSurface = text,
-        surfaceVariant = surfaceTop,
+        // Liquid's surfaces are see-through tints; menus and dialogs must hide what is under them
+        surfaceVariant = surfaceTop.compositeOver(bg),
         onSurfaceVariant = muted,
         surfaceContainerLowest = bg,
-        surfaceContainerLow = surface,
-        surfaceContainer = surface,
-        surfaceContainerHigh = surfaceHi,
-        surfaceContainerHighest = surfaceTop,
+        surfaceContainerLow = surface.compositeOver(bg),
+        surfaceContainer = surface.compositeOver(bg),
+        surfaceContainerHigh = surfaceHi.compositeOver(bg),
+        surfaceContainerHighest = surfaceTop.compositeOver(bg),
         outline = outline,
         outlineVariant = border,
         error = live,

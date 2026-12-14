@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.settings
 
+import io.github.damarxrider.tradebot.theme.panel
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,7 +68,12 @@ import io.github.damarxrider.tradebot.news.SourceScope
 import io.github.damarxrider.tradebot.news.createNewsHttpClient
 import io.github.damarxrider.tradebot.rememberAppVersion
 import io.github.damarxrider.tradebot.studies.ScreenBar
+import io.github.damarxrider.tradebot.theme.GlassMotion
 import io.github.damarxrider.tradebot.theme.GraphiteColors
+import io.github.damarxrider.tradebot.theme.LiquidColors
+import io.github.damarxrider.tradebot.theme.drawBackdrop
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.theme.PaperColors
@@ -120,7 +127,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
         SettingsPage.Glossary -> "Glossary"
         SettingsPage.About -> "About"
     }
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(title, lead = { TipIconButton(TbIcons.Back, "Back", "Back. Changes here are saved as you make them.", back) }, actions = {})
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -181,6 +188,7 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
         ThemeChoice.System -> "Follows the system"
         ThemeChoice.Graphite -> "Graphite"
         ThemeChoice.Paper -> "Paper"
+        ThemeChoice.Liquid -> "Liquid · glass motion ${settings.glassMotion.label.lowercase()}"
     } + if (settings.materialYou) " · Material You" else ""
     val brokers = deps.keys.connected
     val custom = settings.customFeeds.size
@@ -269,7 +277,17 @@ fun formatBytes(bytes: Long): String = when {
     else -> io.github.damarxrider.tradebot.ui.formatFixed(bytes / 1048576.0, 1) + " MB"
 }
 
-/** Mockup C: Graphite and Paper as previews, follow system, Material You (accent only), the fixed up / down colours. */
+/** What each theme card says, as its tooltip. */
+private val THEME_TIPS = mapOf(
+    ThemeChoice.Graphite to "Dark grey, easy on the eyes at night.",
+    ThemeChoice.Paper to "Light and warm, for daylight.",
+    ThemeChoice.Liquid to "Dark glass over coloured light. Panels bend the light behind them; how much it moves is under Glass motion.",
+)
+
+/**
+ * Mockup C: Graphite, Paper and Liquid as previews, follow system, Material You (accent only), the fixed up / down
+ * colours; with Liquid, how much its glass moves.
+ */
 @Composable
 private fun ThemeScreen(settings: AppSettings) {
     val colors = LocalTradebotColors.current
@@ -277,12 +295,9 @@ private fun ThemeScreen(settings: AppSettings) {
     val follow = settings.theme == ThemeChoice.System
     val shown = if (follow) (if (colors.isDark) ThemeChoice.Graphite else ThemeChoice.Paper) else settings.theme
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors).forEach { (choice, palette) ->
+        listOf(ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors, ThemeChoice.Liquid to LiquidColors).forEach { (choice, palette) ->
             val on = shown == choice
-            Tip(
-                if (choice == ThemeChoice.Graphite) "Dark grey, easy on the eyes at night." else "Light and warm, for daylight.",
-                Modifier.weight(1f), if (choice == ThemeChoice.Graphite) "Graphite" else "Paper",
-            ) { Column(
+            Tip(THEME_TIPS.getValue(choice), Modifier.weight(1f), choice.name) { Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                     .border(if (on) 2.dp else 1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(14.dp))
                     .clickable { settings.chooseTheme(choice) }.padding(8.dp),
@@ -290,12 +305,15 @@ private fun ThemeScreen(settings: AppSettings) {
                 ThemePreview(palette)
                 Row(Modifier.padding(top = 8.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (on) Icon(TbIcons.Check, null, Modifier.size(18.dp).padding(end = 4.dp), tint = colors.accent)
-                    Text(if (choice == ThemeChoice.Graphite) "Graphite" else "Paper", color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
+                    Text(choice.name, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
                 }
             } }
         }
     }
-    SwitchRow("Follow system", "Graphite at night, Paper by day", follow) { settings.chooseTheme(if (it) ThemeChoice.System else shown) }
+    SwitchRow("Follow system", "Graphite at night, Paper by day", follow) {
+        settings.chooseTheme(if (it) ThemeChoice.System else if (colors.isDark) ThemeChoice.Graphite else ThemeChoice.Paper)
+    }
+    if (settings.theme == ThemeChoice.Liquid) GlassMotionChoice(settings)
     val supported = dynamicAccent(colors.isDark) != null
     SwitchRow(
         "Material You colours",
@@ -311,9 +329,22 @@ private fun ThemeScreen(settings: AppSettings) {
     Row(null, "Text size", "Follows the system font size")
 }
 
+/** Liquid's "Glass motion": one row per level, the chosen one ticked. */
+@Composable
+private fun GlassMotionChoice(settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    SubHeader("Glass motion", muted = true)
+    GlassMotion.entries.forEach { m ->
+        Row(null, m.label, m.summary, { settings.chooseGlassMotion(m) }) {
+            if (settings.glassMotion == m) Icon(TbIcons.Check, "Chosen", Modifier.size(20.dp), tint = colors.accent)
+        }
+    }
+}
+
 @Composable
 private fun ThemePreview(p: TradebotColors) {
-    Column(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(8.dp)).background(p.bg).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val back = if (p.liquid) Modifier.drawBehind { drawBackdrop(Offset.Zero, size) } else Modifier.background(p.bg)
+    Column(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(8.dp)).then(back).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.fillMaxWidth(0.5f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.accent))
         Row(
             Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(p.surface).padding(6.dp),
@@ -612,7 +643,7 @@ private fun AboutScreen() {
     }
     Text(
         DISCLAIMER,
-        Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(16.dp),
+        Modifier.fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp)).panel(12.dp).border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(16.dp),
         color = colors.text, style = type.body,
     )
     Row(null, "Source code", SOURCE_URL.removePrefix("https://"), { uri.openUri(SOURCE_URL) }, { Chevron() })
@@ -631,4 +662,5 @@ private const val LICENCES =
     "tradebot is free software: you can redistribute it and modify it under the terms of the GNU General Public License, " +
         "version 3 or (at your option) any later version. It comes with NO WARRANTY.\n\n" +
         "IBM Plex Sans and IBM Plex Mono: SIL Open Font License 1.1, © IBM Corp.\n\n" +
+        "Inter (the Liquid theme): SIL Open Font License 1.1, © The Inter Project Authors.\n\n" +
         "Kotlin, Jetpack Compose, Ktor and kotlinx: Apache License 2.0."

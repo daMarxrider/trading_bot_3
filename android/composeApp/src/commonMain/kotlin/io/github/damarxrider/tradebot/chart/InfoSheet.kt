@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.Edge
+import io.github.damarxrider.tradebot.theme.panel
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -127,7 +129,7 @@ fun InfoSheet(
             }
             .shadow(8.dp, shape)
             .clip(shape)
-            .background(colors.surface),
+            .panel(28.dp, setOf(Edge.Bottom)),
     ) {
         Column(
             Modifier.fillMaxWidth().draggable(

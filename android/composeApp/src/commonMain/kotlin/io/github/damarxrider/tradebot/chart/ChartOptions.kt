@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solidSurface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,7 +59,7 @@ fun ChartOptionsSheet(settings: ChartSettings, charted: String, logBlocked: Bool
     ModalBottomSheet(
         onDismissRequest = { settings.sheetOpen = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
+        containerColor = colors.solidSurface,
         scrimColor = colors.scrim,
         dragHandle = {
             Spacer(Modifier.padding(top = 16.dp, bottom = 10.dp).size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(colors.outline))

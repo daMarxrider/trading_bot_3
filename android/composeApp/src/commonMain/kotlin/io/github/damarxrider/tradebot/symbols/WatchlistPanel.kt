@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.symbols
 
+import io.github.damarxrider.tradebot.theme.solidSurface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -296,7 +297,8 @@ private fun WatchRow(
             modifier = Modifier
                 .fillMaxSize()
                 .offset { IntOffset(swipe.value.roundToInt(), 0) }
-                .background(colors.surface)
+                // opaque only while it slides, over the red Remove; at rest the row below shows (Liquid's glass tint)
+                .background(if (swipe.value < 0f) colors.solidSurface else Color.Transparent)
                 .draggable(
                     rememberDraggableState { delta -> scope.launch { swipe.snapTo((swipe.value + delta).coerceIn(-width, 0f)) } },
                     Orientation.Horizontal,

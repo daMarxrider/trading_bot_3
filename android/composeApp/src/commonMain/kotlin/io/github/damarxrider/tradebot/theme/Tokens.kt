@@ -2,9 +2,13 @@
 package io.github.damarxrider.tradebot.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 
-/** Which palette the app uses. [System] follows the device's dark/light setting: dark = Graphite, light = Paper. */
-enum class ThemeChoice { System, Graphite, Paper }
+/**
+ * Which palette the app uses. [System] follows the device's dark/light setting: dark = Graphite, light = Paper.
+ * [Liquid] is dark glass over coloured light (desktop #373); it never follows the system.
+ */
+enum class ThemeChoice { System, Graphite, Paper, Liquid }
 
 /**
  * Colour tokens of one palette. Names follow the CSS variables of the Android mockups
@@ -35,7 +39,15 @@ data class TradebotColors(
     val scrim: Color,
     /** Chart series colours s1..s6. */
     val series: List<Color>,
+    /**
+     * The Liquid theme (#373): the screens show the backdrop's lights ([screenBackground]), [glass] panels refract
+     * them, and the surface colours are see-through tints of the panels, so plain rows read as glass too.
+     */
+    val liquid: Boolean = false,
 )
+
+/** [surface] over [bg]: for what must hide what is under it (chart markers, menus) even in the Liquid theme. */
+val TradebotColors.solidSurface: Color get() = surface.compositeOver(bg)
 
 val GraphiteColors = TradebotColors(
     isDark = true,
@@ -91,9 +103,39 @@ val PaperColors = TradebotColors(
     ),
 )
 
+/** Liquid (desktop theme.py `liquid`): Inter, a cool blue accent, mint up and rose down, panels of tinted glass. */
+val LiquidColors = TradebotColors(
+    isDark = true,
+    bg = Color(0xFF05070D),
+    surface = Color(0xA80C0F1E), // rgba(12,15,30,.66), the desktop panel
+    surfaceHi = Color(0xB8141830),
+    surfaceTop = Color(0xCC1C2140),
+    border = Color(0x24FFFFFF), // rgba(255,255,255,.14)
+    outline = Color(0xFF5A6080),
+    text = Color(0xFFF4F6FF),
+    muted = Color(0xFFA6ACC2),
+    accent = Color(0xFF9DB7FF),
+    onAccent = Color(0xFF0B1030),
+    accentContainer = Color(0xFF26305A),
+    onAccentContainer = Color(0xFFDCE4FF),
+    up = Color(0xFF4FE3B0),
+    down = Color(0xFFFF7A93),
+    warn = Color(0xFFFFD27A),
+    live = Color(0xFFCC2438),
+    rail = Color(0xA80C0F1E),
+    grid = Color.White.copy(alpha = 0.07f),
+    scrim = Color(0x9E020308),
+    series = listOf(
+        Color(0xFF8FB4FF), Color(0xFFFFD27A), Color(0xFF4FE3B0),
+        Color(0xFFFF7A93), Color(0xFFC4B2FF), Color(0xFF7EE0FF),
+    ),
+    liquid = true,
+)
+
 /** The palette for [choice]; [systemDark] is the device's dark-theme setting and only matters for [ThemeChoice.System]. */
 fun resolveColors(choice: ThemeChoice, systemDark: Boolean): TradebotColors = when (choice) {
     ThemeChoice.System -> if (systemDark) GraphiteColors else PaperColors
     ThemeChoice.Graphite -> GraphiteColors
     ThemeChoice.Paper -> PaperColors
+    ThemeChoice.Liquid -> LiquidColors
 }

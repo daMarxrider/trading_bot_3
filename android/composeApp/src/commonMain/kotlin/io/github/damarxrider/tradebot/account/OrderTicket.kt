@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -90,7 +91,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
             }
         }
     }
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar("New order", lead = { TipIconButton(TbIcons.Close, "Close", "Closes the ticket. Nothing is ordered.", close) }, actions = {})
             val placed = state.placed

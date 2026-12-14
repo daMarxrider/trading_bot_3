@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solidSurface
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -123,7 +124,7 @@ internal fun DrawScope.drawDrawings(
             if (isSelected) {
                 for (i in d.handles.indices) {
                     val p = proj.handle(d, i)
-                    drawCircle(colors.surface, 7.dp.toPx(), p)
+                    drawCircle(colors.solidSurface, 7.dp.toPx(), p)
                     drawCircle(color, 7.dp.toPx(), p, style = Stroke(2.dp.toPx()))
                 }
             }
