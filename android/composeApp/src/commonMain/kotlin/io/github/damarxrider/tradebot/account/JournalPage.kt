@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.heightIn
 import io.github.damarxrider.tradebot.ui.SymbolName
@@ -181,7 +182,7 @@ fun TradeDetail(state: JournalState) {
     val close = { state.openFill = null }
     PlatformBackHandler(enabled = true) { close() }
     val lots = state.journal.lots().filter { it.closeId == id }
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(f.symbol, lead = { TipIconButton(TbIcons.Back, "Back", "Back to the journal without saving the note and tags.", close) }, actions = {
                 TipIconButton(

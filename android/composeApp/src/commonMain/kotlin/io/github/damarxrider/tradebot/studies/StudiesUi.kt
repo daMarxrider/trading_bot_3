@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.studies
 
+import io.github.damarxrider.tradebot.theme.solid
+import io.github.damarxrider.tradebot.theme.solidSurface
+import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.chart.ClearDrawingsDialog
 import io.github.damarxrider.tradebot.chart.DrawingsState
 import androidx.compose.foundation.background
@@ -119,7 +122,7 @@ fun StudySheet(state: StudiesState) {
     ModalBottomSheet(
         onDismissRequest = { state.sheetOpen = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
+        containerColor = colors.solidSurface,
         scrimColor = colors.scrim,
         dragHandle = {
             Spacer(Modifier.padding(top = 16.dp, bottom = 10.dp).size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(colors.outline))
@@ -258,7 +261,7 @@ fun StudyFormScreen(state: StudiesState, target: FormTarget) {
     SideEffect { form.params?.let { lastValid = it } }
     PlatformBackHandler(enabled = true) { state.closeForm() }
 
-    Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             indicator.displayName,
             lead = { TipIconButton(TbIcons.Close, "Close", "Closes the form without changing the chart.", { state.closeForm() }) },
@@ -438,7 +441,7 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, ch
     val colors = LocalTradebotColors.current
     var message by remember { mutableStateOf<String?>(null) }
     PlatformBackHandler(enabled = true) { state.listOpen = false }
-    Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             "On this chart",
             lead = { TipIconButton(TbIcons.Back, "Back", "Back to the chart.", { state.listOpen = false }) },
@@ -460,7 +463,7 @@ fun ActiveStudiesScreen(state: StudiesState, drawings: DrawingsState? = null, ch
         }
         message?.let { text ->
             androidx.compose.runtime.LaunchedEffect(text) { kotlinx.coroutines.delay(4000); message = null }
-            Text(text, Modifier.fillMaxWidth().background(colors.surfaceTop).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
+            Text(text, Modifier.fillMaxWidth().background(colors.solid(colors.surfaceTop)).padding(16.dp), color = colors.text, style = LocalTradebotType.current.secondary)
         }
     }
 }
@@ -498,6 +501,8 @@ private fun ReorderableStudies(state: StudiesState, studies: List<Study>) {
                     .zIndex(if (lifted) 1f else 0f)
                     .graphicsLayer { translationY = if (lifted) dragOffset else 0f }
                     .then(if (lifted) Modifier.shadow(6.dp) else Modifier)
+                    // the row's own fill: Liquid's backdrop shows through at rest, a lifted row hides the rows it passes
+                    .background(if (lifted || !LocalTradebotColors.current.liquid) LocalTradebotColors.current.solid(LocalTradebotColors.current.bg) else Color.Transparent)
                     .pointerInput(study.key) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
@@ -538,7 +543,7 @@ private fun ActiveStudyRow(
     val type = LocalTradebotType.current
     val title = study.title
     Row(
-        modifier.fillMaxWidth().height(ROW_HEIGHT).background(colors.bg)
+        modifier.fillMaxWidth().height(ROW_HEIGHT)
             .selectable(selected = false, role = Role.Button, onClick = onOpen)
             .semantics {
                 customActions = listOf(

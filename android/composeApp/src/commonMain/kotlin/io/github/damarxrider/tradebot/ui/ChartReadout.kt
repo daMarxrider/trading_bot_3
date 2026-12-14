@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.ui
 
+import io.github.damarxrider.tradebot.theme.solid
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -82,7 +83,7 @@ fun DrawScope.drawReadout(x: Float, lines: List<Pair<String, Color?>>, measurer:
     val boxH = texts.sumOf { it.size.height } + 2 * pad
     val left = if (x + 8.dp.toPx() + boxW <= size.width) x + 8.dp.toPx() else (x - 8.dp.toPx() - boxW).coerceAtLeast(0f)
     val radius = CornerRadius(6.dp.toPx())
-    drawRoundRect(colors.surfaceTop, Offset(left, 0f), Size(boxW, boxH), radius)
+    drawRoundRect(colors.solid(colors.surfaceTop), Offset(left, 0f), Size(boxW, boxH), radius)
     drawRoundRect(colors.outline, Offset(left, 0f), Size(boxW, boxH), radius, style = Stroke(1.dp.toPx()))
     var y = pad
     texts.forEachIndexed { i, t ->

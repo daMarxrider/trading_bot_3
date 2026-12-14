@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.shell
 
+import io.github.damarxrider.tradebot.theme.Edge
+import io.github.damarxrider.tradebot.theme.panel
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -92,7 +95,7 @@ fun AppShell(
         pageRequest?.let { selection = selection.selectPage(it) }
         if (pageRequest != null) onPageRequestHandled()
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(colors.bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().screenBackground()) {
         // a phone on its side (#287): too short for the app bar; the chart goes full screen (mockup "chart" B)
         val compactHeight = isCompactHeight(maxWidth.value, maxHeight.value)
         var chromeShown by remember(compactHeight) { mutableStateOf(false) } // "exit full screen" until the next rotation
@@ -247,7 +250,7 @@ private fun PageTabs(pages: List<Page>, selected: Page, onSelect: (Page) -> Unit
 private fun NavBar(current: NavGroup, onSelect: (NavGroup) -> Unit) {
     val colors = LocalTradebotColors.current
     Row(
-        Modifier.fillMaxWidth().background(colors.rail).topBorder(colors.border)
+        Modifier.fillMaxWidth().panel(edges = setOf(Edge.Start, Edge.End, Edge.Bottom), fill = colors.rail).topBorder(colors.border)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             .height(80.dp).selectableGroup(),
     ) {
@@ -261,7 +264,7 @@ private fun NavBar(current: NavGroup, onSelect: (NavGroup) -> Unit) {
 @Composable
 private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit, actions: (@Composable () -> Unit)? = null) {
     val colors = LocalTradebotColors.current
-    Box(Modifier.fillMaxHeight().background(colors.rail)) {
+    Box(Modifier.fillMaxHeight().panel(edges = setOf(Edge.Start, Edge.Top, Edge.Bottom), fill = colors.rail)) {
         Column(
             Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
                 .width(80.dp).fillMaxHeight().padding(top = 8.dp).selectableGroup(),

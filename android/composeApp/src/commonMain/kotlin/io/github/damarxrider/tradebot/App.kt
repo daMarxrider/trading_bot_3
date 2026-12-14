@@ -230,7 +230,7 @@ fun App(
         markets.names.learn(markets.watchlists.lists.flatMap { it.entries })
     }
     LaunchedEffect(portfolio.ledger) { portfolio.ledgerNames().forEach { (symbol, name) -> markets.names.remember(symbol, name) } }
-    TradebotTheme(settings.theme, settings.materialYou) {
+    TradebotTheme(settings.theme, settings.materialYou, settings.glassMotion) {
       val appScope = androidx.compose.runtime.rememberCoroutineScope()
       val loads = remember(appScope) { io.github.damarxrider.tradebot.ui.BackgroundLoads(appScope) } // outlive the pages (#331)
       androidx.compose.runtime.CompositionLocalProvider(

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.scripts
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -191,7 +192,7 @@ fun ScriptEditor(state: ScriptsState) {
         val sel = value.selection
         value = TextFieldValue(t.substring(0, sel.min) + s + t.substring(sel.max), TextRange(sel.min + s.length))
     }
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing).imePadding()) {
         Column(Modifier.fillMaxSize()) {
             ScreenBar(file, lead = { TipIconButton(TbIcons.Back, "Back", "Back to the script library.", close) }, actions = {
                 TipIconButton(TbIcons.Share, "Share the file", "Sends the script as text to another app, for example to copy it to the desktop.", { share(value.text) })

@@ -3,6 +3,8 @@
 
 package io.github.damarxrider.tradebot.screener
 
+import io.github.damarxrider.tradebot.theme.panel
+import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -108,7 +110,7 @@ fun ScreenerPage(state: ScreenerState, universes: List<Universe>, onOpenSymbol: 
 fun ScreenBuilderScreen(state: ScreenerState, universes: List<Universe>) {
     val colors = LocalTradebotColors.current
     PlatformBackHandler(enabled = true) { state.builderOpen = false }
-    Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             "Edit screen",
             lead = {
@@ -244,7 +246,7 @@ private fun ConditionCard(badge: String, condition: Condition, onEdit: () -> Uni
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp))
+            .panel(12.dp).border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .selectable(selected = false, role = Role.Button, onClick = onEdit)
             .padding(start = 14.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solid
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,7 +107,7 @@ fun ToolHint(tool: DrawTool, modifier: Modifier = Modifier) {
     val colors = LocalTradebotColors.current
     Text(
         "${tool.label}: ${tool.hint.replaceFirstChar { it.lowercase() }}",
-        modifier.clip(RoundedCornerShape(6.dp)).background(colors.surfaceTop).padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier.clip(RoundedCornerShape(6.dp)).background(colors.solid(colors.surfaceTop)).padding(horizontal = 8.dp, vertical = 4.dp),
         color = colors.text,
         style = LocalTradebotType.current.label,
     )
@@ -121,7 +122,7 @@ fun SelectionBar(state: DrawingsState, modifier: Modifier = Modifier) {
     val colors = LocalTradebotColors.current
     val d = state.selected?.let { state.items.getOrNull(it) } ?: return
     Row(
-        modifier.clip(RoundedCornerShape(12.dp)).background(colors.surfaceTop).border(1.dp, colors.border, RoundedCornerShape(12.dp))
+        modifier.clip(RoundedCornerShape(12.dp)).background(colors.solid(colors.surfaceTop)).border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

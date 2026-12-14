@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.calendar
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.shell.READABLE_WIDTH
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -97,7 +98,7 @@ private fun Heading(text: String) {
 fun EventScreen(state: CalendarState, onShowOnChart: (Long) -> Unit) {
     val e = state.picked ?: return
     val colors = LocalTradebotColors.current
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         EventDetail(state, e, Modifier.align(Alignment.TopCenter).widthIn(max = READABLE_WIDTH).fillMaxSize()) { time ->
             state.picked = null
             onShowOnChart(time)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solidSurface
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -84,10 +85,10 @@ internal fun DrawScope.drawMarkers(
         val cy = if (m.above) y(c.high) - gap - r else y(c.low) + gap + r
         if (cy.isNaN()) continue
         if (m.above) {
-            drawRoundRect(colors.surface, Offset(cx - r, cy - r), Size(2 * r, 2 * r), CornerRadius(2.dp.toPx()))
+            drawRoundRect(colors.solidSurface, Offset(cx - r, cy - r), Size(2 * r, 2 * r), CornerRadius(2.dp.toPx()))
             drawRoundRect(m.color, Offset(cx - r, cy - r), Size(2 * r, 2 * r), CornerRadius(2.dp.toPx()), style = Stroke(1.6.dp.toPx()))
         } else {
-            drawCircle(colors.surface, r, Offset(cx, cy))
+            drawCircle(colors.solidSurface, r, Offset(cx, cy))
             drawCircle(m.color, r, Offset(cx, cy), style = Stroke(1.6.dp.toPx()))
         }
         val text = measurer.measure(m.letter, style.copy(color = m.color))
@@ -120,7 +121,7 @@ internal fun DrawScope.drawLabels(
         val left = x(l.index) - w / 2
         val top = if (l.above) py - gap - h else py + gap
         if (l.chip) {
-            drawRoundRect(colors.surface.copy(alpha = 0.92f), Offset(left - pad, top - pad / 2), Size(w + 2 * pad, h + pad), CornerRadius(4.dp.toPx()))
+            drawRoundRect(colors.solidSurface.copy(alpha = 0.92f), Offset(left - pad, top - pad / 2), Size(w + 2 * pad, h + pad), CornerRadius(4.dp.toPx()))
             drawRoundRect(l.color, Offset(left - pad, top - pad / 2), Size(w + 2 * pad, h + pad), CornerRadius(4.dp.toPx()), style = Stroke(1.dp.toPx()))
         }
         drawText(text, topLeft = Offset(left, top))

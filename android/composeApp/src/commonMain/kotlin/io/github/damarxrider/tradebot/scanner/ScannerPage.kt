@@ -242,7 +242,7 @@ private fun ScanTable(state: ScannerState, markets: MarketsState, onOpenSymbol: 
                 style = type.label,
             )
         }
-        Row(Modifier.fillMaxWidth().background(colors.bg)) {
+        Row(Modifier.fillMaxWidth().background(if (colors.liquid) Color.Transparent else colors.bg)) {
             HeaderCell("Symbol", SortKey.Symbol, sort, SYMBOL_COL, TextAlign.Start, tip = "Tap to sort A to Z; tap a row to chart it.") { sort = sort.tap(it) }
             Row(Modifier.weight(1f).horizontalScroll(scroll)) {
                 columns.forEach { col ->

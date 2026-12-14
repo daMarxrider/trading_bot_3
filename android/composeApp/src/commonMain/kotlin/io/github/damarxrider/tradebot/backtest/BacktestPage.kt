@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.backtest
 
+import io.github.damarxrider.tradebot.theme.panel
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -255,7 +256,7 @@ private fun Kpi(label: String, modifier: Modifier, tip: String?, content: @Compo
         )
     }
     Tip(tip ?: Glossary.explainLabel(label), modifier, label) { Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface).border(1.dp, colors.border, RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).panel(12.dp).border(1.dp, colors.border, RoundedCornerShape(12.dp))
             .let { if (help != null) it.clickable(onClickLabel = "Explain $label") { open = true } else it }.padding(12.dp),
     ) {
         Text(label, color = colors.muted, style = LocalTradebotType.current.label, maxLines = 1, overflow = TextOverflow.Ellipsis)

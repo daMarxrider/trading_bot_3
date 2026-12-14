@@ -8,6 +8,7 @@ import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.news.NEWS_SOURCES
 import io.github.damarxrider.tradebot.news.NewsSource
 import io.github.damarxrider.tradebot.news.SourceScope
+import io.github.damarxrider.tradebot.theme.GlassMotion
 import io.github.damarxrider.tradebot.theme.ThemeChoice
 
 /** The settings sub-screens (mockup A's rows). */
@@ -21,6 +22,15 @@ class AppSettings(private val store: KeyValueStore) {
         private set
     var materialYou by mutableStateOf(store.get(KEY_DYNAMIC) == "true")
         private set
+
+    /** How much the Liquid theme's glass moves (#373, desktop `glass_motion`). */
+    var glassMotion by mutableStateOf(GlassMotion.entries.firstOrNull { it.name == store.get(KEY_GLASS_MOTION) } ?: GlassMotion.System)
+        private set
+
+    fun chooseGlassMotion(m: GlassMotion) {
+        glassMotion = m
+        store.put(KEY_GLASS_MOTION, m.name)
+    }
 
     fun chooseTheme(t: ThemeChoice) {
         theme = t
@@ -126,6 +136,7 @@ class AppSettings(private val store: KeyValueStore) {
     companion object {
         const val KEY_THEME = "settings.theme"
         const val KEY_DYNAMIC = "settings.material_you"
+        const val KEY_GLASS_MOTION = "settings.glass_motion"
         const val KEY_ETPS = "portfolio.etps_by_coin"
         const val KEY_CURRENCY = "portfolio.currency"
 

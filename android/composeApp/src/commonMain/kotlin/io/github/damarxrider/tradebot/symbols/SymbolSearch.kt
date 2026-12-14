@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.symbols
 
+import io.github.damarxrider.tradebot.theme.solidSurface
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -111,7 +113,7 @@ fun SymbolPickerSheet(state: MarketsState) {
     ModalBottomSheet(
         onDismissRequest = { state.pickerOpen = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
+        containerColor = colors.solidSurface,
         scrimColor = colors.scrim,
         dragHandle = {
             Spacer(Modifier.padding(top = 16.dp, bottom = 10.dp).size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(colors.outline))
@@ -153,7 +155,7 @@ fun SymbolSearchScreen(state: MarketsState, target: SearchTarget, initialQuery: 
     QuoteRows(state, shown)
     PlatformBackHandler(enabled = true) { state.closeSearch() }
 
-    Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         SearchField(
             query,
             { query = it },

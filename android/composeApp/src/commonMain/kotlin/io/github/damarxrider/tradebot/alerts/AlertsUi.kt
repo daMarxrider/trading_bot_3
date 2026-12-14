@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.alerts
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import io.github.damarxrider.tradebot.ui.SymbolName
 import androidx.compose.foundation.layout.Arrangement
@@ -165,7 +166,7 @@ fun AlertsScreen(state: AlertsState, markets: MarketsState, delivery: AlertDeliv
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     PlatformBackHandler(enabled = true) { state.open = false }
-    Box(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Box(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         Column(Modifier.align(androidx.compose.ui.Alignment.TopCenter).widthIn(max = io.github.damarxrider.tradebot.shell.READABLE_WIDTH).fillMaxSize()) {
             ScreenBar(
                 "Alerts",

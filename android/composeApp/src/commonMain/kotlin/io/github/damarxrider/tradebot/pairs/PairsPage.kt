@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.pairs
 
+import io.github.damarxrider.tradebot.theme.panel
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.Canvas
@@ -517,7 +518,7 @@ private fun Kpis(items: List<Pair<String, String>>, tips: Map<String, String> = 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (label, value) ->
                     Tip(tips[label], Modifier.weight(1f), label) { Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface)
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).panel(12.dp)
                             .border(1.dp, colors.border, RoundedCornerShape(12.dp)).padding(12.dp),
                     ) {
                         Text(label, color = colors.muted, style = type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.theme.solid
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -548,13 +549,13 @@ private fun DrawScope.drawCrosshair(
     val priceLabel = measurer.measure(text, style)
     val pad = 4.dp.toPx()
     val boxW = maxOf(size.width - plotW - 2.dp.toPx(), priceLabel.size.width + 2 * pad)
-    drawRoundRect(colors.surfaceTop, Offset(size.width - boxW, cy - priceLabel.size.height / 2f - 2), Size(boxW, priceLabel.size.height + 4f), CornerRadius(3.dp.toPx()))
+    drawRoundRect(colors.solid(colors.surfaceTop), Offset(size.width - boxW, cy - priceLabel.size.height / 2f - 2), Size(boxW, priceLabel.size.height + 4f), CornerRadius(3.dp.toPx()))
     drawText(priceLabel, topLeft = Offset(size.width - boxW + pad, cy - priceLabel.size.height / 2f))
 
     val timeLabel = measurer.measure(formatTime(candles[i].time, if (timeframe.intraday) TimeStyle.DayClock else TimeStyle.Date), style)
     val tw = timeLabel.size.width + 2 * pad
     val left = (x - tw / 2).coerceIn(0f, maxOf(0f, plotW - tw))
-    drawRoundRect(colors.surfaceTop, Offset(left, bottom), Size(tw, size.height - bottom), CornerRadius(3.dp.toPx()))
+    drawRoundRect(colors.solid(colors.surfaceTop), Offset(left, bottom), Size(tw, size.height - bottom), CornerRadius(3.dp.toPx()))
     drawText(timeLabel, topLeft = Offset(left + pad, bottom + 1.dp.toPx()))
 }
 

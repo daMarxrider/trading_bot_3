@@ -3,6 +3,7 @@
 
 package io.github.damarxrider.tradebot.scanner
 
+import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -82,7 +83,7 @@ fun ScanSetupScreen(state: ScannerState, watchlists: Watchlists) {
     var addingFilter by remember { mutableStateOf(false) }
     PlatformBackHandler(enabled = true) { state.setupOpen = false }
 
-    Column(Modifier.fillMaxSize().background(colors.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    Column(Modifier.fillMaxSize().screenBackground().windowInsetsPadding(WindowInsets.safeDrawing)) {
         ScreenBar(
             "Scan setup",
             lead = { TipIconButton(TbIcons.Back, "Back", "Back to the scan. Changes are kept.", { state.setupOpen = false }) },
