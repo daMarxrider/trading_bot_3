@@ -35,6 +35,9 @@ LEVELS = ("full", "calm", "off")
 CHOICES = (("system", "Follow the system"), ("full", "Full"), ("calm", "Calm"), ("off", "Off"))
 CONFIG_KEY = "glass_motion"
 DEFAULT = "system"
+#: the level in force (set by the window's glass controller): what the switches and segmented
+#: controls of Rune Vibrancy (#376) read when they move
+current = "full"
 
 PORTAL = ("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
           "org.freedesktop.portal.Settings")

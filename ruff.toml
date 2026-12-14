@@ -22,6 +22,7 @@ extend-ignore-names = [
     "*Event",           # paintEvent, resizeEvent, mousePressEvent, mouseDragEvent (pyqtgraph), ...
     "initializeGL", "paintGL", "resizeGL",
     "eventFilter", "sizeHint", "minimumSizeHint", "hasHeightForWidth", "heightForWidth",
+    "drawPrimitive", "pixelMetric",
     "boundingRect", "itemChange", "nextCheckState", "hitButton",
     "rowCount", "columnCount", "headerData", "createHandle", "calendarWidget", "highlightBlock",
     # pyqtgraph overrides

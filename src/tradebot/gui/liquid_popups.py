@@ -36,9 +36,18 @@ from PyQt6.QtGui import (
     QPen,
 )
 from PyQt6.QtOpenGL import QOpenGLFramebufferObject
-from PyQt6.QtWidgets import QApplication, QMainWindow, QProxyStyle, QWidget
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QGroupBox,
+    QMainWindow,
+    QProxyStyle,
+    QStyle,
+    QWidget,
+)
 
-from tradebot.gui import liquid
+from tradebot.gui import liquid, springs
 from tradebot.gui.theme import qcolor
 
 log = logging.getLogger(__name__)
@@ -335,7 +344,8 @@ class PopupGlass(QObject):
 
 
 class LiquidStyle(QProxyStyle):
-    """The app's own style, plus: every popup window that Qt polishes goes to ``glass``."""
+    """The app's own style, plus: every popup window that Qt polishes goes to ``glass`` (Liquid),
+    and checkboxes are switches (Rune Vibrancy, #376)."""
 
     def __init__(self, key: str, glass: PopupGlass):
         super().__init__(key)
@@ -355,6 +365,36 @@ class LiquidStyle(QProxyStyle):
             except Exception:
                 log.exception("popup glass: %s", type(target).__name__)
         return result
+
+    def _rune(self):
+        theme = self.glass._theme()
+        return theme if theme is not None and theme.rune else None
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        theme = self._rune()
+        if theme is not None:
+            try:  # an exception here would abort the app
+                if element == QStyle.PrimitiveElement.PE_IndicatorCheckBox and not isinstance(
+                        widget, QAbstractItemView):
+                    springs.draw_switch(painter, option, widget, theme)
+                    return
+                if element in (QStyle.PrimitiveElement.PE_IndicatorItemViewItemCheck,
+                               QStyle.PrimitiveElement.PE_IndicatorCheckBox):
+                    springs.draw_item_check(painter, option, theme)
+                    return
+            except Exception:
+                log.exception("switch")
+        super().drawPrimitive(element, option, painter, widget)
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        if self._rune() is not None and isinstance(widget, (QCheckBox, QGroupBox)):
+            if metric == QStyle.PixelMetric.PM_IndicatorWidth:
+                return springs.SWITCH_W
+            if metric == QStyle.PixelMetric.PM_IndicatorHeight:
+                return springs.SWITCH_H
+            if metric == QStyle.PixelMetric.PM_CheckBoxLabelSpacing:
+                return 8
+        return super().pixelMetric(metric, option, widget)
 
 
 _STYLE_KEY = "tradebot_style"  #: app property: the name of the app's own style

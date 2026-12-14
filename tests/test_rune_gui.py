@@ -62,12 +62,13 @@ def test_labels_on_the_blue_read():
 
 
 def test_an_unchecked_box_shows_against_a_card():
-    """Its outline came from the border colour, which is translucent in a glass theme and was
-    left at 6 % white: the box all but vanished (#376)."""
-    sheet = theming.stylesheet(RUNE)
+    """Its outline came from the border colour, which is translucent in a glass theme: the box
+    all but vanished (#376). (Rune draws switches instead, below.)"""
+    liquid = BUILTIN["liquid"]
+    sheet = theming.stylesheet(liquid)
     outline = sheet.split("QCheckBox::indicator, QRadioButton::indicator {")[1].split("solid ")[1]
     outline = outline.split(";")[0]
-    assert _contrast(qcolor(outline), _over(RUNE.panel, qcolor(RUNE.bg))) >= 3.0
+    assert _contrast(qcolor(outline), _over(liquid.panel, qcolor(liquid.bg))) >= 3.0
 
 
 def test_the_chart_s_buttons_keep_their_fill_in_a_glass_theme(app, tmp_path):
@@ -163,3 +164,75 @@ def test_soft_gradients_have_no_bands(app):
         longest = max(longest, run)
     assert longest < 40  # plain 8 bits: 60
     assert abs(sum(row[:100]) / 100 - 20.8) < 1 and abs(sum(row[-100:]) / 100 - 29.2) < 1
+
+
+def test_the_spring_overshoots_once_and_settles():
+    from tradebot.gui import springs
+
+    values = [springs.spring(i / 100) for i in range(101)]
+    assert values[0] == 0 and values[-1] == 1
+    assert 1.03 < max(values) < 1.15  # past the end a little, as the sketch's bezier
+    assert springs.travel("full")[0] > springs.travel("calm")[0] > springs.travel("off")[0] == 0
+
+
+@pytest.mark.parametrize("level", ["full", "calm", "off"])
+def test_a_switch_knob_travels_as_the_motion_setting_says(app, monkeypatch, level):
+    from tradebot.gui import motion, springs
+
+    monkeypatch.setattr(motion, "current", level)
+    box = QWidget()
+    assert springs.knob_position(box, False, now=0.0) == 0.0  # first drawn: where it is
+    assert springs.knob_position(box, True, now=10.0) == (1.0 if level == "off" else 0.0)
+    duration = springs.travel(level)[0]
+    if duration:
+        mid = springs.knob_position(box, True, now=10.0 + duration * 0.5)
+        assert 0.3 < mid < 1.2
+    assert springs.knob_position(box, True, now=11.0) == 1.0  # arrived
+
+
+def test_rune_draws_checkboxes_as_switches(app, tmp_path):
+    from PyQt6.QtWidgets import QCheckBox
+
+    from tradebot.gui import springs
+
+    assert "QCheckBox::indicator" not in theming.stylesheet(RUNE)  # the style draws them
+    assert "QCheckBox::indicator" in theming.stylesheet(BUILTIN["graphite"])
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("rune")
+    on, off = QCheckBox("Show volume", checked=True), QCheckBox("Log scale")
+    for box in (on, off):
+        box.show()
+    app.processEvents()
+    assert on.sizeHint().width() > springs.SWITCH_W
+    accent = qcolor(RUNE.accent)
+
+    def track(box):  # left of the knob when on, right of it when off
+        image = box.grab().toImage()
+        mid = image.height() // 2
+        return image.pixelColor(5, mid), image.pixelColor(springs.SWITCH_W - 5, mid)
+
+    lit, _ = track(on)
+    assert abs(lit.blue() - accent.blue()) < 30 and abs(lit.red() - accent.red()) < 30
+    _, dark = track(off)
+    assert abs(dark.blue() - dark.red()) < 12  # a neutral track, not the accent
+    themes.apply("graphite")
+    for box in (on, off):
+        box.close()
+
+
+def test_the_segment_knob_goes_to_the_button_picked(app, tmp_path, monkeypatch):
+    from tradebot.gui import motion
+    from tradebot.gui.dividends import segmented
+
+    monkeypatch.setattr(motion, "current", "off")  # no slide: there at once
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("rune")
+    frame, group = segmented("Month", "Year")
+    frame.show()
+    app.processEvents()
+    knob = frame.findChild(QFrame, "SegmentKnob")
+    assert knob.geometry() == group.button(0).geometry()
+    group.button(1).setChecked(True)
+    assert knob.geometry() == group.button(1).geometry()
+    themes.apply("graphite")
+    frame.close()
