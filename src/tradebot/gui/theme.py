@@ -402,6 +402,13 @@ class ThemeManager(QObject):
         self.changed.emit(theme)
         return theme
 
+    def refresh_fonts(self) -> None:
+        """Set the current theme's fonts again after the system changed its theme or fonts (dark
+        mode in the evening, another UI font). Qt may rebuild its fonts per class from the platform
+        then, which would leave widgets at the platform size until the next theme switch. Nothing
+        happens if they're still right."""
+        set_fonts(self.current)
+
 
 class GlassBackdrop(QWidget):
     """Window background: base colour plus large, soft colour blobs.
