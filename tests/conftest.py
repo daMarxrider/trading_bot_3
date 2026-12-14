@@ -76,7 +76,7 @@ def _flush_deferred_deletes(module):
         qapp.processEvents()
 
 
-_session_app = {}  #: the session's QApplication and the font and palette it started with
+_session_app = {}  #: the session's QApplication and the font it started with
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -87,23 +87,23 @@ def _one_application_reset_per_module(request):
     destroys it at the end of that module and the next module builds a new one, without the fonts the first had
     registered (and a collected QApplication can crash Qt). With pytest-xdist, which module comes first in a worker
     depends on the split (#361). Sharing it means one module's theme or touch styling would reach the next one's
-    size checks, so each GUI module starts with the original stylesheet, font and palette and no active theme.
+    size checks, so each GUI module starts with the original stylesheet and font and no active theme (the app sets no
+    application palette, so there is none to undo).
     Runs before the module's own fixtures, which then find this application."""
     if not hasattr(request.module, "QApplication"):  # only GUI test modules use Qt
         yield
         return
-    from PyQt6.QtGui import QFont, QPalette
+    from PyQt6.QtGui import QFont
     from PyQt6.QtWidgets import QApplication
 
     from tradebot.gui.theme import ThemeManager
     if not _session_app:
         app = QApplication.instance() or QApplication([])
-        _session_app.update(app=app, font=QFont(app.font()), palette=QPalette(app.palette()))
+        _session_app.update(app=app, font=QFont(app.font()))
     else:
         app = _session_app["app"]
         app.setStyleSheet("")
         app.setFont(_session_app["font"])
-        app.setPalette(_session_app["palette"])
         ThemeManager.active = None
     yield
 
