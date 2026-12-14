@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import time
+import weakref
 from dataclasses import dataclass, field
 
 from PyQt6 import sip
@@ -278,20 +279,20 @@ class LongPressTooltips(QObject):
     cell's (#70); with ``on_long_press``, that's called with the global position instead (e.g. a context menu).
     Mouse input is left alone.
 
-    Only active when touch input is possible (``touch``, i.e. touch mode, or a touchscreen present). It
-    watches the input of the window ``root`` is in, where every touch and mouse event arrives first, not
-    every event of the app: a filter on the application runs Python for each paint, polish and layout of
-    every widget, which made a theme switch twice as slow (#353)."""
+    It watches the input of the top-level window ``root`` is shown in, where every touch and mouse event
+    arrives first, rather than every event of the app: a filter on the application runs Python for each
+    paint, polish and layout of every widget, which made a theme switch twice as slow (#353). Native child
+    windows (a widget with its own ``QWindow``, e.g. ``WA_NativeWindow``) aren't watched: input to them
+    doesn't pass the top-level window. ``root`` itself gets a small filter for its Show event, which is
+    when the window it's in is known (it may not exist yet, or ``root`` may move to another one)."""
 
-    def __init__(self, root: QWidget, on_long_press=None, touch: bool = False):
+    def __init__(self, root: QWidget, on_long_press=None):
         super().__init__(root)
         self.root = root
         self.on_long_press = on_long_press
-        self.active = touch or has_touchscreen()
-        if self.active:
-            _LongPressFilter.shared().add(self)
-            root.installEventFilter(self)  # its Show: the window it's shown in, which may not exist yet
-            self._watch_window()
+        _LongPressFilter.shared().add(self)
+        root.installEventFilter(self)
+        self._watch_window()
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show:
@@ -323,7 +324,8 @@ _LONG_PRESS_EVENTS = _PRESS_EVENTS | _MOVE_EVENTS | _END_EVENTS
 
 class _LongPressFilter(QObject):
     """The one filter behind every :class:`LongPressTooltips`, on the windows their roots are shown in: it
-    times the press, then hands the widget under the finger to each of them. Installed while one is alive."""
+    times the press, then hands the widget under the finger to each of them. It holds them weakly, and
+    leaves the windows at the first press after the last of them is gone."""
 
     _instance: _LongPressFilter | None = None
 
@@ -335,39 +337,41 @@ class _LongPressFilter(QObject):
 
     def __init__(self, app: QApplication):
         super().__init__(app)
-        self.targets: dict[int, LongPressTooltips] = {}
-        self.windows: dict[int, QWindow] = {}
+        self.targets: weakref.WeakSet[LongPressTooltips] = weakref.WeakSet()
+        self.windows: list[QWindow] = []
         self._press: QPoint | None = None  # global position of the finger, while it may become a long press
         self._timer = QTimer(self, singleShot=True, interval=int(LONG_PRESS_S * 1000))
         self._timer.timeout.connect(self._show)
 
     def add(self, target: LongPressTooltips) -> None:
-        key = id(target)
-        self.targets[key] = target
-        target.destroyed.connect(lambda _=None, key=key: self._remove(key))
+        # no slot on `destroyed`: it can fire while Python collects garbage, and running Python then crashes
+        self.targets.add(target)
 
     def watch(self, window: QWindow) -> None:
-        key = id(window)
-        if key not in self.windows:
-            self.windows[key] = window
+        self.windows = [w for w in self.windows if not sip.isdeleted(w)]
+        if not any(w is window for w in self.windows):
+            self.windows.append(window)
             window.installEventFilter(self)
-            window.destroyed.connect(lambda _=None, key=key: self.windows.pop(key, None))
 
-    def _remove(self, key: int) -> None:
-        self.targets.pop(key, None)
-        if not self.targets and not sip.isdeleted(self):
-            self._cancel()
-            for window in self.windows.values():
-                if not sip.isdeleted(window):
-                    window.removeEventFilter(self)
-            self.windows.clear()
+    def _alive(self) -> list[LongPressTooltips]:
+        return [t for t in list(self.targets) if not sip.isdeleted(t)]
+
+    def _leave_windows(self) -> None:
+        """No root is left: stop watching the windows (until a new root is shown)."""
+        self._cancel()
+        for window in self.windows:
+            if not sip.isdeleted(window):
+                window.removeEventFilter(self)
+        self.windows = []
 
     def eventFilter(self, obj, event):
         kind = event.type()
         if kind not in _LONG_PRESS_EVENTS:  # most events: out again at once
             return False
         if kind in _PRESS_EVENTS:
-            if _from_touchscreen(event):
+            if not self._alive():  # the roots are gone (checked here, where it's rare and cheap)
+                self._leave_windows()
+            elif _from_touchscreen(event):
                 pos = event.points()[0].globalPosition().toPoint() if kind == QEvent.Type.TouchBegin \
                     else event.globalPosition().toPoint()
                 if self._press is None or (pos - self._press).manhattanLength() > TAP_SLOP_PX:
@@ -392,9 +396,8 @@ class _LongPressFilter(QObject):
         widget = QApplication.widgetAt(pos) if pos is not None else None
         if widget is None:
             return
-        for target in list(self.targets.values()):
-            if not sip.isdeleted(target):
-                target.show_at(widget, pos)
+        for target in self._alive():
+            target.show_at(widget, pos)
 
 
 def tooltip_at(widget: QWidget, global_pos: QPoint) -> str:

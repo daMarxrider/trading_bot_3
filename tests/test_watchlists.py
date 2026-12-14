@@ -113,8 +113,7 @@ from tradebot.gui import watchlists as wl  # noqa: E402
 from tradebot.gui.chart import ChartView  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 
-from .conftest import make_ohlc  # noqa: E402
-from .test_lab_tooltips import touch_press, wait_for  # noqa: E402
+from .conftest import make_ohlc, touch_press, wait_for  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -328,6 +327,9 @@ def test_touch_rows_are_finger_sized_and_long_press_opens_the_menu(app, tmp_path
     p._row_menu(p.list.viewport().mapToGlobal(p.list.visualItemRect(p.list.item(0)).center()))
     assert [a.text() for a in p._menu.actions() if a.text()] == ["Chart AAPL", "Move up", "Move down", "Remove AAPL"]
     assert p._long_press.on_long_press == p._row_menu
+    p.close()
+    p.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.mark.parametrize("v, text", [(187.4, "187.40"), (64123.5, "64,123.50"), (0.0873412, "0.08734")])
