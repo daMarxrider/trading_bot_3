@@ -280,6 +280,29 @@ QFrame#ToolBarDock, QFrame#ToolDock {{ background: {panel}; border: 1px solid {p
     border-radius: {radius}px; }}
 QFrame#ChartFrame {{ background: transparent; }}
 QFrame#ToolDock QFrame#ToolRail {{ border: none; }}
+/* the chart's corner buttons sit on its time axis: a see-through fill would show the years
+   under it */
+QToolButton#ChartCorner:!checked {{ background: {menu_bg}; }}
+QFrame#TickerLens {{ background: {panel}; border: 1px solid {panel_border};
+    border-radius: {radius}px; }}
+QFrame#TickerLens[lensed="true"] {{ background: transparent; border-color: transparent; }}
+QFrame#TickerLens:hover {{ background: {selection}; }}
+QFrame#TickerLens QLabel {{ background: transparent; }}
+QLabel#TickerName {{ font-weight: 650; }}
+QLabel#TickerPrice, QLabel#TickerChange {{ font-family: 'IBM Plex Mono'; font-size: 12px; }}
+QMenu {{ background: transparent; border: none; padding: 6px; }}
+QMenu::item {{ border-radius: 8px; padding: 5px 22px; }}
+QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}
+QComboBox {{ combobox-popup: 0; }}
+QComboBox QAbstractItemView, QAbstractItemView#SymbolPopup {{ background: transparent; border: none;
+    padding: 4px; outline: 0; }}
+QComboBox QAbstractItemView::item, QAbstractItemView#SymbolPopup::item {{ border-radius: 8px;
+    padding: 4px 8px; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected {{
+    background: {selection}; color: {text}; }}
+QToolTip {{ background: transparent; border: none; padding: 5px 9px; }}
+QDialog, QDialog#SymbolDialog, QDialog#StudyDialog {{ background: transparent; border: none; }}
+QCalendarWidget QWidget {{ background: transparent; alternate-background-color: transparent; }}
 QFrame[lensed="true"] QTableView, QFrame[lensed="true"] QListWidget {{
     background: transparent; border-color: transparent; }}
 QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
@@ -398,6 +421,12 @@ def set_fonts(theme: Theme) -> None:
         QApplication.setFont(widget, "QWidget")
 
 
+def _active_theme():
+    """The theme of the active manager, or None: for the popup glass's event filter, which must
+    never raise."""
+    return ThemeManager.active.current if ThemeManager.active is not None else None
+
+
 class ThemeManager(QObject):
     changed = pyqtSignal(object)
     #: the manager that styled the app last: what popups without a manager of their own read colours from
@@ -409,6 +438,9 @@ class ThemeManager(QObject):
         self.themes: dict[str, Theme] = dict(BUILTIN)
         self.themes.update(self._load_user_themes(user_dir or Path("~/.config/tradebot/themes").expanduser()))
         self.current: Theme = self.themes["graphite"]
+        from tradebot.gui import liquid_popups
+
+        liquid_popups.remember_style()  # before any stylesheet hides its name (#373)
 
     @staticmethod
     def _load_user_themes(directory: Path) -> dict[str, Theme]:
@@ -430,6 +462,10 @@ class ThemeManager(QObject):
         ThemeManager.active = self
         app = QApplication.instance()
         load_fonts()
+        if theme.liquid:  # glass popups (#373): the style that gives them glass, from now on
+            from tradebot.gui import liquid_popups
+
+            liquid_popups.install(_active_theme)
         app.setStyleSheet(stylesheet(theme, self.touch))
         set_fonts(theme)
         self.changed.emit(theme)

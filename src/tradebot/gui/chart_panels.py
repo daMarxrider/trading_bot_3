@@ -34,6 +34,7 @@ from tradebot.config import Settings
 from tradebot.gui.chart import ChartView
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
+from tradebot.gui.ticker_strip import TickerStrip
 
 PAGE_MARGINS = (16, 16, 16, 16)
 SIDE_GAP = 10  #: px between the charts and the sidebar
@@ -206,6 +207,10 @@ class ChartPanels(QWidget):
         body.addWidget(first.sidebar)
         lay.addLayout(body, 1)
         self.floating = False
+        # the Liquid theme's ticker strip: the shown watchlist's first symbols as small lenses
+        self.ticker = TickerStrip(first.watchlists, themes, self)
+        self.ticker.open_symbol.connect(lambda symbol: self.active.open_symbol(symbol))
+        self.ticker.hide()
         first.sidebar.toggle.clicked.connect(lambda: QTimer.singleShot(0, self._place_overlays))
         themes.changed.connect(lambda t: self.set_floating(t.liquid))
         self.set_floating(themes.current.liquid)
@@ -225,7 +230,7 @@ class ChartPanels(QWidget):
             body.removeWidget(sidebar)
             self._side_gap.changeSize(0, 0, *GAP_POLICY)
             self.bars.setContentsMargins(10, 8, 10, 8)
-            for widget in (self.bar_dock, self.rail_frame, sidebar):
+            for widget in (self.bar_dock, self.rail_frame, sidebar, self.ticker):
                 widget.raise_()
                 widget.show()
         else:
@@ -235,6 +240,7 @@ class ChartPanels(QWidget):
             body.addWidget(sidebar)
             self._side_gap.changeSize(SIDE_GAP, 0, *GAP_POLICY)
             self.bars.setContentsMargins(0, 0, 0, 0)
+            self.ticker.hide()
             for panel in self.panels:
                 panel.set_inset(0)
         self.rail_frame.setObjectName("ToolDock" if on else "ChartFrame")
@@ -249,8 +255,9 @@ class ChartPanels(QWidget):
 
     def _place_overlays(self):
         """Lay the floating glass out: the toolbar along the top, the sidebar down the right, the
-        rail down the left, over the chart. The chart starts below the toolbar, runs under the
-        rail, and ends left of the sidebar, so the price axis is never under glass."""
+        rail down the left, the ticker strip between them under the toolbar. The chart starts
+        below the strip, runs under the rail, and ends left of the sidebar, so the price axis is
+        never under glass."""
         if not self.floating:
             return
         g, w, h = FLOAT_GAP, self.width(), self.height()
@@ -262,7 +269,9 @@ class ChartPanels(QWidget):
         sidebar.setGeometry(w - g - side_w, top, side_w, max(0, h - top - g))
         rail_w = self.rail_frame.sizeHint().width()
         self.rail_frame.setGeometry(g, top, rail_w, max(0, h - top - g))
-        self.layout().setContentsMargins(0, top, side_w + 2 * g, g)
+        strip_x, strip_h = 2 * g + rail_w, self.ticker.sizeHint().height()
+        self.ticker.setGeometry(strip_x, top, max(0, w - strip_x - 2 * g - side_w), strip_h)
+        self.layout().setContentsMargins(0, top + strip_h + g, side_w + 2 * g, g)
         QTimer.singleShot(0, lambda: self._apply_inset(2 * g + rail_w))
 
     def _apply_inset(self, left: int):

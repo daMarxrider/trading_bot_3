@@ -47,7 +47,7 @@ from tradebot.gui.portfolio_backtest import PortfolioBacktestView
 from tradebot.gui.scripts_page import ScriptsView
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
-from tradebot.gui import blur
+from tradebot.gui import blur, motion
 from tradebot.gui.liquid import LiquidController
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
 from tradebot.gui.touch import has_touchscreen
@@ -69,7 +69,7 @@ SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange, QEvent.Type.StyleCh
 
 class MainWindow(QMainWindow):
     def __init__(self, themes: ThemeManager, theme_key: str = "graphite", settings: Settings | None = None,
-                 opengl: bool = False, glass_blur: bool = False):
+                 opengl: bool = False, glass_blur: bool = False, glass_motion: str = "system"):
         super().__init__()
         self.setWindowTitle("tradebot")
         self.resize(1440, 900)
@@ -228,6 +228,8 @@ class MainWindow(QMainWindow):
             lambda _: self.calendar.set_active(self.stack.currentWidget() is self.calendar))
         # the Liquid theme's glass (#373): a page's panels become lenses once it's shown
         self.liquid = LiquidController(self, root, themes)
+        self.liquid.set_motion(glass_motion)
+        self.liquid.note.connect(lambda text: self.statusBar().showMessage(text, 15000))
         self.stack.currentChanged.connect(lambda _: self.liquid.rescan())
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
@@ -331,6 +333,7 @@ class MainWindow(QMainWindow):
             dialog = self._settings_dialog = SettingsDialog(self.themes, self.theme_key, None, embedded=True,
                                                             app_settings=self._app_settings)
             dialog.theme_chosen.connect(self._theme_chosen)
+            dialog.glass_motion_chosen.connect(self._glass_motion_chosen)
             dialog.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
@@ -370,6 +373,13 @@ class MainWindow(QMainWindow):
         t = self.themes.current  # Liquid's lenses refract the painted backdrop, never the desktop's
         self.backdrop.blur_active = blur.set_blur(self, self.blur_backend, t.glass and not t.liquid)
         self.backdrop.update()
+
+    def _glass_motion_chosen(self, setting: str):
+        """The Liquid theme's Glass motion (#373), from the settings: applied and remembered."""
+        self.liquid.set_motion(setting)
+        if not save_config_value(motion.CONFIG_KEY, setting):
+            note = f"glass motion not saved: couldn't write {config_path()}"
+            self.statusBar().showMessage(note, 8000)
 
     def _theme_chosen(self, key: str):
         """Apply a theme picked in the settings and remember it as ``theme`` in the config file (#49)."""
@@ -419,7 +429,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = str(config.get("touch_mode", "auto")).lower()
     themes = ThemeManager(touch=mode == "on" or (mode == "auto" and has_touchscreen()))
     window = MainWindow(themes, config.get("theme", "graphite"), Settings(), opengl=bool(config.get("gpu_rendering", False)),
-                        glass_blur=blur.wants_blur(config))
+                        glass_blur=blur.wants_blur(config),
+                        glass_motion=str(config.get(motion.CONFIG_KEY, motion.DEFAULT)))
     window.show()
     if getattr(sys, "frozen", False) and check_enabled():  # a source install's version number says nothing (#302)
         QTimer.singleShot(3000, window.update_banner.check)  # in the background, after the window is up

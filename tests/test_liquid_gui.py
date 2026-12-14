@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QPoint, QRect, QRectF
+from PyQt6.QtCore import QPoint, QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication, QFrame, QVBoxLayout, QWidget
 
@@ -139,3 +139,282 @@ def test_what_is_under_the_glass_is_painted_into_the_scene(app, tmp_path):
     assert controller.version_for(crop) > controller._base_serial
     assert controller.version_for(QRect(500, 300, 50, 50)) == controller._base_serial
     window.close()
+
+
+def _chart_under_card(app, tmp_path):
+    """A window with a pyqtgraph view (red background, like a chart) under a card."""
+    pg = pytest.importorskip("pyqtgraph")
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QWidget()
+    window.resize(600, 400)
+    root = GlassBackdrop(themes, window)
+    root.setGeometry(window.rect())
+    chart = pg.GraphicsView(root)
+    chart.setBackground("#ff0000")
+    chart.setGeometry(root.rect())
+    chart.setProperty("underGlass", True)
+    card = QFrame(root, objectName="Card")
+    card.setGeometry(40, 40, 200, 120)
+    controller = liquid.LiquidController(window, root, themes)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    return window, root, chart, controller
+
+
+def test_the_window_backdrop_never_shows_the_glass_copy_of_the_chart(app, tmp_path):
+    """The chart is drawn over the backdrop with a clear background: a copy of it in the backdrop
+    would show through as ghosts of old crosshairs and legends (#373)."""
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    window, root, _chart, controller = _chart_under_card(app, tmp_path)
+    assert controller._paint_sources()
+    painted = QImage(controller.scene.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    painted.setDevicePixelRatio(controller.scene.devicePixelRatio())
+    p = QPainter(painted)
+    root.liquid_painter(p)
+    p.end()
+    assert QColor(controller.scene.pixel(140, 100)).red() > 200  # the lenses refract the chart …
+    assert painted.pixel(140, 100) == controller._base.pixel(140, 100)  # … the window shows none
+    window.close()
+
+
+def test_painting_the_chart_into_the_glass_leaves_its_repaints_alone(app, tmp_path):
+    """No paint event goes to the chart's view: one would use up the repaints it has pending on
+    screen, and old crosshairs would stay there (#373)."""
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    window, _root, chart, controller = _chart_under_card(app, tmp_path)
+    seen = []
+
+    class Count(QWidget):
+        def eventFilter(self, obj, event):
+            if event.type() == event.Type.Paint:
+                seen.append(obj)
+            return False
+
+    counter = Count()
+    chart.viewport().installEventFilter(counter)
+    controller._dirty.add(chart)
+    assert controller._paint_sources()
+    assert seen == []
+    window.close()
+
+
+def test_popups_get_glass_in_liquid_only(app, tmp_path):
+    from PyQt6.QtWidgets import QDialog, QMainWindow, QMenu
+
+    from tradebot.gui import liquid_popups
+
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QMainWindow()
+    window.resize(500, 400)
+    window.show()
+    assert liquid_popups.popup_kind(window) is None
+    assert liquid_popups.popup_kind(QDialog(window)) == "dialog"
+    themes.apply("liquid")
+    glass = app.findChild(liquid_popups.PopupGlass)
+    assert glass is not None
+    assert liquid_popups.install(lambda: themes.current) is glass  # once per application
+    menu = QMenu(window)
+    menu.addAction("Open on chart")
+    menu.popup(window.mapToGlobal(window.rect().center()))
+    app.processEvents()
+    assert menu.property("liquidPopup") == "menu"
+    assert menu.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    shot = menu.grab().toImage()
+    assert shot.pixelColor(0, 0).alpha() == 0  # round corners: nothing outside them
+    middle = shot.pixelColor(shot.width() // 2, shot.height() // 2)
+    assert middle.alpha() == 255  # the glass, or without OpenGL the plain panel
+    menu.close()
+    themes.apply("graphite")
+    menu.popup(window.mapToGlobal(window.rect().center()))
+    app.processEvents()
+    assert menu.grab().toImage().pixelColor(0, 0).alpha() == 255  # the stylesheet's square menu
+    menu.close()
+    window.close()
+
+
+def test_glass_motion_follows_the_setting_then_the_system():
+    from tradebot.gui import motion
+
+    assert motion.level("system", reduced=False) == "full"
+    assert motion.level("system", reduced=True) == "calm"
+    assert motion.level("off", reduced=False) == "off"
+    assert motion.level("full", reduced=True) == "full"  # asked for: it wins
+    assert motion.level("nonsense", reduced=False) == "full"
+
+
+def test_the_portal_answer_is_unwrapped():
+    from tradebot.gui import motion
+
+    class Variant:
+        def __init__(self, value):
+            self.value = value
+
+        def variant(self):
+            return self.value
+
+    assert motion.animations_off(False) is True
+    assert motion.animations_off(Variant(Variant(False))) is True  # Read wraps it twice
+    assert motion.animations_off(Variant(True)) is False
+
+
+def test_asking_the_system_never_raises(monkeypatch):
+    from tradebot.gui import motion
+
+    def broken():
+        raise RuntimeError("no session bus")
+
+    monkeypatch.setattr(motion, "_portal_reduced", broken)
+    assert motion.reduced_motion("linux") is False
+
+
+@pytest.mark.parametrize(
+    "case", [("full", True, True), ("calm", True, False), ("off", False, False)])
+def test_motion_levels_of_the_pointer(app, tmp_path, monkeypatch, case):
+    setting, light, ripples = case  # the light follows the pointer, ripples run behind it
+    monkeypatch.setattr(liquid, "gl_available", lambda: False)
+    themes, window, _root, _outer, _inner, controller = _window(tmp_path)
+    window.show()
+    themes.apply("liquid")
+    controller.set_motion(setting)
+    start = QPoint(controller.cursor)
+    inside = window.mapToGlobal(QPoint(300, 200))
+
+    class Cursor:
+        @staticmethod
+        def pos():
+            return inside
+
+    monkeypatch.setattr(liquid, "QCursor", Cursor)
+    controller._track_pointer(now=1.0)
+    assert (controller.cursor == inside) is light
+    assert (controller.cursor == start) is not light
+    assert bool(controller.trail) is ripples
+    window.close()
+
+
+def test_a_tick_tints_its_lens_and_swells_it_only_at_full_motion(app, tmp_path):
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    from types import SimpleNamespace
+
+    from PyQt6.QtCore import QObject, pyqtSignal
+
+    from tradebot.gui.ticker_strip import TickerStrip
+
+    class Lists(QObject):
+        quoted = pyqtSignal(str)
+        changed = pyqtSignal()
+
+        def __init__(self):
+            super().__init__()
+            self.quotes = {"BTC/USDT": (100.0, 0.01, True)}
+            self.selector = SimpleNamespace(currentTextChanged=self.changed)
+
+        def symbols(self):
+            return ["BTC/USDT"]
+
+        def load_quote(self, symbol):
+            pass
+
+    themes, window, root, _outer, _inner, controller = _window(tmp_path)
+    lists = Lists()
+    strip = TickerStrip(lists, themes, root)
+    strip.setGeometry(20, 300, 500, 40)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    pill = strip.pills[0]
+    assert pill.lens() is not None and pill.symbol == "BTC/USDT"
+    for setting, swells in (("full", True), ("calm", False)):
+        controller.set_motion(setting)
+        lists.quoted.emit("BTC/USDT")  # the first price: no tick yet
+        lists.quotes["BTC/USDT"] = (lists.quotes["BTC/USDT"][0] + 1, 0.02, True)
+        lists.quoted.emit("BTC/USDT")
+        assert pill.lens().tint is not None  # up: the up colour
+        assert (pill.lens().pulse > 0) is swells
+        pill.lens().pulse, pill.lens().tint = 0.0, None
+    window.close()
+
+
+def test_a_shader_that_does_not_build_drops_every_lens(app, tmp_path):
+    if not liquid.gl_available():
+        pytest.skip("no OpenGL here")
+    themes, window, _root, outer, _inner, controller = _window(tmp_path)
+    notes = []
+    controller.note.connect(notes.append)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    assert controller.lenses
+    controller.gl_failed("0:1(1): error: syntax error")
+    app.processEvents()
+    assert controller.lenses == {} and not outer.property("lensed")  # the tinted panel again
+    assert notes == [liquid.NO_GL_NOTE]
+    controller.gl_failed("again")
+    assert len(notes) == 1  # said once
+    window.close()
+
+
+def test_no_opengl_says_so_once(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(liquid, "gl_available", lambda: False)
+    themes, window, _root, _outer, _inner, controller = _window(tmp_path)
+    notes = []
+    controller.note.connect(notes.append)
+    themes.apply("liquid")
+    themes.apply("graphite")
+    themes.apply("liquid")
+    assert notes == [liquid.NO_GL_NOTE]
+    window.close()
+
+
+def test_a_popup_leaves_nothing_behind_once_hidden_and_deleted(app, tmp_path):
+    """Its glass goes when it hides; nothing listens for it being destroyed (a Python slot on
+    ``destroyed`` crashed during garbage collection), and deleting it is safe (#373)."""
+    import gc
+
+    from PyQt6.QtWidgets import QMainWindow, QMenu
+
+    from tradebot.gui import liquid_popups
+
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QMainWindow()
+    window.resize(400, 300)
+    window.show()
+    themes.apply("liquid")
+    glass = app.findChild(liquid_popups.PopupGlass)
+    menu = QMenu(window)
+    menu.addAction("Remove")
+    menu.popup(window.mapToGlobal(window.rect().center()))
+    app.processEvents()
+    assert glass._glass  # its glass, while it shows
+    menu.close()
+    app.processEvents()
+    assert not glass._glass
+    menu.deleteLater()
+    app.processEvents()
+    gc.collect()
+    themes.apply("graphite")
+    window.close()
+
+
+def test_the_popup_filter_never_raises_without_an_active_theme(app, tmp_path):
+    """An exception in an event filter aborts the app (#373): no active manager is "not Liquid"."""
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QMenu
+
+    from tradebot.gui import liquid_popups
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("liquid")
+    glass = app.findChild(liquid_popups.PopupGlass)
+    menu = QMenu()
+    ThemeManager.active = None
+    try:
+        for kind in (QEvent.Type.Show, QEvent.Type.Paint, QEvent.Type.Move, QEvent.Type.Hide):
+            assert glass.eventFilter(menu, QEvent(kind)) is False
+    finally:
+        ThemeManager.active = themes
+        themes.apply("graphite")
