@@ -2,7 +2,9 @@
 # Copyright (C) 2026 daMarxrider
 """Backtest lab: every input, choice and result explains itself on hover, and on a long press by touch (#70)."""
 
+import gc
 import os
+import weakref
 
 
 import pytest
@@ -11,16 +13,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PyQt6.QtGui import QInputDevice, QMouseEvent, QPointingDevice  # noqa: E402
+from PyQt6.QtCore import QEvent, QPoint, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QFormLayout, QLabel, QScrollArea, QToolTip  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QFormLayout, QLabel, QScrollArea, QToolTip, QWidget  # noqa: E402
 
 from tradebot.algorithms import build_algorithm  # noqa: E402
 from tradebot.backtest import backtest  # noqa: E402
 from tradebot.glossary import METRICS, OBJECTIVES, STRATEGIES, TERMS  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
+from tradebot.gui import touch  # noqa: E402
 from tradebot.gui.touch import tooltip_at  # noqa: E402
+
+from .conftest import touch_press, wait_for  # noqa: E402
 from tradebot.gui.views import BacktestView  # noqa: E402
 
 from .conftest import make_ohlc  # noqa: E402
@@ -33,18 +37,28 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-@pytest.fixture
-def lab(app, tmp_path):
+def make_lab(app, tmp_path):
     themes = ThemeManager(user_dir=tmp_path)
     themes.apply("dark")
     view = BacktestView(None, themes, ["TEST"])
     view.resize(1200, 800)
     view.show()
     app.processEvents()
-    yield view
+    return view
+
+
+def close_lab(app, view):
     view.close()  # windows of earlier tests would otherwise cover this one's
     view.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # gone now, and its long-press filter with it
     app.processEvents()
+
+
+@pytest.fixture
+def lab(app, tmp_path):
+    view = make_lab(app, tmp_path)
+    yield view
+    close_lab(app, view)
 
 
 def test_every_form_row_explains_itself(lab):
@@ -87,25 +101,6 @@ def test_tooltips_wrap(lab):
     assert lab.population.toolTip().startswith("<qt>")  # rich text: Qt wraps it instead of one wide line
 
 
-def touch_press(widget, pos, kind=QEvent.Type.MouseButtonPress):
-    device = QPointingDevice("finger", 1, QInputDevice.DeviceType.TouchScreen, QPointingDevice.PointerType.Finger,
-                             QInputDevice.Capability.Position, 1, 0)
-    local = QPointF(pos)
-    event = QMouseEvent(kind, local, QPointF(widget.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
-                        Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
-                        Qt.KeyboardModifier.NoModifier, device)
-    QApplication.sendEvent(widget, event)
-
-
-def wait_for(condition, timeout_ms=10000):
-    """Poll until ``condition()`` holds (PyQt6's QTest has no qWaitFor); returns whether it did."""
-    waited = 0
-    while not condition() and waited < timeout_ms:
-        QTest.qWait(20)
-        waited += 20
-    return condition()
-
-
 def test_long_press_by_touch_shows_the_tooltip(lab):
     field = lab.population
     lab.findChild(QScrollArea).ensureWidgetVisible(field)  # a field clipped by the viewport would hit another widget
@@ -116,12 +111,43 @@ def test_long_press_by_touch_shows_the_tooltip(lab):
     # poll: on a loaded CI runner the 500 ms long-press timer can fire well after a fixed wait would have ended
     wait_for(lambda: QToolTip.isVisible() and QToolTip.text() == field.toolTip())
     assert QToolTip.isVisible() and QToolTip.text() == field.toolTip(), (hit, QToolTip.text()[:60])
+    touch_press(field, center, QEvent.Type.MouseButtonRelease)  # no button left down for later tests
     QToolTip.hideText()
 
     touch_press(field, center)  # a short tap shows nothing
     touch_press(field, center, QEvent.Type.MouseButtonRelease)
     QTest.qWait(1000)  # well past the 500 ms long press: the release must have cancelled the timer
     assert not QToolTip.isVisible()
+
+
+def test_long_press_filter_stays_out_of_a_theme_switch(app, tmp_path, monkeypatch):
+    """The long-press filter runs Python for each event it sees. It watches the window's input, not the
+    thousands of polish and paint events of a theme switch, which made the switch twice as slow while it
+    filtered the whole app (#353)."""
+    calls = []
+    monkeypatch.setattr(touch._LongPressFilter, "eventFilter", lambda self, obj, event: calls.append(1) or False)
+    view = make_lab(app, tmp_path)
+    try:
+        calls.clear()
+        view.themes.apply("light")
+        app.processEvents()
+        assert len(calls) < 50, len(calls)  # an app-wide filter saw over 10,000 here
+        center = view.population.rect().center()
+        touch_press(view.population, center)  # it does see the input
+        touch_press(view.population, center, QEvent.Type.MouseButtonRelease)
+        assert calls
+    finally:
+        close_lab(app, view)
+
+
+def test_a_dropped_root_is_collected(app):
+    """The shared filter holds the roots weakly: one dropped without deleteLater() doesn't live on."""
+    root = QWidget()
+    touch.LongPressTooltips(root)
+    gone = weakref.ref(root)
+    del root
+    gc.collect()
+    assert gone() is None
 
 
 def test_tooltip_at_finds_table_cells_headers_and_labels(lab):

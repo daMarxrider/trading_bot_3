@@ -252,3 +252,31 @@ def _no_calendar_downloads(monkeypatch):
     import tradebot.economic
 
     monkeypatch.setattr(tradebot.economic, "fetch_feed", lambda: [])
+
+
+def touch_press(widget, pos, kind=None):
+    """A press (or ``kind``, e.g. a release) by a finger on a touchscreen at ``pos`` in ``widget``, sent to its
+    window: that's where real touch input arrives. Send the release too, or Qt keeps the button down."""
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QInputDevice, QMouseEvent, QPointingDevice
+    from PyQt6.QtWidgets import QApplication
+
+    kind = kind or QEvent.Type.MouseButtonPress
+    device = QPointingDevice("finger", 1, QInputDevice.DeviceType.TouchScreen, QPointingDevice.PointerType.Finger,
+                             QInputDevice.Capability.Position, 1, 0)
+    local = QPointF(widget.mapTo(widget.window(), pos))
+    event = QMouseEvent(kind, local, QPointF(widget.mapToGlobal(pos)), Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton if kind == QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, device)
+    QApplication.sendEvent(widget.window().windowHandle(), event)
+
+
+def wait_for(condition, timeout_ms=10000):
+    """Poll until ``condition()`` holds (PyQt6's QTest has no qWaitFor); returns whether it did."""
+    from PyQt6.QtTest import QTest
+
+    waited = 0
+    while not condition() and waited < timeout_ms:
+        QTest.qWait(20)
+        waited += 20
+    return condition()

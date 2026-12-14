@@ -79,7 +79,10 @@ class MainWindow(QMainWindow):
                                                                           opengl=opengl, **kw))
         # what the symbol dialog shows besides search results: prices, recent symbols, the watchlists (#220)
         self.symbol_context = SymbolContext(engine, settings, themes, lambda: self.chart.watchlists.lists)
-        QTimer.singleShot(1500, lambda: self.symbol_context.prewarm(search, self))  # ready before the first click
+        self._search = search
+        # ready before the first click; a bound method, so it's dropped with the window (a lambda would fire
+        # after a closed window is gone, and keep it alive until then)
+        QTimer.singleShot(1500, self._prewarm_symbol_dialog)
         QTimer.singleShot(2000, self.chart.prewarm_studies)  # and the indicator dialog before the first "/" (#230)
         self.screener = ScreenerView(engine, themes, symbols)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
@@ -249,6 +252,9 @@ class MainWindow(QMainWindow):
         if self.chart.opengl_note:  # GPU rendering is on but OpenGL isn't available (#71)
             self.statusBar().showMessage(self.chart.opengl_note, 15000)
         run_async(partial(warm_up, engine, symbols), lambda _: None, lambda err: None)
+
+    def _prewarm_symbol_dialog(self):
+        self.symbol_context.prewarm(self._search, self)
 
     def _bots_running(self, _modes=None):
         self._kill_ui(self.kill_btn.isChecked())
