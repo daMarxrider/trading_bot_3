@@ -18,7 +18,7 @@ from tradebot.analysis.reversion import reversion
 from tradebot.core.models import split_pair
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui.common import SymbolCompleter, card, run_async
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 from tradebot.symbols import SymbolSearch
 
 
@@ -99,9 +99,13 @@ class PairView(QWidget):
         lay.addWidget(title)
         lay.addWidget(card(_row(row), _row(trade)))
         lay.addWidget(self.numbers)
-        lay.addWidget(self.prices, 3)
-        lay.addWidget(self.zplot, 2)
-        lay.addWidget(self.chance, 1)
+        # the three linked plots on one card: in a glass theme they are see-through over it (#376)
+        plots = card()
+        plots.layout().setSpacing(8)
+        plots.layout().addWidget(self.prices, 3)
+        plots.layout().addWidget(self.zplot, 2)
+        plots.layout().addWidget(self.chance, 1)
+        lay.addWidget(plots, 1)
         themes.changed.connect(self._style)
         self._style(themes.current)
 
@@ -114,7 +118,7 @@ class PairView(QWidget):
 
     def _style(self, t):
         for plot in (self.prices, self.zplot, self.chance):
-            plot.setBackground(None if t.glass else qcolor(t.panel))
+            plot_background(plot, t)
             for name in ("left", "bottom"):
                 plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
                 plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

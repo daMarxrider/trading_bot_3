@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
 
 from tradebot import dividends as dv
 from tradebot.gui.common import EmptyState, card, up_down_mark
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 NO_HISTORY = (
     "The history rebuilds the shares you held on each ex-date from the dates of your "
@@ -36,7 +36,7 @@ DISCLAIMER = (
 
 
 def _style(plot: pg.PlotWidget, t) -> None:
-    plot.setBackground(None if t.glass else qcolor(t.panel))
+    plot_background(plot, t)
     for name in ("right", "bottom"):
         plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
         plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

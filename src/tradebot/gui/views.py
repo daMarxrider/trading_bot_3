@@ -94,7 +94,7 @@ from tradebot.gui.symbol_cell import (
     request_names,
     symbol_tip,
 )
-from tradebot.gui.theme import GLASS_VIEW, ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, qcolor, style_plot
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
 from tradebot.symbols import SymbolSearch
 
@@ -860,6 +860,8 @@ class PortfolioView(QWidget):
         self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.setMinimumHeight(180)
+        style_plot(self.perf_plot, self.themes.current)
+        self.themes.changed.connect(lambda t: style_plot(self.perf_plot, t))
         self.perf_legend = _Legend(self.themes)  # a row per line: the ticker, the name beneath (#310)
         self.corr_model, self.risk_model, self.reb_model = DataFrameModel(), DataFrameModel(formats={
             "weight": pct, "volatility": pct, "risk_share": pct}), DataFrameModel(formats={
@@ -1608,11 +1610,8 @@ class BacktestView(QWidget):
         self._style(themes.current)
 
     def _style(self, t):
-        self.plot.setBackground(None if t.glass else qcolor(t.panel))
-        self.plot.setStyleSheet(GLASS_VIEW if t.glass else "")
-        for name in ("left", "bottom"):
-            self.plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
-            self.plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
+        for plot in (self.plot, self.underwater, self.heatmap):
+            style_plot(plot, t)
 
     def _algo_changed(self, name):
         self.members_card.setVisible(ALGORITHMS.get(name) is VotingEnsemble)

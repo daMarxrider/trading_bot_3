@@ -189,9 +189,16 @@ class SettingsDialog(QDialog):
         return box
 
     def _rendering_box(self) -> QGroupBox:
-        """GPU rendering of the chart (#71): off by default, read at startup."""
+        """The interface size and GPU rendering of the chart (#71), both read at startup."""
         box = QGroupBox("Rendering")
         lay = QVBoxLayout(box)
+        size_row = QFormLayout()
+        size_row.addRow("Interface size", self._ui_scale_box())
+        lay.addLayout(size_row)
+        lay.addWidget(QLabel("Auto fits the interface to your monitor's pixel density on Linux, so "
+                             "a 4K monitor left at scale 1 doesn't make it tiny; Windows and macOS "
+                             "scale it themselves. A percentage enlarges the system's size. Applies "
+                             "after a restart.", objectName="Muted", wordWrap=True))
         self.gpu_box = QCheckBox("GPU rendering (experimental)")
         self.gpu_box.setChecked(bool(load_config().get("gpu_rendering", False)))
         self.gpu_box.toggled.connect(self._save_gpu_rendering)
@@ -200,6 +207,26 @@ class SettingsDialog(QDialog):
                              "Without OpenGL (no driver, a VM, remote desktop) the chart uses the normal renderer.",
                              objectName="Muted", wordWrap=True))
         return box
+
+    def _ui_scale_box(self) -> QComboBox:
+        from tradebot.gui import ui_scale
+
+        box = self.ui_scale_box = QComboBox()
+        for key, text in ui_scale.CHOICES:
+            box.addItem(text, key)
+        saved = str(load_config().get(ui_scale.CONFIG_KEY, ui_scale.DEFAULT)).strip().lower()
+        box.setCurrentIndex(max(box.findData(saved), 0))
+        box.currentIndexChanged.connect(lambda _: self._save_ui_scale(box.currentData()))
+        return box
+
+    def _save_ui_scale(self, value: str):
+        from tradebot.gui import ui_scale
+
+        label = dict(ui_scale.CHOICES)[value]
+        if save_config_value(ui_scale.CONFIG_KEY, value):
+            self.message.emit(f"Interface size {label}: restart tradebot to apply")
+        else:
+            self.message.emit(f"Interface size not saved: couldn't write {config_path()}")
 
     def _save_gpu_rendering(self, on: bool):
         if save_config_value("gpu_rendering", on):

@@ -30,7 +30,7 @@ from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_m
 from tradebot.gui.dividend_history import GrowthPage, HistoryPage
 from tradebot.gui.springs import SegmentKnob
 from tradebot.gui.symbol_cell import SymbolLabel, install_symbol_column
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 DASH, TIMES = chr(0x2013), chr(0xD7)  #: en dash for a missing figure; the "x" of "0.51 USD x 25"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -131,7 +131,7 @@ class ReceivedChart(pg.PlotWidget):
 
     def redraw(self):
         t = self.themes.current
-        self.setBackground(None if t.glass else qcolor(t.panel))
+        plot_background(self, t)
         for name in ("right", "bottom"):
             self.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
             self.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

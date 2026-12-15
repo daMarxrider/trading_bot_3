@@ -58,7 +58,7 @@ from tradebot.gui.common import (
     shortfall,
     tooltip,
 )
-from tradebot.gui.theme import GLASS_VIEW, ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
 from tradebot.gui.views import MemberPicker, _explain_choices, _explained_row, _signed_color, _table, _title
 from tradebot.symbols import SymbolSearch
@@ -356,8 +356,7 @@ class EvolveView(QWidget):
 
     def _style(self, t):
         for plot in (self.equity, self.history):
-            plot.setBackground(None if t.glass else qcolor(t.panel))
-            plot.setStyleSheet(GLASS_VIEW if t.glass else "")
+            plot_background(plot, t)
             for name in ("left", "bottom"):
                 plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
                 plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

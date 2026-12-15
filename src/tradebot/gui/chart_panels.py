@@ -269,8 +269,13 @@ class ChartPanels(QWidget):
             return
         g, w, h = FLOAT_GAP, self.width(), self.height()
         sidebar = self.panels[0].sidebar
-        bar_h = self.bar_dock.sizeHint().height()
-        self.bar_dock.setGeometry(g, g, max(0, w - 2 * g), bar_h)
+        bar_w = max(0, w - 2 * g)
+        # the height at this width: the size hint is the wrapping toolbar's at its narrowest,
+        # two rows even where one fits (an empty band under the tools on a wide window)
+        bar_h = self.bar_dock.heightForWidth(bar_w)
+        if bar_h < 0:
+            bar_h = self.bar_dock.sizeHint().height()
+        self.bar_dock.setGeometry(g, g, bar_w, bar_h)
         top = 2 * g + bar_h
         side_w = sidebar.sizeHint().width()
         sidebar.setGeometry(w - g - side_w, top, side_w, max(0, h - top - g))

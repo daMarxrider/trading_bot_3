@@ -28,7 +28,7 @@ from tradebot.backtest.portfolio import ALLOCATIONS, BASKET, REBALANCE, portfoli
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui.common import DataFrameModel, card, run_async
 from tradebot.gui.symbol_cell import install_symbol_column
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 
 class PortfolioBacktestView(QWidget):
@@ -115,7 +115,7 @@ class PortfolioBacktestView(QWidget):
         self._style(themes.current)
 
     def _style(self, t):
-        self.plot.setBackground(None if t.glass else qcolor(t.panel))
+        plot_background(self.plot, t)
         for name in ("left", "bottom"):
             self.plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
             self.plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))

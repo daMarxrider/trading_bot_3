@@ -123,6 +123,7 @@ BUILTIN: dict[str, Theme] = {
         text="#eef1ff", muted="#9aa3c7", accent="#7c9cff", up="#2ee6a6", down="#ff5c8a",
         grid="rgba(255, 255, 255, 0.07)", input_bg="rgba(255, 255, 255, 0.08)", selection="rgba(124, 156, 255, 0.35)",
         radius=16, glass=True,
+        accent_ink="#0b1030",  # white on the light accent is 2.6:1, too faint on a checked button
     ),
     "dark": Theme(
         name="Modern Dark", bg="#0f1115", panel="#171a21", panel_border="#262b36", text="#e6e8ee", muted="#8b93a7",
@@ -189,6 +190,12 @@ QToolButton::menu-indicator {{ image: none; }}
    rules, and touch mode's size and padding, pushed them out of the text's row (#226) */
 QLineEdit QToolButton {{ background: transparent; border: none; padding: 0; min-height: 0; }}
 QToolButton#ChartCorner {{ padding: 0; min-height: 0; }}
+/* the chart's corner buttons sit on its time axis: always an opaque fill (a see-through one shows
+   the dates under it), so they read in every theme checked or not, enabled or not */
+QToolButton#ChartCorner:!checked {{ background: {corner_bg}; }}
+QToolButton#ChartCorner:!checked:hover {{ border-color: {accent}; }}
+QToolButton#ChartCorner:disabled {{ background: {corner_bg}; color: {muted}; border-color: {panel_border}; }}
+QToolButton#ChartCorner:checked:disabled {{ border-color: {accent}; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent; padding: 7px 12px; margin-right: 2px; }}
 QTabBar::tab:hover {{ color: {text}; }}
@@ -306,9 +313,6 @@ QFrame#ToolBarDock, QFrame#ToolDock {{ background: {panel}; border: 1px solid {p
     border-radius: {radius}px; }}
 QFrame#ChartFrame {{ background: transparent; }}
 QFrame#ToolDock QFrame#ToolRail {{ border: none; }}
-/* the chart's corner buttons sit on its time axis: a see-through fill would show the years
-   under it */
-QToolButton#ChartCorner:!checked {{ background: {menu_bg}; }}
 QFrame#TickerLens {{ background: {panel}; border: 1px solid {panel_border};
     border-radius: {radius}px; }}
 QFrame#TickerLens[lensed="true"] {{ background: transparent; border-color: transparent; }}
@@ -408,6 +412,7 @@ def _opaque(color: str, fallback: str) -> str:
 def stylesheet(t: Theme, touch: bool = False) -> str:
     extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
     touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
+    menu_bg = t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36")
     return (QSS + extra + (touch_qss if touch else "")).format(
         **{**asdict(t), "radius_sm": t.radius_sm or max(4, t.radius // 2)},
         root_bg="transparent" if t.glass else t.bg,
@@ -423,7 +428,8 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
         rail_bg=t.rail or (t.bg if t.glass else t.panel),
         nav_hover=t.selection if t.glass else t.input_bg,
         status_bg=t.bg if t.glass else (t.rail or t.panel),  # the status bar sits outside the glass backdrop
-        menu_bg=t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36"),
+        menu_bg=menu_bg,
+        corner_bg=_opaque(t.input_bg, menu_bg),  # a glass theme's input fill is see-through
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
     )
 
@@ -432,6 +438,25 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
 #: view: a rule with no selector would also clear the buttons in it (the corner buttons' fill,
 #: #376)
 GLASS_VIEW = "QGraphicsView { background: transparent; }"
+
+
+def plot_background(plot, t: Theme) -> None:
+    """A plot's background in theme ``t``: the panel's fill, or in a glass theme see-through
+    over the card it sits in. Both halves are needed: with no background of its own and no
+    :data:`GLASS_VIEW`, the view paints the palette's light grey (the Pairs page, #376)."""
+    plot.setBackground(None if t.glass else qcolor(t.panel))
+    plot.setStyleSheet(GLASS_VIEW if t.glass else "")
+
+
+def style_plot(plot, t: Theme, axes: tuple[str, ...] = ("left", "bottom")) -> None:
+    """:func:`plot_background` and the theme's colours on ``axes``: the labels muted, the lines
+    the panel's border."""
+    import pyqtgraph as pg
+
+    plot_background(plot, t)
+    for name in axes:
+        plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
+        plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
 
 THEME_COLORS = ("up", "down", "accent", "muted", "text", "grid", "panel_border", "selection")
 
