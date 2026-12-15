@@ -1,0 +1,52 @@
+{
+    // F5 starts the selected configuration under the debugger; Shift+F5 (user keybinding) or Ctrl+F5
+    // runs it without. "GUI" is first, so it is the default.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "GUI",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tradebot.gui.app",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "GUI (step into libraries)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tradebot.gui.app",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": false
+        },
+        {
+            "name": "CLI",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tradebot.cli.main",
+            "args": "${input:cliArgs}",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "Current file",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ],
+    "inputs": [
+        {
+            "id": "cliArgs",
+            "type": "promptString",
+            "description": "Arguments for `tradebot` (e.g. --help)",
+            "default": "--help"
+        }
+    ]
+}

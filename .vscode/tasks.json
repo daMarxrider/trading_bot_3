@@ -1,0 +1,25 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "uv sync (gui + dev)",
+            "type": "shell",
+            "command": "uv sync --extra gui",
+            "problemMatcher": []
+        },
+        {
+            "label": "pytest",
+            "type": "shell",
+            "command": "uv run pytest -q",
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        },
+        {
+            "label": "ruff (CI rules)",
+            "type": "shell",
+            "command": "uvx ruff@0.17.6 check --select F,E9 .",
+            "group": "build",
+            "problemMatcher": []
+        }
+    ]
+}
