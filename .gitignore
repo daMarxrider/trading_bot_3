@@ -3,6 +3,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.env
 *.egg-info/
 dist/
 build/
@@ -19,3 +24,13 @@ exports/
 
 # local research notes and reports (not published)
 research/
+
+# editors: share the VS Code launch/tasks/settings, keep the rest personal
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/settings.json
+!.vscode/extensions.json
+*.code-workspace
+.idea/
+.DS_Store
