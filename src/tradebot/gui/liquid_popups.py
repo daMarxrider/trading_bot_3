@@ -13,6 +13,9 @@ A popup is its own window, so no lens of the main window can reach under it. Ins
   image offscreen, with the same shader as the lenses. The popup paints it below its own content.
 * Without OpenGL the popup gets a tinted, rounded panel.
 
+A theme with distressed edges (#391, :attr:`Theme.edge`) takes the same path: its popups are
+made translucent here too, and :mod:`tradebot.gui.distress` shapes them and paints their sheet.
+
 In the other themes the popups paint as the stylesheet says; only a dropdown's list is widened
 to its items (:func:`widen_list`).
 """
@@ -28,6 +31,7 @@ from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize,
 from PyQt6.QtGui import (
     QColor,
     QCursor,
+    QFont,
     QGuiApplication,
     QImage,
     QOffscreenSurface,
@@ -43,13 +47,15 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QGroupBox,
+    QHeaderView,
     QMainWindow,
     QProxyStyle,
+    QPushButton,
     QStyle,
     QWidget,
 )
 
-from tradebot.gui import liquid, springs
+from tradebot.gui import distress, liquid, springs
 from tradebot.gui.theme import qcolor
 
 log = logging.getLogger(__name__)
@@ -207,6 +213,8 @@ class PopupGlass(QObject):
             return
         widget.setProperty(_ADOPTED, None)
         widget.removeEventFilter(self)
+        distress.unframe(widget)
+        distress.unshape(widget)
         self._forget(sip.unwrapinstance(widget))
         if widget.property(_MADE_CLEAR):
             widget.setProperty(_MADE_CLEAR, None)
@@ -228,8 +236,10 @@ class PopupGlass(QObject):
             self._forget(sip.unwrapinstance(obj))
             return False
         theme = self._theme()  # None once no theme manager is active (it never raises: see install)
-        if theme is None or not theme.liquid:
+        if theme is None or not (theme.liquid or theme.edge):
             return False
+        if theme.edge:
+            return self._distress(obj, event, theme)
         if kind == QEvent.Type.Paint:
             self._paint(obj)
         elif kind in (QEvent.Type.Show, QEvent.Type.Resize) and obj.isVisible():
@@ -237,6 +247,41 @@ class PopupGlass(QObject):
         elif kind == QEvent.Type.Move and obj.isVisible():
             self._later(obj)
         return False
+
+    @staticmethod
+    def _distress(widget: QWidget, event, theme) -> bool:
+        """A popup in a theme with distressed edges: its shape follows its size, its sheet is
+        painted under its content, a framed dialog moves by its title strip."""
+        popup, kind = widget.property(_ADOPTED), event.type()
+        if kind == QEvent.Type.Paint:
+            distress.paint(widget, theme, popup)
+        elif kind in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.Polish):
+            distress.shape(widget, theme.edge, popup)
+            if kind == QEvent.Type.Resize:
+                distress.place_close(widget)
+        elif kind == QEvent.Type.ChildAdded:
+            distress.keep_clip_on_top(widget)
+        elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                      QEvent.Type.MouseButtonRelease):
+            return distress.drag(widget, event)
+        return False
+
+    def fit(self, widget: QWidget, theme):
+        """An adopted popup in ``theme``: in a distressed one a dialog gets its own title strip
+        and an open popup its shape now (a switch between two such themes changes it); in
+        another, both come off again."""
+        kind = widget.property(_ADOPTED)
+        if kind is None:
+            return
+        if theme.edge:
+            if kind == "dialog":
+                distress.frame(widget, theme.edge)
+            if widget.isVisible():
+                distress.shape(widget, theme.edge, kind)
+                widget.update()
+        else:
+            distress.unframe(widget)
+            distress.unshape(widget)
 
     def _later(self, widget: QWidget):
         address = sip.unwrapinstance(widget)
@@ -254,6 +299,12 @@ class PopupGlass(QObject):
 
     def _refresh(self, widget: QWidget):
         """Draw the glass of ``widget`` again from what is under it now."""
+        theme = self._theme()
+        if theme is not None and theme.edge:  # open as a distressed theme came on: its shape
+            distress.shape(widget, theme.edge, widget.property(_ADOPTED))
+            widget.update()
+            return
+        distress.unshape(widget)  # from a distressed theme to Liquid
         dpr = widget.devicePixelRatioF()
         key = (widget.size().width(), widget.size().height(), dpr,
                widget.mapToGlobal(QPoint(0, 0)).x(), widget.mapToGlobal(QPoint(0, 0)).y())
@@ -396,10 +447,12 @@ class LiquidStyle(QProxyStyle):
         if isinstance(target, QWidget):
             try:  # an exception here would abort the app
                 theme = self.glass._theme()
-                if theme is not None and theme.liquid:
+                if theme is not None and (theme.liquid or theme.edge):
                     self.glass.adopt(target)
+                    self.glass.fit(target, theme)
                 else:
                     self.glass.release(target)
+                _capitals(target, theme)
                 if popup_kind(target) == "menu" and isinstance(target.parentWidget(), QComboBox):
                     target.removeEventFilter(self.lists)  # polished again on a theme switch
                     target.installEventFilter(self.lists)
@@ -436,6 +489,30 @@ class LiquidStyle(QProxyStyle):
             if metric == QStyle.PixelMetric.PM_CheckBoxLabelSpacing:
                 return 8
         return super().pixelMetric(metric, option, widget)
+
+
+#: the labels a theme with :attr:`Theme.caps` sets in capitals, by object name; the navigation's
+#: buttons and the tables' headers too
+CAPS_NAMES = ("Title", "Brand", "SidebarTitle", "NavGroup", "GroupHead")
+_CAPS = "tradebotCaps"  #: property: the widget's capitals are the theme's (to take off again)
+
+
+def _capitals(widget: QWidget, theme) -> None:
+    """Headings, navigation and table headers in capitals in a theme that wants them (a style
+    sheet has no text-transform). Only the capitalization is set on the widget's font, so it
+    still takes its family and size from the theme."""
+    name = widget.objectName()
+    if not (name in CAPS_NAMES or (name == "Nav" and isinstance(widget, QPushButton))
+            or isinstance(widget, QHeaderView)):
+        return
+    want = theme is not None and theme.caps
+    if not want and not widget.property(_CAPS):
+        return  # never set: the widget's font stays its own
+    font = QFont()
+    font.setCapitalization(QFont.Capitalization.AllUppercase if want
+                           else QFont.Capitalization.MixedCase)
+    widget.setFont(font)
+    widget.setProperty(_CAPS, want or None)
 
 
 _STYLE_KEY = "tradebot_style"  #: app property: the name of the app's own style
