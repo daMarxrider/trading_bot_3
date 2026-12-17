@@ -15,8 +15,9 @@ QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 pg = pytest.importorskip("pyqtgraph")
 theme_mod = pytest.importorskip("tradebot.gui.theme")
 liquid_popups = pytest.importorskip("tradebot.gui.liquid_popups")
+distress = pytest.importorskip("tradebot.gui.distress")
 
-QPoint, QRect = QtCore.QPoint, QtCore.QRect
+QPoint, QPointF, QRect = QtCore.QPoint, QtCore.QPointF, QtCore.QRect
 QColor, QImage, QPainter, QRegion = QtGui.QColor, QtGui.QImage, QtGui.QPainter, QtGui.QRegion
 QAbstractButton, QApplication = QtWidgets.QAbstractButton, QtWidgets.QApplication
 QAbstractSpinBox, QComboBox, QLineEdit = (QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox,
@@ -346,6 +347,9 @@ def _composite(popup: QWidget, under: QColor) -> QImage:
     image = QImage(shot.size(), QImage.Format.Format_ARGB32)
     image.fill(under)
     p = QPainter(image)
+    if not popup.mask().isEmpty():  # grab() ignores the mask; the window shows only what's in it
+        dpr = popup.devicePixelRatioF()
+        p.setClipRegion(QtGui.QTransform.fromScale(dpr, dpr).map(popup.mask()))
     p.drawPixmap(0, 0, shot)
     p.end()
     return image
@@ -396,6 +400,9 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
         if _contrast(ink, ground) < 4.5:
             faults.append(f"{what} {row.data()!r}: text {ink.name()} on {ground.name()} is "
                           f"{_contrast(ink, ground):.1f}:1")
+    if t.edge:  # a distressed edge (#391): checked against the shape the theme declares
+        EDGES_CHECKED.append(box.count() > box.maxVisibleItems())
+        return faults + _shape_faults(popup, t, dark, light)
     if popup.property("liquidPopup"):
         return faults  # glass: its edge is the lens's bevel, drawn by the shader
     EDGES_CHECKED.append(box.count() > box.maxVisibleItems())
@@ -416,6 +423,34 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
                if min(_distance(m, a) for a in allowed) > 24]
         if odd:
             faults.append(f"a band at its {side} edge ({odd[0].name()} on a {fill.name()} list)")
+    return faults
+
+
+def _shape_faults(popup: QWidget, t, dark: QImage, light: QImage) -> list[str]:
+    """A popup in a theme with distressed edges against its declared outline: opaque everywhere
+    well inside it, transparent everywhere well outside it (the edge really is torn), the outline
+    itself no rectangle."""
+    kind = popup.property("liquidPopup")
+    path = distress.outline(t.edge, kind, popup.width(), popup.height())
+    dpr = popup.devicePixelRatioF()
+    faults, holes, solid, outside = [], 0, 0, 0
+    near = [QPointF(dx, dy) for dx in (-1.5, 0, 1.5) for dy in (-1.5, 0, 1.5)]
+    for y in range(0, dark.height(), 2):
+        for x in range(0, dark.width(), 2):
+            at = QPointF((x + 0.5) / dpr, (y + 0.5) / dpr)
+            inside = [path.contains(at + d) for d in near]
+            shows = _distance(dark.pixelColor(x, y), light.pixelColor(x, y)) > 8
+            if all(inside):
+                holes += shows
+            elif not any(inside):
+                outside += 1
+                solid += not shows
+    if holes:
+        faults.append(f"see-through inside its {t.edge} edge ({holes} px)")
+    if solid:
+        faults.append(f"painted outside its {t.edge} edge ({solid} px)")
+    if not outside:
+        faults.append(f"no {t.edge} edge: it fills its whole rectangle")
     return faults
 
 
@@ -595,3 +630,79 @@ def test_the_bot_editor_fits_its_pane_at_the_smallest_window(window):
     widest = max(tabs.widget(i).minimumSizeHint().width() for i in range(tabs.count()))
     window.resize(1440, 900)
     assert widest <= tabs.width() - 8, f"{widest} px in a {tabs.width()} px editor"
+
+
+# -- distressed edges (#391) ---------------------------------------------------------------------
+
+EDGE_THEMES = [k for k, t in BUILTIN.items() if t.edge]
+
+
+def _popups(qapp):
+    """One of each popup kind, made and shown: a menu, a tooltip, a dialog, a dropdown's list."""
+    menu = QtWidgets.QMenu()
+    for i in range(5):
+        menu.addAction(f"Item {i}")
+    menu.popup(QPoint(40, 40))
+    dialog = QtWidgets.QDialog()
+    dialog.resize(300, 160)
+    dialog.show()
+    holder = QWidget()
+    box = QComboBox(holder)
+    box.addItems(["1D", "1W", "1M", "3M", "Year to date"])
+    holder.show()
+    box.showPopup()
+    qapp.processEvents()
+    QtWidgets.QToolTip.showText(QPoint(60, 60), "A tooltip, long enough to see its edge", holder)
+    for _ in range(3):
+        qapp.processEvents()
+    tip = next(w for w in QApplication.topLevelWidgets()
+               if w.isVisible() and w.windowType() == QtCore.Qt.WindowType.ToolTip)
+    shown = {"menu": menu, "tip": tip, "dialog": dialog, "dropdown list": box.view().window()}
+    return shown, [menu, dialog, holder]
+
+
+@pytest.mark.parametrize("key", EDGE_THEMES)
+def test_every_popup_kind_has_its_themes_distressed_edge(qapp, key, tmp_path):
+    """In a theme with distressed edges no popup is a plain rectangle: its window is masked to
+    the declared outline, and its painted sheet is opaque inside that outline and transparent
+    outside it, at the corners too."""
+    from tradebot.gui.theme import ThemeManager
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply(key)
+    t = themes.current
+    shown, keep = _popups(qapp)
+    wrong = []
+    try:
+        for name, popup in shown.items():
+            mask = popup.mask()
+            if mask.isEmpty() or mask == QRegion(popup.rect()):
+                wrong.append(f"{name}: no mask, a plain rectangle")
+            dark, light = _composite(popup, QColor("black")), _composite(popup, QColor("white"))
+            wrong += [f"{name}: {f}" for f in _shape_faults(popup, t, dark, light)]
+    finally:
+        QtWidgets.QToolTip.hideText()
+        for w in keep:
+            w.close()
+        themes.apply("graphite")  # the next tests' popups in a plain theme
+        qapp.processEvents()
+    assert not wrong, f"{t.name}: " + "; ".join(wrong)
+
+
+def test_a_popup_takes_its_distressed_shape_off_in_a_plain_theme(qapp, tmp_path):
+    """Back in a theme without an edge style the popups are whole rectangles again."""
+    from tradebot.gui.theme import ThemeManager
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply(EDGE_THEMES[0])
+    menu = QtWidgets.QMenu()
+    menu.addAction("Item")
+    menu.popup(QPoint(40, 40))
+    qapp.processEvents()
+    assert not menu.mask().isEmpty()
+    themes.apply("paper")
+    qapp.processEvents()
+    try:
+        assert menu.mask().isEmpty()
+    finally:
+        menu.close()

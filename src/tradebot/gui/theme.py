@@ -75,10 +75,15 @@ class Theme:
     #: lights behind a glass theme's panels, as (x, y, x radius, y radius, colour), the centre and
     #: radii a share of the window's width and height; empty: :attr:`GlassBackdrop.BLOBS`
     lights: tuple[tuple[float, float, float, float, str], ...] = ()
+    #: the edge style of popups, menus, dropdown lists, dialogs and tooltips: a name in
+    #: :data:`tradebot.gui.distress.STYLES` (torn, chipped, ...); empty: plain rectangles (#391)
+    edge: str = ""
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
 INTER = "Inter, 'IBM Plex Sans', 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
+#: an old book face from the system (nothing serif is bundled): Noto Serif, Liberation Serif ...
+SERIF = "'Noto Serif', 'Liberation Serif', 'DejaVu Serif', 'Droid Serif', Georgia, serif"
 
 BUILTIN: dict[str, Theme] = {
     # the #191 redesign: solid warm-graphite panels, one violet accent, blue-teal up / vermilion down
@@ -118,6 +123,28 @@ BUILTIN: dict[str, Theme] = {
         live="#cc2438", series=("#4392f7", "#f48d2f", "#42c070", "#f75c61", "#b59cf5", "#4fc3d6"),
         lights=((0.08, 0.20, 0.60, 0.70, "#3b3fb0"), (0.30, 0.95, 0.50, 0.60, "#9a3d79"),
                 (0.95, 0.10, 0.70, 0.70, "#1d5a73")),
+    ),
+    # #391: a 1920s "EXTRA!" ticker-tape edition. Yellowed newsprint, black ink, blue up and red
+    # down (the accent is the ink itself, so it never reads as either), typewriter figures; popups
+    # are torn, crumpled sheets (.../scratchpad/news/extra-edition.html)
+    "extra": Theme(
+        name="Extra Edition", bg="#d9c582", panel="#ecdca6", panel_border="#9c8650",
+        text="#17130c", muted="#4f4128", accent="#17130c", up="#14407f", down="#b3241a",
+        grid="rgba(23, 19, 12, 0.13)", input_bg="#f6edc8", selection="#d8c47e", radius=2,
+        radius_sm=2, font=INTER, num_font="IBM Plex Mono", accent_ink="#f0e2aa", rail="#d9c582",
+        menu="#f0e2aa", warn="#8a5a00", live="#b3241a", edge="torn",
+        series=("#14407f", "#b3241a", "#17130c", "#8a5a00", "#2d6a3a", "#6a2c70"),
+    ),
+    # #391: an 1890s letterpress gazette. Aged paper, brown-black ink, green up, oxblood down, a
+    # deep blue accent, a book serif; popups are old cards, cracked and chipped, foxed with age
+    # (.../scratchpad/news/gazette-1890.html)
+    "gazette": Theme(
+        name="Letterpress Gazette", bg="#c8b385", panel="#dccb9f", panel_border="#8a6a3a",
+        text="#2a1f14", muted="#54432c", accent="#1f3a63", up="#2d5a37", down="#8a2c1c",
+        grid="rgba(42, 31, 20, 0.13)", input_bg="#eadcb0", selection="#c7b07c", radius=3,
+        radius_sm=2, font=SERIF, accent_ink="#f3e9cc", rail="#c8b385", menu="#e8d9ad",
+        warn="#7a4a1a", live="#8a2c1c", edge="chipped",
+        series=("#1f3a63", "#8a2c1c", "#2d5a37", "#8a5a22", "#5a3f6e", "#2f6b6b"),
     ),
     "glass": Theme(
         name="Glass", bg="#0d1022", panel="rgba(255, 255, 255, 0.07)", panel_border="rgba(255, 255, 255, 0.16)",
@@ -360,6 +387,28 @@ QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
 """
 
 
+#: Appended for a theme with distressed edges (#391): the popups draw no fill or border of their
+#: own (:mod:`tradebot.gui.distress` paints the sheet under them, shaped) and keep their content
+#: ``edge_pad`` px clear of the torn edge; the panels get a paper tile with its grain and stains.
+EDGE_QSS = """
+QMenu {{ background: transparent; border: none; padding: {edge_pad}px; }}
+QMenu::item {{ background: transparent; padding: 5px 22px; }}
+QMenu::item:selected {{ background: {selection}; }}
+QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}
+QComboBox QAbstractItemView, QAbstractItemView#SymbolPopup {{ background: transparent; border: none;
+    padding: {edge_pad}px; outline: 0; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected {{
+    background: {selection}; color: {text}; }}
+QToolTip {{ background: transparent; border: none; padding: 6px 10px; }}
+QDialog, QDialog#SymbolDialog, QDialog#StudyDialog {{ background: transparent; border: none; }}
+QFrame#Popover {{ background: transparent; border: none; padding: {edge_pad}px; }}
+QFrame#Card, QGroupBox, QFrame#Strip, QFrame#ChartSidebar, QWidget#Sidebar, QFrame#DayCard {{
+    background-image: url({paper_tile}); }}
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
+QHeaderView::section {{ font-weight: 600; }}
+"""
+
+
 #: The checkbox and radio indicators, appended in every theme but Rune Vibrancy, whose style
 #: draws them as switches (#376): a rule here would take the drawing back from the style.
 CHECK_QSS = """
@@ -433,6 +482,7 @@ def _opaque(color: str, fallback: str) -> str:
 
 def stylesheet(t: Theme, touch: bool = False) -> str:
     extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
+    extra += EDGE_QSS if t.edge else ""
     touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
     menu_bg = t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36")
     return (QSS + extra + (touch_qss if touch else "")).format(
@@ -453,7 +503,18 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
         menu_bg=menu_bg,
         corner_bg=_opaque(t.input_bg, menu_bg),  # a glass theme's input fill is see-through
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
+        **_edge_tokens(t),
     )
+
+
+def _edge_tokens(t: Theme) -> dict[str, str | int]:
+    """EDGE_QSS's tokens for a theme with distressed edges (#391), else none."""
+    if not t.edge:
+        return {}
+    from tradebot.gui import distress
+
+    pad = math.ceil(distress.depth(t.edge, "menu")) + 1  # the popups' content clear of the edge
+    return {"edge_pad": pad, "paper_tile": distress.tile(t)}
 
 
 #: A chart's own stylesheet in a glass theme: its view is see-through, over the panel. Only the

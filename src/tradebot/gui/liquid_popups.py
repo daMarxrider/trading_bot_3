@@ -13,6 +13,9 @@ A popup is its own window, so no lens of the main window can reach under it. Ins
   image offscreen, with the same shader as the lenses. The popup paints it below its own content.
 * Without OpenGL the popup gets a tinted, rounded panel.
 
+A theme with distressed edges (#391, :attr:`Theme.edge`) takes the same path: its popups are
+made translucent here too, and :mod:`tradebot.gui.distress` shapes them and paints their sheet.
+
 In the other themes the popups paint as the stylesheet says; only a dropdown's list is widened
 to its items (:func:`widen_list`).
 """
@@ -49,7 +52,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from tradebot.gui import liquid, springs
+from tradebot.gui import distress, liquid, springs
 from tradebot.gui.theme import qcolor
 
 log = logging.getLogger(__name__)
@@ -207,6 +210,7 @@ class PopupGlass(QObject):
             return
         widget.setProperty(_ADOPTED, None)
         widget.removeEventFilter(self)
+        distress.unshape(widget)
         self._forget(sip.unwrapinstance(widget))
         if widget.property(_MADE_CLEAR):
             widget.setProperty(_MADE_CLEAR, None)
@@ -228,7 +232,10 @@ class PopupGlass(QObject):
             self._forget(sip.unwrapinstance(obj))
             return False
         theme = self._theme()  # None once no theme manager is active (it never raises: see install)
-        if theme is None or not theme.liquid:
+        if theme is None or not (theme.liquid or theme.edge):
+            return False
+        if theme.edge:
+            self._distress(obj, kind, theme)
             return False
         if kind == QEvent.Type.Paint:
             self._paint(obj)
@@ -237,6 +244,16 @@ class PopupGlass(QObject):
         elif kind == QEvent.Type.Move and obj.isVisible():
             self._later(obj)
         return False
+
+    @staticmethod
+    def _distress(widget: QWidget, kind, theme):
+        """A popup in a theme with distressed edges: its shape follows its size, its sheet is
+        painted under its content."""
+        popup = widget.property(_ADOPTED)
+        if kind == QEvent.Type.Paint:
+            distress.paint(widget, theme, popup)
+        elif kind in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.Polish):
+            distress.shape(widget, theme.edge, popup)
 
     def _later(self, widget: QWidget):
         address = sip.unwrapinstance(widget)
@@ -254,6 +271,12 @@ class PopupGlass(QObject):
 
     def _refresh(self, widget: QWidget):
         """Draw the glass of ``widget`` again from what is under it now."""
+        theme = self._theme()
+        if theme is not None and theme.edge:  # open as a distressed theme came on: its shape
+            distress.shape(widget, theme.edge, widget.property(_ADOPTED))
+            widget.update()
+            return
+        distress.unshape(widget)  # from a distressed theme to Liquid
         dpr = widget.devicePixelRatioF()
         key = (widget.size().width(), widget.size().height(), dpr,
                widget.mapToGlobal(QPoint(0, 0)).x(), widget.mapToGlobal(QPoint(0, 0)).y())
@@ -396,7 +419,7 @@ class LiquidStyle(QProxyStyle):
         if isinstance(target, QWidget):
             try:  # an exception here would abort the app
                 theme = self.glass._theme()
-                if theme is not None and theme.liquid:
+                if theme is not None and (theme.liquid or theme.edge):
                     self.glass.adopt(target)
                 else:
                     self.glass.release(target)

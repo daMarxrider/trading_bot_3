@@ -135,6 +135,10 @@ def test_param_dialog_uses_theme_background(app, key, tmp_path):
     # the glass theme's near-white text invisible
     if t.liquid:  # frosted glass over the backdrop, with a lit rim: dark inside, not one colour
         assert img.pixelColor(img.width() // 2, img.height() // 2).lightnessF() < 0.3
+    elif t.edge:  # a distressed sheet (#391): the menu's paper, with grain and marks on it
+        middle, paper = img.pixelColor(img.width() // 2, img.height() // 2), qcolor(t.menu)
+        assert max(abs(middle.red() - paper.red()), abs(middle.green() - paper.green()),
+                   abs(middle.blue() - paper.blue())) < 32, middle.name()
     else:
         assert img.pixelColor(1, 1).name() == qcolor(t.bg).name()
     dlg.close()
