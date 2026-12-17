@@ -569,44 +569,51 @@ def check_readout(view, key: str) -> list[str]:
     crosshair readout: with the crosshair on a bar, each line's pane shows exactly one entry under
     each name the line gives (``readout_names``), with a value, a descriptive name (or the price
     row's O H L C) no other entry of that pane has. :data:`CHECKED` gets the names verified."""
+    owner = _owner(view)
+    if owner is None or getattr(owner, "df", None) is None or owner.df.empty or not len(owner._x):
+        return []  # nothing drawn (a test may set candles without drawing them)
+    size = view.size()
+    _lay_out(view)
+    try:
+        problems = _readout_problems(view, owner, key)
+        if problems is None:  # no bar in view (never shown, or zoomed off them): on all of them
+            with _fitted(owner.price.vb):
+                problems = _readout_problems(view, owner, key)
+        return problems if problems is not None else [
+            f"{key}: no bar is in view, so the crosshair can't be put on one"]
+    finally:
+        view.resize(size)
+
+
+def _readout_problems(view, owner, key: str) -> list[str] | None:
+    """:func:`check_readout` with the crosshair on the latest bar in view; None when none is."""
     from PyQt6.QtCore import QEvent, QPointF
     from PyQt6.QtWidgets import QApplication
 
     from tradebot.gui import plot_hover
     from tradebot.gui.chart import OHLC, nearest_bar
 
-    owner = _owner(view)
-    if owner is None or getattr(owner, "df", None) is None or owner.df.empty:
-        return []  # nothing drawn
-    size = view.size()
-    _lay_out(view)
-    try:
-        price = owner.price
-        (x0, x1), (y0, y1) = price.vb.viewRange()
-        shown = owner._x[(owner._x >= x0) & (owner._x <= x1)]
-        if not len(shown):
-            return [f"{key}: no bar is in view, so the crosshair can't be put on one"]
-        i = nearest_bar(owner._x, float(shown[-1]))  # the latest bar in view: past the warm-ups
-        owner._mouse_moved(price.vb.mapViewToScene(QPointF(owner._x[i], (y0 + y1) / 2)))
-        muted = owner.themes.current.muted
-        readouts = {pane: _Readout(label.text, muted).entries
-                    for pane, label in owner._legend.items()}
-        skip = _not_series(owner)
-        problems = []
-        for box in _boxes(view):
-            pane = plot_hover.plot_of(view, box)
-            for item in drawn_items(box):
-                if skip(item):
-                    continue
-                problems += _check_entry(key, item, readouts.get(pane, []), OHLC)
-        for entries in readouts.values():
-            names = [n for n, _ in entries]
-            problems += [f"{key}: the readout has more than one entry called {n!r}"
-                         for n in sorted({n for n in names if names.count(n) > 1})]
-        QApplication.sendEvent(view, QEvent(QEvent.Type.Leave))  # the cursor leaves again
-        return problems
-    finally:
-        view.resize(size)
+    price = owner.price
+    (x0, x1), (y0, y1) = price.vb.viewRange()
+    shown = owner._x[(owner._x >= x0) & (owner._x <= x1)]
+    if not len(shown):
+        return None
+    i = nearest_bar(owner._x, float(shown[-1]))  # the latest bar in view: past the warm-ups
+    owner._mouse_moved(price.vb.mapViewToScene(QPointF(owner._x[i], (y0 + y1) / 2)))
+    muted = owner.themes.current.muted
+    readouts = {pane: _Readout(label.text, muted).entries for pane, label in owner._legend.items()}
+    skip = _not_series(owner)
+    problems = []
+    for box in _boxes(view):
+        pane = plot_hover.plot_of(view, box)
+        problems += [p for item in drawn_items(box) if not skip(item)
+                     for p in _check_entry(key, item, readouts.get(pane, []), OHLC)]
+    for entries in readouts.values():
+        names = [n for n, _ in entries]
+        problems += [f"{key}: the readout has more than one entry called {n!r}"
+                     for n in sorted({n for n in names if names.count(n) > 1})]
+    QApplication.sendEvent(view, QEvent(QEvent.Type.Leave))  # the cursor leaves again
+    return problems
 
 
 def _check_entry(key, item, entries, ohlc) -> list[str]:
