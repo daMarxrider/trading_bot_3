@@ -53,7 +53,7 @@ def test_icons_render_in_a_given_colour(qapp):
 def test_bundled_fonts_register(qapp):
     load_fonts()
     assert sorted(p.name for p in FONT_DIR.glob("*.ttf")) == [
-        "IBMPlexMono-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-Regular.ttf",
+        "Anton-Regular.ttf", "IBMPlexMono-Bold.ttf", "IBMPlexMono-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-Regular.ttf",
         "IBMPlexSans-SemiBold.ttf", "Inter-Bold.ttf", "Inter-Medium.ttf", "Inter-Regular.ttf",
         "Inter-SemiBold.ttf"]
     assert "IBM Plex Sans" in QFontDatabase.families() and (FONT_DIR / "OFL.txt").is_file()
@@ -65,6 +65,7 @@ def test_bundled_fonts_register(qapp):
         font.setWeight(QFont.Weight(weight))
         assert QRawFont.fromFont(font).weight() == weight
     assert (FONT_DIR / "Inter-OFL.txt").is_file()
+    assert "Anton" in QFontDatabase.families() and (FONT_DIR / "Anton-OFL.txt").is_file()
     assert PATHS  # the icon set ships with the package
 
 

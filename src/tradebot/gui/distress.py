@@ -4,58 +4,73 @@
 rectangles, for themes that name an edge style in :attr:`Theme.edge`.
 
 One mechanism, any number of styles. A style is an :class:`EdgeStyle`: how deep its edge eats into
-the window, a function that walks the window's outline into a polygon, and one that draws its
-marks (creases, cracks, stains) on the sheet. :data:`STYLES` maps the names a theme may use.
+the window, how each side's edge runs, how its corners go, and what marks (creases, cracks,
+stains) its sheets and its panels' tile carry. :data:`STYLES` maps the names a theme may use.
 
-* :func:`outline` is the declared shape of a popup: deterministic, seeded by its kind and size, so
-  the same popup is the same sheet in every screenshot and test.
-* :func:`shape` gives the popup window that shape as its mask. Qt clips the window's own painting
-  and its children's to the mask, so nothing inside (a calendar's cells, a list's rows) pokes out
-  of it. The popup is translucent too (:class:`tradebot.gui.liquid_popups.PopupGlass` does that), so
-  on Wayland, where a mask only limits input, what lies outside the shape is never painted and
-  stays transparent: no compositor trick, plain alpha in the window's buffer.
-* :func:`paint` draws the sheet: paper, grain, the style's marks, an inked edge, antialiased
-  inside the mask, at the window's device pixel ratio.
-* :func:`tile` is a seamless paper texture for the panels (a QSS ``background-image``): grain and
-  the style's stains, no change to their shape, so their content stays where it was.
+* :func:`outline` is the declared shape of a popup. It is seeded by the style and the popup's kind
+  alone and walked in absolute pixels along each side, so a popup that grows keeps the edge it had
+  and gains more of it: the same popup is the same sheet in every screenshot and test.
+* :func:`shape` gives the window that shape as its mask. Qt clips the window's own painting and
+  its children's to the mask in its backing store, so nothing inside (a list's rows, a calendar's
+  cells) pokes out of it. The window is translucent too (:class:`PopupGlass
+  <tradebot.gui.liquid_popups.PopupGlass>` does that), so on Wayland, where the platform only
+  limits input to a mask, what lies outside the shape is never painted and stays transparent:
+  plain alpha in the window's buffer, no compositor trick.
+* :func:`paint` draws the sheet: paper, grain, the style's marks and an inked edge, antialiased
+  inside the outline at the window's device pixel ratio.
+* :func:`frame` takes the system's title bar off a dialog (a compositor would put its rectangular
+  border, shadow and blur around the torn sheet) and gives it a title strip of its own, painted
+  on the sheet, that moves the window, and a close button.
+* :func:`tile` is a seamless texture for the panels (a QSS ``background-image``).
 
 A new style (the hacker themes' glitched, notched edges) is a new :class:`EdgeStyle` in
-:data:`STYLES`; nothing else changes.
+:data:`STYLES`, with :attr:`Theme.edge_ink` for an edge colour of its own; nothing else changes.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import os
-import tempfile
 import zlib
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, Qt
+from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import (
     QBitmap,
     QBrush,
     QColor,
+    QFont,
     QImage,
+    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
     QPolygonF,
     QRegion,
 )
+from PyQt6.QtWidgets import QToolButton, QWidget
+
+log = logging.getLogger(__name__)
 
 Points = list[tuple[float, float]]
+#: a side's edge: an endless run of (step along the side, depth in from it), both in px
+Side = Iterator[tuple[float, float]]
 _MASKED = "distressMask"  #: property: the window's mask is ours (to take off again)
+_FRAMED = "distressFramed"  #: property: the dialog's title bar is ours; its old margins
+FOXING = QColor("#8a5a22")  #: the brown of age spots and cup rings
+TITLE_H = 30  #: px, a framed dialog's title strip
 
 
 @dataclass(frozen=True)
 class Canvas:
-    """What a style's marks are drawn on: a ``w`` x ``h`` sheet (logical px) in ``paper`` and
-    ``ink``, with the sheet's own seeded random numbers."""
+    """What a style's marks are drawn on: a ``w`` x ``h`` sheet (logical px) in ``ink``, with the
+    sheet's own seeded random numbers."""
 
     p: QPainter
     w: float
@@ -66,66 +81,90 @@ class Canvas:
 
 @dataclass(frozen=True)
 class EdgeStyle:
-    #: px (logical) the edge may eat into a menu's or dialog's side; a tooltip's is less
-    depth: float
-    #: (w, h, depth, rng) -> the outline as a polygon
-    walk: Callable[[float, float, float, np.random.Generator], Points]
+    depth: float  #: px (logical) the edge may eat into a menu's or dialog's side
+    tip_depth: float  #: and into a tooltip's, whose text sits close to it
+    side: Callable[[np.random.Generator, float], Side]  #: (rng, depth) -> the side's edge
+    #: (rng, depth, small) -> how far each corner (0 top left, clockwise) is cut back along both
+    #: sides; at least ``depth`` + 1, so a side's last point never crosses the next side's first
+    corners: Callable[[np.random.Generator, float, bool], list[float]]
     marks: Callable[[Canvas], None]  #: creases, cracks, stains on a popup's sheet
     stains: Callable[[Canvas], None]  #: on a panel's tile (seamless: drawn wrapped around)
 
 
-def _around(w: float, h: float, step: Callable[[], float], inset: Callable[[int, float], float],
-            cut: dict[int, float]) -> Points:
-    """The outline of a ``w`` x ``h`` sheet, clockwise from the top left: points every ``step()`` px
-    along each side, moved ``inset(side, t)`` px inwards; a corner ``i`` in ``cut`` (0 top left,
-    clockwise) is cut off ``cut[i]`` px along both sides."""
+def _walk(side: Side, length: float, start: float, end: float) -> list[tuple[float, float]]:
+    """(position, depth) along a side from ``start`` to ``end``: the run read from the side's
+    beginning, so the edge at a position doesn't change when the side gets longer."""
+    out, s, last = [], 0.0, None
+    for step, d in side:
+        if s >= start and not out and last is not None:
+            out.append((start, last))
+        if s > end:
+            break
+        if s >= start:
+            out.append((s, d))
+        last, s = d, s + step
+    out.append((end, last if last is not None else 0.0))
+    return out
+
+
+def _around(w: float, h: float, sides: list[Side], cuts: list[float],
+            rng: np.random.Generator) -> Points:
+    """The outline of a ``w`` x ``h`` sheet, clockwise from the top left. A cut corner is a
+    ragged tear between the two sides' ends, never outwards."""
     corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
     normals = [(0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)]
     pts: Points = []
-    for side in range(4):
-        (x0, y0), (x1, y1) = corners[side], corners[(side + 1) % 4]
+    for i in range(4):
+        (x0, y0), (x1, y1) = corners[i], corners[(i + 1) % 4]
         length = math.hypot(x1 - x0, y1 - y0)
-        start, end = cut.get(side, 0.0), length - cut.get((side + 1) % 4, 0.0)
-        nx, ny = normals[side]
-        s = start
-        while s < end:
-            t = s / length
-            d = inset(side, t)
-            pts.append((x0 + (x1 - x0) * t + nx * d, y0 + (y1 - y0) * t + ny * d))
-            s += step()
-        t = end / length
-        d = inset(side, t)
-        pts.append((x0 + (x1 - x0) * t + nx * d, y0 + (y1 - y0) * t + ny * d))
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        nx, ny = normals[i]
+        start = min(cuts[i], length / 2 - 1)
+        end = max(length - cuts[(i + 1) % 4], length / 2 + 1)
+        run = _walk(sides[i], length, start, end)
+        side = [(x0 + ux * s + nx * d, y0 + uy * s + ny * d) for s, d in run]
+        if pts:  # the tear across the corner before this side
+            (ax, ay), (bx, by) = pts[-1], side[0]
+            for f in (0.33, 0.66):
+                jitter = rng.uniform(0, 3)  # inwards: towards this side's inside
+                pts.append((ax + (bx - ax) * f + nx * jitter, ay + (by - ay) * f + ny * jitter))
+        pts += side
     return pts
 
 
-def _torn(w: float, h: float, depth: float, rng: np.random.Generator) -> Points:
-    """Torn, crumpled newsprint: a ragged edge everywhere, one or two corners torn away."""
-    cut = {int(i): float(rng.uniform(1.6, 2.6) * depth) for i in rng.choice(4, 2, replace=False)}
-    drift = dict.fromkeys(range(4), 0.5)
-
-    def inset(side, t):  # a random walk between the sheet's edge and ``depth`` in: tears wander
-        drift[side] = min(1.0, max(0.0, drift[side] + rng.uniform(-0.35, 0.35)))
-        return depth * (0.15 + 0.85 * drift[side]) * (0.6 + 0.4 * rng.random())
-
-    return _around(w, h, lambda: float(rng.uniform(3.0, 7.0)), inset, cut)
+def _torn_side(rng: np.random.Generator, depth: float) -> Side:
+    """Torn newsprint: a random walk between the sheet's edge and ``depth`` in; tears wander."""
+    drift = 0.5
+    while True:
+        drift = min(1.0, max(0.0, drift + rng.uniform(-0.3, 0.3)))
+        yield float(rng.uniform(3.0, 7.0)), depth * (0.1 + 0.9 * drift) * (0.7 + 0.3 * rng.random())
 
 
-def _chipped(w: float, h: float, depth: float, rng: np.random.Generator) -> Points:
-    """An old, cracked card: straight sides that waver a little, chips out of them, every corner
-    chipped."""
-    cut = {i: float(rng.uniform(0.8, 1.6) * depth) for i in range(4)}
-    chip = {"left": 0}
+def _torn_corners(rng: np.random.Generator, depth: float, small: bool) -> list[float]:
+    """Two corners torn clean away (15 to 25 px), two nicked."""
+    if small:
+        return [depth + 1 + rng.uniform(0, 3) for _ in range(4)]
+    big = set(rng.choice(4, 2, replace=False).tolist())
+    return [max(depth + 1, rng.uniform(15, 25)) if i in big else depth + 1 + rng.uniform(0, 4)
+            for i in range(4)]
 
-    def inset(side, t):
-        if chip["left"] > 0:
-            chip["left"] -= 1
-            return depth * (0.55 + 0.45 * rng.random())
+
+def _chipped_side(rng: np.random.Generator, depth: float) -> Side:
+    """An old card: a straight side that wavers a little, with chips out of it."""
+    chip = 0
+    while True:
+        step = float(rng.uniform(5.0, 9.0))
+        if chip > 0:
+            chip -= 1
+            yield step, depth * (0.55 + 0.45 * rng.random())
+            continue
         if rng.random() < 0.05:
-            chip["left"] = int(rng.integers(1, 3))
-        return depth * 0.12 + rng.uniform(-0.4, 0.4)
+            chip = int(rng.integers(1, 3))
+        yield step, max(0.0, depth * 0.12 + rng.uniform(-0.4, 0.4))
 
-    return _around(w, h, lambda: float(rng.uniform(5.0, 9.0)), inset, cut)
+
+def _chipped_corners(rng: np.random.Generator, depth: float, small: bool) -> list[float]:
+    return [depth + 1 + rng.uniform(0, 0.8 * depth) for _ in range(4)]
 
 
 def _alpha(c: QColor, a: int) -> QColor:
@@ -134,43 +173,60 @@ def _alpha(c: QColor, a: int) -> QColor:
     return c
 
 
+def _fold(p: QPainter, a: QPointF, b: QPointF, ink: QColor):
+    """A fold from ``a`` to ``b``: a shaded valley on one side, a lit ridge on the other, both
+    fading out over a few px, as a crumpled sheet smoothed flat again shows."""
+    dx, dy = b.x() - a.x(), b.y() - a.y()
+    length = math.hypot(dx, dy) or 1.0
+    n = QPointF(-dy / length, dx / length) * 7
+    grad = QLinearGradient(a - n, a + n)
+    grad.setColorAt(0.0, _alpha(ink, 0))
+    grad.setColorAt(0.42, _alpha(ink, 55))
+    grad.setColorAt(0.5, _alpha(ink, 110))
+    grad.setColorAt(0.53, _alpha(QColor("#ffffff"), 170))
+    grad.setColorAt(0.65, _alpha(QColor("#ffffff"), 60))
+    grad.setColorAt(1.0, _alpha(QColor("#ffffff"), 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(grad))
+    p.drawPolygon(QPolygonF([a - n, b - n, b + n, a + n]))
+
+
 def _creases(c: Canvas):
-    """Folds across the sheet, each a dark valley beside a light ridge, and a halftone corner."""
-    p, w, h, rng, ink = c.p, c.w, c.h, c.rng, c.ink
+    """Folds across the sheet and a patch of halftone."""
+    w, h, rng = c.w, c.h, c.rng
     for _ in range(int(rng.integers(3, 6))):
-        a = QPointF(rng.uniform(0, w), 0) if rng.random() < 0.5 else QPointF(0, rng.uniform(0, h))
-        b = QPointF(rng.uniform(0, w), h) if rng.random() < 0.5 else QPointF(w, rng.uniform(0, h))
+        # the ends as shares of the sheet: the folds stretch with it as it resizes
+        a = QPointF(rng.random() * w, 0) if rng.random() < 0.5 else QPointF(0, rng.random() * h)
+        b = QPointF(rng.random() * w, h) if rng.random() < 0.5 else QPointF(w, rng.random() * h)
         mid = (a + b) / 2 + QPointF(rng.uniform(-12, 12), rng.uniform(-12, 12))
-        for off, colour in ((0.0, _alpha(ink, 42)), (1.0, _alpha(QColor("#ffffff"), 90))):
-            p.setPen(QPen(colour, 1.0))
-            shift = QPointF(off, off)
-            p.drawPolyline(QPolygonF([a + shift, mid + shift, b + shift]))
-    _halftone(c, QPointF(rng.uniform(0, w), rng.uniform(0, h)), min(w, h) * 0.45, 26)
+        _fold(c.p, a, mid, c.ink)
+        _fold(c.p, mid, b, c.ink)
+    _halftone(c, QPointF(rng.random() * w, rng.random() * h), max(40.0, min(w, h) * 0.5), 70)
 
 
 def _halftone(c: Canvas, centre: QPointF, r: float, alpha: int):
-    """Halftone dots fading out from ``centre`` over ``r`` px."""
+    """Halftone dots, largest at ``centre``, fading out over ``r`` px."""
     p, cx, cy = c.p, centre.x(), centre.y()
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(_alpha(c.ink, alpha))
     gap = 5.0
-    for y in np.arange(cy - r, cy + r, gap):
+    for row, y in enumerate(np.arange(cy - r, cy + r, gap)):
         for x in np.arange(cx - r, cx + r, gap):
             fall = 1 - math.hypot(x - cx, y - cy) / r
             if fall > 0:
-                at = QPointF(x + (gap / 2 if int(y / gap) % 2 else 0), y)
-                p.drawEllipse(at, 1.1 * fall, 1.1 * fall)
+                size = 0.5 + 1.4 * fall
+                p.drawEllipse(QPointF(x + (gap / 2 if row % 2 else 0), y), size, size)
 
 
 def _cracks(c: Canvas):
     """Hairline cracks running in from the edges, foxing spots and a cup ring."""
-    p, w, h, rng, ink = c.p, c.w, c.h, c.rng, c.ink
+    p, w, h, rng = c.p, c.w, c.h, c.rng
     for _ in range(int(rng.integers(2, 4))):
         side = int(rng.integers(4))
-        x, y = [(rng.uniform(0, w), 0), (w, rng.uniform(0, h)), (rng.uniform(0, w), h),
-                (0, rng.uniform(0, h))][side]
+        x, y = [(rng.random() * w, 0), (w, rng.random() * h), (rng.random() * w, h),
+                (0, rng.random() * h)][side]
         angle = [math.pi / 2, math.pi, -math.pi / 2, 0][side] + rng.uniform(-0.6, 0.6)
-        p.setPen(QPen(_alpha(ink, 70), 0.8))
+        p.setPen(QPen(_alpha(c.ink, 80), 0.8))
         for _ in range(int(rng.integers(5, 10))):
             run = rng.uniform(4, 10)
             nx, ny = x + math.cos(angle) * run, y + math.sin(angle) * run
@@ -188,20 +244,17 @@ def _cracks(c: Canvas):
         p.drawEllipse(at, r, r)
 
 
-FOXING = QColor("#8a5a22")  #: the brown of age spots and cup rings
-
-
 def _foxing(c: Canvas, n: int):
     p = c.p
     p.setPen(Qt.PenStyle.NoPen)
     for _ in range(n):
         p.setBrush(_alpha(FOXING, int(c.rng.integers(20, 50))))
         r = c.rng.uniform(0.8, 3.2)
-        p.drawEllipse(QPointF(c.rng.uniform(0, c.w), c.rng.uniform(0, c.h)), r, r)
+        p.drawEllipse(QPointF(c.rng.random() * c.w, c.rng.random() * c.h), r, r)
 
 
 def _news_stains(c: Canvas):
-    _halftone(c, QPointF(c.w * 0.7, c.h * 0.3), c.w * 0.35, 14)
+    _halftone(c, QPointF(c.w * 0.7, c.h * 0.3), c.w * 0.3, 34)
 
 
 def _gazette_stains(c: Canvas):
@@ -210,15 +263,16 @@ def _gazette_stains(c: Canvas):
 
 #: the edge styles a theme can name in :attr:`Theme.edge`
 STYLES: dict[str, EdgeStyle] = {
-    "torn": EdgeStyle(depth=6.0, walk=_torn, marks=_creases, stains=_news_stains),
-    "chipped": EdgeStyle(depth=6.0, walk=_chipped, marks=_cracks, stains=_gazette_stains),
+    "torn": EdgeStyle(depth=13.0, tip_depth=3.0, side=_torn_side, corners=_torn_corners,
+                      marks=_creases, stains=_news_stains),
+    "chipped": EdgeStyle(depth=6.0, tip_depth=3.0, side=_chipped_side, corners=_chipped_corners,
+                         marks=_cracks, stains=_gazette_stains),
 }
-
-TIP_DEPTH = 0.5  #: a tooltip's edge: this share of the style's depth (its text sits close to it)
 
 
 def depth(style: str, kind: str) -> float:
-    return STYLES[style].depth * (TIP_DEPTH if kind == "tip" else 1.0)
+    s = STYLES[style]
+    return s.tip_depth if kind == "tip" else s.depth
 
 
 def _seed(*parts) -> int:
@@ -227,8 +281,11 @@ def _seed(*parts) -> int:
 
 @lru_cache(maxsize=256)
 def _polygon(style: str, kind: str, w: int, h: int) -> tuple[tuple[float, float], ...]:
-    rng = np.random.default_rng(_seed(style, kind, w, h))
-    return tuple(STYLES[style].walk(float(w), float(h), depth(style, kind), rng))
+    s, d = STYLES[style], depth(style, kind)
+    sides = [s.side(np.random.default_rng(_seed(style, kind, "side", i)), d) for i in range(4)]
+    rng = np.random.default_rng(_seed(style, kind, "corners"))
+    cuts = s.corners(rng, d, kind == "tip")
+    return tuple(_around(float(w), float(h), sides, cuts, rng))
 
 
 def outline(style: str, kind: str, w: int, h: int) -> QPainterPath:
@@ -251,16 +308,57 @@ def _region(style: str, kind: str, w: int, h: int) -> QRegion:
     return QRegion(QBitmap.fromImage(image.createAlphaMask()))
 
 
-def shape(widget, style: str, kind: str) -> None:
-    """Mask ``widget`` to its outline (see the module's notes); again on every resize."""
-    widget.setMask(_region(style, kind, widget.width(), widget.height()))
+class _Clip(QWidget):
+    """Clears the window's buffer outside its outline, above everything the window and its
+    children paint. Qt clips a masked window's painting to the mask only where the platform does
+    (X11); on Wayland, which takes a mask for input alone, a child that reaches the window's edge
+    (a dialog's own bar, a list's highlighted row in a torn corner) would paint its rectangle into
+    the buffer, and the compositor would show it. This child covers exactly the outside (its own
+    mask), stays on top, and paints transparency there."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent, objectName="DistressClip")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.end()
+
+
+def shape(widget: QWidget, style: str, kind: str) -> None:
+    """Mask ``widget`` to its outline and clear its buffer outside it (see the module's notes and
+    :class:`_Clip`); again on every resize."""
+    inside = _region(style, kind, widget.width(), widget.height())
+    widget.setMask(inside)
     widget.setProperty(_MASKED, True)
+    clip = widget.findChild(_Clip, "DistressClip", Qt.FindChildOption.FindDirectChildrenOnly)
+    if clip is None:
+        clip = _Clip(widget)
+    clip.setGeometry(widget.rect())
+    clip.setMask(QRegion(widget.rect()).subtracted(inside))
+    clip.show()
+    clip.raise_()
 
 
-def unshape(widget) -> None:
+def keep_clip_on_top(widget: QWidget) -> None:
+    """A child added to a shaped window goes above the clip: put the clip back on top."""
+    clip = widget.findChild(_Clip, "DistressClip", Qt.FindChildOption.FindDirectChildrenOnly)
+    if clip is not None:
+        clip.raise_()
+
+
+def unshape(widget: QWidget) -> None:
     if widget.property(_MASKED):
         widget.setProperty(_MASKED, None)
         widget.clearMask()
+    clip = widget.findChild(_Clip, "DistressClip", Qt.FindChildOption.FindDirectChildrenOnly)
+    if clip is not None:
+        clip.setParent(None)
+        clip.deleteLater()
 
 
 _GRAIN = np.random.default_rng(391).integers(0, 22, (96, 96), dtype=np.uint8)
@@ -286,10 +384,32 @@ class Look:
     edge: str
 
 
-@lru_cache(maxsize=64)
-def sheet(look: Look, kind: str, size: tuple[int, int], dpr: float) -> QImage:
-    """The painted sheet of a ``kind`` popup of ``size``: transparent outside its outline."""
-    (w, h), style = size, look.style
+def look(theme) -> Look:
+    return Look(theme.edge, theme.menu or theme.panel, theme.text,
+                theme.edge_ink or theme.panel_border)
+
+
+SHEET_BYTES = 48 << 20  #: the painted sheets kept for reuse, at most this many bytes
+_SHEETS: OrderedDict[tuple, QImage] = OrderedDict()
+
+
+def sheet(lk: Look, kind: str, size: tuple[int, int], dpr: float) -> QImage:
+    """The painted sheet of a ``kind`` popup of ``size``: transparent outside its outline. The
+    last ones drawn are kept, up to :data:`SHEET_BYTES`."""
+    key = (lk, kind, size, dpr)
+    image = _SHEETS.get(key)
+    if image is not None:
+        _SHEETS.move_to_end(key)
+        return image
+    image = _draw_sheet(lk, kind, size, dpr)
+    _SHEETS[key] = image
+    while sum(i.sizeInBytes() for i in _SHEETS.values()) > SHEET_BYTES and len(_SHEETS) > 1:
+        _SHEETS.popitem(last=False)
+    return image
+
+
+def _draw_sheet(lk: Look, kind: str, size: tuple[int, int], dpr: float) -> QImage:
+    (w, h), style = size, lk.style
     fmt = QImage.Format.Format_ARGB32_Premultiplied
     image = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)), fmt)
     image.setDevicePixelRatio(dpr)
@@ -297,40 +417,175 @@ def sheet(look: Look, kind: str, size: tuple[int, int], dpr: float) -> QImage:
     path = outline(style, kind, w, h)
     p = QPainter(image)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.fillPath(path, QColor(look.paper))
+    p.fillPath(path, QColor(lk.paper))
     p.setClipPath(path)
-    p.fillRect(QRectF(0, 0, w, h), QBrush(_grain(QColor(look.ink))))
-    rng = np.random.default_rng(_seed("marks", style, kind, w, h))
-    STYLES[style].marks(Canvas(p, float(w), float(h), rng, QColor(look.ink)))
+    p.fillRect(QRectF(0, 0, w, h), QBrush(_grain(QColor(lk.ink))))
+    rng = np.random.default_rng(_seed("marks", style, kind))
+    STYLES[style].marks(Canvas(p, float(w), float(h), rng, QColor(lk.ink)))
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(look.edge), 2.4))  # its inner half: the ink stays on the sheet
+    p.setPen(QPen(QColor(lk.edge), 2.4))  # its inner half: the ink stays on the sheet
     p.drawPath(path)
     p.end()
     return image
 
 
-def paint(widget, theme, kind: str) -> None:
-    """Draw ``widget``'s sheet under whatever it paints itself (this runs first)."""
+def paint(widget: QWidget, theme, kind: str) -> None:
+    """Draw ``widget``'s sheet under whatever it paints itself (this runs first), and a framed
+    dialog's title strip on it."""
     p = QPainter(widget)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
     p.fillRect(widget.rect(), Qt.GlobalColor.transparent)
     p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-    look = Look(theme.edge, theme.menu or theme.panel, theme.text, theme.panel_border)
     size = (widget.width(), widget.height())
-    p.drawImage(QPointF(0, 0), sheet(look, kind, size, widget.devicePixelRatioF()))
+    p.drawImage(QPointF(0, 0), sheet(look(theme), kind, size, widget.devicePixelRatioF()))
+    if widget.property(_FRAMED) is not None:
+        _paint_title(p, widget, theme)
     p.end()
 
+
+# -- a dialog's own title strip ----------------------------------------------------------------
+
+
+def title_rect(widget: QWidget) -> QRect:
+    """Where a framed dialog's title strip is: across its top, inside the torn edge."""
+    d = math.ceil(depth(_style(widget), "dialog"))
+    return QRect(d, d, widget.width() - 2 * d, TITLE_H)
+
+
+def _style(widget: QWidget) -> str:
+    return widget.property(_FRAMED + "Style") or "torn"
+
+
+def _paint_title(p: QPainter, widget: QWidget, theme):
+    strip = title_rect(widget)
+    font = QFont(widget.font())
+    families = [f.strip().strip("'") for f in (theme.headline or theme.font).split(",")]
+    font.setFamilies(families)
+    font.setPixelSize(15)
+    font.setCapitalization(QFont.Capitalization.AllUppercase if theme.caps
+                           else QFont.Capitalization.MixedCase)
+    if not theme.headline:
+        font.setWeight(QFont.Weight.DemiBold)
+    p.setFont(font)
+    p.setPen(QColor(theme.text))
+    text = strip.adjusted(8, 0, -(TITLE_H + 4), 0)
+    elided = p.fontMetrics().elidedText(widget.windowTitle(), Qt.TextElideMode.ElideRight,
+                                        text.width())
+    p.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
+    p.setPen(QPen(QColor(theme.text), 2))
+    y = strip.bottom() + 0.5
+    p.drawLine(QPointF(strip.left() + 4, y), QPointF(strip.right() - 4, y))
+
+
+def frame(widget: QWidget, style: str) -> None:
+    """Take the system's title bar off dialog ``widget`` and give it the strip and close button
+    of its own. A frameless dialog (one that draws its own top) is left as it is."""
+    if widget.property(_FRAMED) is not None:
+        widget.setProperty(_FRAMED + "Style", style)
+        place_close(widget)
+        return
+    if widget.windowFlags() & Qt.WindowType.FramelessWindowHint:
+        return
+    visible = widget.isVisible()
+    m = widget.contentsMargins()
+    widget.setProperty(_FRAMED, (m.left(), m.top(), m.right(), m.bottom()))
+    widget.setProperty(_FRAMED + "Style", style)
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+    d = math.ceil(STYLES[style].depth)
+    widget.setContentsMargins(m.left() + d, m.top() + d + TITLE_H, m.right() + d, m.bottom() + d)
+    if widget.testAttribute(Qt.WidgetAttribute.WA_Resized):  # sized already: grow by the margins
+        widget.resize(widget.width() + 2 * d, widget.height() + 2 * d + TITLE_H)
+    close = QToolButton(widget, objectName="DistressClose", autoRaise=True)
+    close.setToolTip("Close")
+    close.setAccessibleName("Close")
+    close.setCursor(Qt.CursorShape.ArrowCursor)
+    close.clicked.connect(widget.reject if hasattr(widget, "reject") else widget.close)
+    place_close(widget)
+    if visible:
+        widget.show()
+
+
+def unframe(widget: QWidget) -> None:
+    """The system's title bar back on a dialog :func:`frame` took it off."""
+    old = widget.property(_FRAMED)
+    if old is None:
+        return
+    visible = widget.isVisible()
+    widget.setProperty(_FRAMED, None)
+    close = widget.findChild(QToolButton, "DistressClose")
+    if close is not None:
+        close.setParent(None)
+        close.deleteLater()
+    widget.setContentsMargins(*old)
+    widget.setWindowFlag(Qt.WindowType.FramelessWindowHint, False)
+    if visible:
+        widget.show()
+
+
+def place_close(widget: QWidget) -> None:
+    close = widget.findChild(QToolButton, "DistressClose")
+    if close is None:
+        return
+    from tradebot.gui.icons import icon
+    from tradebot.gui.theme import _active_theme
+
+    theme = _active_theme()
+    strip = title_rect(widget)
+    size = TITLE_H - 6
+    close.setGeometry(strip.right() - size - 2, strip.top() + 3, size, size)
+    close.setIconSize(QSize(14, 14))
+    close.setIcon(icon("close", theme.text if theme else "#000000", 14))
+    close.raise_()
+
+
+def drag(widget: QWidget, event) -> bool:
+    """Move a framed dialog by its title strip; True if ``event`` started or continued a move."""
+    if widget.property(_FRAMED) is None:
+        return False
+    if event.type() == QEvent.Type.MouseButtonPress:
+        return _press(widget, event)
+    return _follow(widget, event)
+
+
+def _press(widget: QWidget, event) -> bool:
+    """A press on the title strip: the system moves the window (Wayland, where an app can't
+    place its windows), else the app follows the pointer itself."""
+    if (event.button() != Qt.MouseButton.LeftButton
+            or not title_rect(widget).contains(event.position().toPoint())):
+        return False
+    handle = widget.windowHandle()
+    if handle is None or not handle.startSystemMove():
+        widget.setProperty("distressGrab", event.globalPosition().toPoint() - widget.pos())
+    return True
+
+
+def _follow(widget: QWidget, event) -> bool:
+    kind, grab = event.type(), widget.property("distressGrab")
+    if kind == QEvent.Type.MouseMove and grab is not None:
+        widget.move(event.globalPosition().toPoint() - grab)
+        return True
+    if kind == QEvent.Type.MouseButtonRelease and grab is not None:
+        widget.setProperty("distressGrab", None)
+        return True
+    return False
+
+
+# -- the panels' tile ----------------------------------------------------------------------------
 
 TILE = 256  #: px, the side of a panel's paper tile
 
 
+def _cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "tradebot" / "paper"
+
+
 def tile(theme) -> str:
-    """The path of a seamless paper tile for ``theme``'s panels: its panel colour, grain and its
-    style's stains, written once per look to the temp folder."""
+    """The path of a seamless tile for ``theme``'s panels (its panel colour, grain and its
+    style's stains), written once per look to the user's cache; "" if it can't be written: the
+    panels keep their plain fill then."""
     key = _seed(theme.edge, theme.panel, theme.text, TILE)
-    user = os.getuid() if hasattr(os, "getuid") else 0
-    folder = Path(tempfile.gettempdir()) / f"tradebot-paper-{user}"
-    path = folder / f"{theme.edge}-{key:08x}.png"
+    path = _cache_dir() / f"{theme.edge}-{key:08x}.png"
     if path.exists():
         return path.as_posix()
     image = QImage(TILE, TILE, QImage.Format.Format_ARGB32_Premultiplied)
@@ -346,9 +601,13 @@ def tile(theme) -> str:
             STYLES[theme.edge].stains(Canvas(p, float(TILE), float(TILE), rng, QColor(theme.text)))
             p.restore()
     p.end()
-    folder.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(f".{os.getpid()}.tmp")
-    if not image.save(str(partial), "PNG"):
-        raise OSError(f"could not write the paper tile {partial}")
-    partial.replace(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+        if not image.save(str(partial), "PNG"):
+            raise OSError(f"Qt could not write {partial}")
+        partial.replace(path)
+    except OSError as e:
+        log.warning("no paper texture on the panels, the tile could not be written: %s", e)
+        return ""
     return path.as_posix()

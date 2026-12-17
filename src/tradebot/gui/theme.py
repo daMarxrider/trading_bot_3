@@ -78,10 +78,51 @@ class Theme:
     #: the edge style of popups, menus, dropdown lists, dialogs and tooltips: a name in
     #: :data:`tradebot.gui.distress.STYLES` (torn, chipped, ...); empty: plain rectangles (#391)
     edge: str = ""
+    edge_ink: str = ""  #: the colour of a distressed edge; empty: ``panel_border``
+    headline: str = ""  #: the font stack of titles, navigation and headers; empty: ``font``
+    caps: bool = False  #: titles, navigation and table headers in capitals
+    qss: str = ""  #: the theme's own style rules, appended last (the same tokens as :data:`QSS`)
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
 INTER = "Inter, 'IBM Plex Sans', 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
+#: a narrow newspaper body face from the system, then the bundled ones
+NARROW = "'Liberation Sans Narrow', 'Nimbus Sans Narrow', 'Arial Narrow', Inter, sans-serif"
+#: typewriter figures from the system, then the bundled mono
+TYPEWRITER = "'Nimbus Mono PS', 'Courier Prime', 'Liberation Mono', 'Courier New', 'IBM Plex Mono'"
+#: Anton is bundled (OFL): a heavy condensed headline face, as Impact is on Windows
+ANTON = "Anton, Impact, 'Arial Black', sans-serif"
+
+#: Extra Edition's own rules (#391): ink blocks (the current page, the hovered row, the tables'
+#: headers inverted), heavy rules under the navigation and over the page, red as the spot colour
+EXTRA_QSS = """
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-family: {headline}; font-weight: 400; }}
+QLabel#Title {{ font-size: 22px; }}
+QLabel#Brand {{ font-size: 21px; }}
+QLabel#SidebarTitle {{ font-size: 17px; }}
+QLabel#NavGroup {{ color: {text}; font-weight: 700; }}
+QPushButton#Nav {{ border-radius: 0; border-bottom: 2px solid {text}; color: {text};
+    font-weight: 600; padding: 3px 10px; }}
+QPushButton#Nav:hover {{ background: {selection}; color: {text}; }}
+QPushButton#Nav:checked {{ background: {text}; color: {menu_bg}; font-weight: 700;
+    border-bottom: 2px solid {text}; }}
+QHeaderView::section {{ background: {text}; color: {menu_bg}; font-weight: 700; border: none;
+    border-right: 1px solid {menu_bg}; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected,
+QMenu::item:selected {{ background: {text}; color: {menu_bg}; }}
+QPushButton#Primary {{ background: {live}; border-color: {live}; color: #ffffff; }}
+QTabBar::tab:selected {{ border-bottom: 3px solid {live}; }}
+QWidget#Sidebar, #Root > QStackedWidget {{ border-top: 6px solid {text}; }}
+"""
+
+#: Letterpress Gazette's own rules (#391): its serif runs taller, so the navigation is tighter
+#: to keep every page on the rail at 1024x640
+GAZETTE_QSS = """
+QPushButton#Nav {{ padding: 3px 10px; }}
+QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
+"""
+
 #: an old book face from the system (nothing serif is bundled): Noto Serif, Liberation Serif ...
 SERIF = "'Noto Serif', 'Liberation Serif', 'DejaVu Serif', 'Droid Serif', Georgia, serif"
 
@@ -129,10 +170,11 @@ BUILTIN: dict[str, Theme] = {
     # are torn, crumpled sheets (.../scratchpad/news/extra-edition.html)
     "extra": Theme(
         name="Extra Edition", bg="#d9c582", panel="#ecdca6", panel_border="#9c8650",
-        text="#17130c", muted="#4f4128", accent="#17130c", up="#14407f", down="#b3241a",
+        text="#17130c", muted="#4f4128", accent="#17130c", up="#14407f", down="#961c12",
         grid="rgba(23, 19, 12, 0.13)", input_bg="#f6edc8", selection="#d8c47e", radius=2,
-        radius_sm=2, font=INTER, num_font="IBM Plex Mono", accent_ink="#f0e2aa", rail="#d9c582",
-        menu="#f0e2aa", warn="#8a5a00", live="#b3241a", edge="torn",
+        radius_sm=2, font=NARROW, num_font=TYPEWRITER, accent_ink="#f0e2aa", rail="#d9c582",
+        menu="#f0e2aa", warn="#6b4500", live="#b3241a", edge="torn", edge_ink="#17130c",
+        headline=ANTON, caps=True, qss=EXTRA_QSS,
         series=("#14407f", "#b3241a", "#17130c", "#8a5a00", "#2d6a3a", "#6a2c70"),
     ),
     # #391: an 1890s letterpress gazette. Aged paper, brown-black ink, green up, oxblood down, a
@@ -140,10 +182,10 @@ BUILTIN: dict[str, Theme] = {
     # (.../scratchpad/news/gazette-1890.html)
     "gazette": Theme(
         name="Letterpress Gazette", bg="#c8b385", panel="#dccb9f", panel_border="#8a6a3a",
-        text="#2a1f14", muted="#54432c", accent="#1f3a63", up="#2d5a37", down="#8a2c1c",
-        grid="rgba(42, 31, 20, 0.13)", input_bg="#eadcb0", selection="#c7b07c", radius=3,
+        text="#2a1f14", muted="#54432c", accent="#1f3a63", up="#23472b", down="#74220f",
+        grid="rgba(42, 31, 20, 0.13)", input_bg="#eadcb0", selection="#cdb98a", radius=3,
         radius_sm=2, font=SERIF, accent_ink="#f3e9cc", rail="#c8b385", menu="#e8d9ad",
-        warn="#7a4a1a", live="#8a2c1c", edge="chipped",
+        warn="#5e3810", live="#8a2c1c", edge="chipped", qss=GAZETTE_QSS,
         series=("#1f3a63", "#8a2c1c", "#2d5a37", "#8a5a22", "#5a3f6e", "#2f6b6b"),
     ),
     "glass": Theme(
@@ -402,10 +444,12 @@ QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:
 QToolTip {{ background: transparent; border: none; padding: 6px 10px; }}
 QDialog, QDialog#SymbolDialog, QDialog#StudyDialog {{ background: transparent; border: none; }}
 QFrame#Popover {{ background: transparent; border: none; padding: {edge_pad}px; }}
-QFrame#Card, QGroupBox, QFrame#Strip, QFrame#ChartSidebar, QWidget#Sidebar, QFrame#DayCard {{
-    background-image: url({paper_tile}); }}
-QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
 QHeaderView::section {{ font-weight: 600; }}
+QToolButton#DistressClose {{ background: transparent; border: none; padding: 0; }}
+QToolButton#DistressClose:hover {{ background: {selection}; }}
+QScrollBar:vertical {{ width: 8px; }}
+QScrollBar:horizontal {{ height: 8px; }}
+QScrollBar::handle {{ margin: 2px; border-radius: 2px; }}
 """
 
 
@@ -483,6 +527,7 @@ def _opaque(color: str, fallback: str) -> str:
 def stylesheet(t: Theme, touch: bool = False) -> str:
     extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
     extra += EDGE_QSS if t.edge else ""
+    extra += _tile_rule(t) + t.qss
     touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
     menu_bg = t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36")
     return (QSS + extra + (touch_qss if touch else "")).format(
@@ -514,7 +559,22 @@ def _edge_tokens(t: Theme) -> dict[str, str | int]:
     from tradebot.gui import distress
 
     pad = math.ceil(distress.depth(t.edge, "menu")) + 1  # the popups' content clear of the edge
-    return {"edge_pad": pad, "paper_tile": distress.tile(t)}
+    return {"edge_pad": pad}
+
+
+def _tile_rule(t: Theme) -> str:
+    """The panels' paper tile (#391) as a style rule, braces doubled for the template; none
+    without an edge style or if the tile couldn't be written."""
+    if not t.edge:
+        return ""
+    from tradebot.gui import distress
+
+    path = distress.tile(t)
+    if not path:
+        return ""
+    quoted = json.dumps(path).replace("{", "{{").replace("}", "}}")
+    return ("QFrame#Card, QGroupBox, QFrame#Strip, QFrame#ChartSidebar, QWidget#Sidebar, "
+            f"QFrame#DayCard {{{{ background-image: url({quoted}); }}}}\n")
 
 
 #: A chart's own stylesheet in a glass theme: its view is see-through, over the panel. Only the
@@ -646,7 +706,7 @@ def figures_font() -> QFont | None:
     key = (t.num_font, widget.key())
     if key not in _FIGURES:
         font = QFont(widget)
-        font.setFamilies([t.num_font])
+        font.setFamilies([f.strip().strip("'") for f in t.num_font.split(",")])
         _FIGURES[key] = font
     return _FIGURES[key]
 
@@ -681,6 +741,13 @@ class ThemeManager(QObject):
                 base = BUILTIN.get(data.pop("base", "dark"), BUILTIN["dark"])
                 if "series" in data:
                     data["series"] = tuple(data["series"])
+                if data.get("edge"):
+                    from tradebot.gui import distress
+
+                    if data["edge"] not in distress.STYLES:
+                        log.warning("theme %s: no edge style %r (there are %s), plain edges",
+                                    path, data["edge"], ", ".join(distress.STYLES))
+                        data["edge"] = ""
                 out[path.stem] = replace(base, **data)
             except Exception:
                 log.exception("invalid theme file %s", path)

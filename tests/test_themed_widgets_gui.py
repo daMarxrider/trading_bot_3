@@ -375,7 +375,7 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
     inside = QRect(corner, corner, w - 2 * corner, h - 2 * corner)
     seen = sum(_distance(a, b) > 8 for a, b in
                zip(_pixels(dark, inside), _pixels(light, inside), strict=True))
-    if seen:
+    if seen and not t.edge:  # a distressed edge is checked against its outline below
         faults.append(f"see-through ({seen} px show what is under it)")
     view = box.view()
     at = view.mapTo(popup, QPoint(0, 0)) + view.viewport().pos()
@@ -451,7 +451,22 @@ def _shape_faults(popup: QWidget, t, dark: QImage, light: QImage) -> list[str]:
         faults.append(f"painted outside its {t.edge} edge ({solid} px)")
     if not outside:
         faults.append(f"no {t.edge} edge: it fills its whole rectangle")
-    return faults
+    return faults + _buffer_faults(popup, path, near)
+
+
+def _buffer_faults(popup: QWidget, path, near) -> list[str]:
+    """What the window's own buffer holds outside the outline. The platform may ignore the mask
+    (Wayland takes it for input only, as the offscreen platform here does): then this buffer, as
+    Qt painted it, is what the compositor shows, and outside the outline it must be clear."""
+    buffer = popup.screen().grabWindow(popup.winId()).toImage()
+    dpr = buffer.devicePixelRatio()
+    painted = 0
+    for y in range(0, buffer.height(), 2):
+        for x in range(0, buffer.width(), 2):
+            at = QPointF((x + 0.5) / dpr, (y + 0.5) / dpr)
+            if not any(path.contains(at + d) for d in near):
+                painted += buffer.pixelColor(x, y).alpha() > 8
+    return [f"its buffer is painted outside the outline ({painted} px)"] if painted else []
 
 
 def test_every_dropdown_list_is_opaque_edge_clean_and_readable(window):
@@ -603,6 +618,24 @@ def _pairs(t) -> dict[str, tuple[QColor, QColor, float]]:
             "down figures": (QColor(t.down), card, 3.0)}
 
 
+#: the themes held to :func:`test_figures_and_notes_read_on_every_ground` (#391); the older ones
+#: miss it on their selected rows and are not changed here
+READ_ON_EVERY_GROUND = ("extra", "gazette")
+
+
+@pytest.mark.parametrize("key", READ_ON_EVERY_GROUND)
+def test_figures_and_notes_read_on_every_ground(key):
+    """Up, down and warning figures and muted text at 4.5:1 on the window, on a panel and on a
+    selected row: they are text, the triangle beside a figure doesn't make it readable."""
+    t = BUILTIN[key]
+    bg = QColor(t.bg)
+    grounds = {"bg": bg, "panel": _over(t.panel, bg), "selection": _over(t.selection, _card(t))}
+    weak = [f"{ink} on {name} {_contrast(_over(getattr(t, ink), ground), ground):.1f}:1"
+            for ink in ("up", "down", "warn", "muted") for name, ground in grounds.items()
+            if _contrast(_over(getattr(t, ink), ground), ground) < 4.5]
+    assert not weak, f"{t.name}: " + "; ".join(weak)
+
+
 @pytest.mark.parametrize("key", THEMES)
 def test_every_theme_keeps_its_colour_pairs_readable(key):
     t = BUILTIN[key]
@@ -645,7 +678,14 @@ def _popups(qapp):
     menu.popup(QPoint(40, 40))
     dialog = QtWidgets.QDialog()
     dialog.resize(300, 160)
+    # a child that fills the whole window, as a dialog's own bars do: only the mask keeps it
+    # inside the outline
+    filler = QWidget(dialog, styleSheet="background: #808080;")
+    filler.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
     dialog.show()
+    qapp.processEvents()
+    filler.setGeometry(dialog.rect())
+    filler.lower()
     holder = QWidget()
     box = QComboBox(holder)
     box.addItems(["1D", "1W", "1M", "3M", "Year to date"])
