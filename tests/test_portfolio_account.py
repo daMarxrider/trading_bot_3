@@ -152,31 +152,63 @@ def test_a_corporate_action_moves_the_quantity_without_cash_or_flow():
     assert list(perf["flows"]) == [400.0]
 
 
-def test_rights_sold_for_cents_do_not_rescale_the_shares_history():
-    # #387: shares bought, rights booked in by a corporate action and sold for cents, the shares sold
-    # later. The provider halved the closes before the measure. Only the shares' own fills may decide
-    # the rebase (x2), not the rights' sale at ~1 % of the close (that made it x~260, a false spike)
+SHARES, RIGHTS = "DE0000000001", "DE0000000002"
+
+
+def _loaded(monkeypatch, rows):
+    """``load_account`` on ``rows`` with a fake broker and a resolve that gives every ISIN related
+    to the shares the shares' listing ``AAA``, as :func:`tradebot.isin.resolve` does (#314)."""
+    from tradebot import portfolio_account
     from tradebot.isin import related_group
-    from tradebot.ledger import isin_relations
+
+    class Broker:
+        def transactions(self):
+            return rows
+
+        def isin_tickers(self):
+            return {}
+
+    def resolve(isins, known, first_trade=None, related=None):
+        return {i: "AAA" for i in isins if SHARES in related_group(i, related or {})}
+
+    monkeypatch.setattr("tradebot.brokers.create_broker", lambda name, data=None: Broker())
+    return portfolio_account.load_account(["scalable"], resolve=resolve)
+
+
+def _rights_issue(*later):
+    """Shares bought at 20, rights booked in by a corporate action and sold for cents (#387)."""
+    return export(row(2, "Deposit", amount="1.000,00"),
+                  row(2, "Buy", SHARES, "10", "20,00", "-200,00"),
+                  row(10, "Corporate action", RIGHTS, "10", "0,00", "0,00"),
+                  row(15, "Sell", RIGHTS, "10", "0,15", "1,50"), *later)
+
+
+def test_rights_sold_for_cents_do_not_rescale_the_shares_history(monkeypatch):
+    # #387: the shares sold later too. The provider halved the closes before the measure. Only the
+    # shares' own fills may decide the rebase (x2), not the rights' sale at ~1 % of the close (that
+    # made it x~260, a false spike)
     from tradebot.portfolio_prices import rebase_to_fills
 
-    shares, rights = "DE0000000001", "DE0000000002"
-    rows = export(
-        row(2, "Deposit", amount="1.000,00"),
-        row(2, "Buy", shares, "10", "20,00", "-200,00"),
-        row(10, "Corporate action", rights, "10", "0,00", "0,00"),
-        row(15, "Sell", rights, "10", "0,15", "1,50"),
-        row(20, "Sell", shares, "10", "20,00", "200,00"),
-    )
-    related = isin_relations(rows)
-    tickers = {i: "AAA" for i in related_group(shares, related)}  # a related ISIN takes the listing
-    fills, moves, cash = account_inputs(ledger_events(rows), tickers)
+    acc = _loaded(monkeypatch, _rights_issue(row(20, "Sell", SHARES, "10", "20,00", "200,00")))
+    cents = {f["symbol"] for f in acc.fills if f["price"] < 1}
+    assert cents == {RIGHTS}, "the rights keep their ISIN"
     px = closes([10.0] * 9 + [20.0] * 15)  # halved before the 10th
-    out, note = rebase_to_fills(px, [f for f in fills if f["symbol"] == "AAA"])
+    out, note = rebase_to_fills(px, [f for f in acc.fills if f["symbol"] == "AAA"])
     assert note and "x2.00" in note
     assert out.iloc[0] == pytest.approx(20.0)
-    perf = pa.performance(fills, {"AAA": out}, moves=moves, cash=cash)
+    perf = pa.performance(acc.fills, {"AAA": out}, moves=acc.moves, cash=acc.cash)
     assert perf["twr"].abs().max() < 0.01, "no jump on the buy, no drop on the measure"
+
+
+def test_rights_sold_for_cents_while_the_shares_are_kept_do_not_rescale_them(monkeypatch):
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    acc = _loaded(monkeypatch, _rights_issue())  # the shares are never traded again
+    assert [f["symbol"] for f in acc.fills] == ["AAA", RIGHTS]
+    assert [m["symbol"] for m in acc.moves] == [RIGHTS], "the rights don't double the shares"
+    shares = [f for f in acc.fills if f["symbol"] == "AAA"]
+    _, note = rebase_to_fills(closes([10.0] * 9 + [20.0] * 15), shares)
+    assert note is None, "one fill of the shares: nothing to rebase on"
 
 
 def test_without_an_export_the_flows_are_the_trades_as_before():

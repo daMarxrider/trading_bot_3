@@ -150,15 +150,21 @@ class ImportState(
         null
     }
 
+    /** ISIN -> remembered ticker, every one the store holds (`isin.<ISIN>`, not the `isin.v4.` / `isin.v5.` marks). */
+    private fun storedTickers(): Map<String, String> = store.keys().filter { it.startsWith("isin.") && '.' !in it.removePrefix("isin.") }
+        .associate { it.removePrefix("isin.") to store.get(it).orEmpty() }
+
     /**
      * Tickers of [isins] as [resolve] finds them; "" for one nothing is found for. A listing is chosen by its price history (#309,
      * [pickByHistory]): thin listings have a quote but one day of chart. The euro lines of the ISIN and of the ISINs it is the same
      * security as by corporate actions ([isinRelations], #314) come first, then Yahoo's search, the home exchanges and Wikidata
-     * ([pickFor]). A remembered pick made before these rules (no `isin.v4.` mark) is judged again, and kept when its history covers the first trade ([first], epoch millis per ISIN) and is current.
+     * ([pickFor]). A remembered pick made before these rules (no `isin.v5.` mark) is judged again, and kept when its history covers the first trade ([first], epoch millis per ISIN) and is current,
+     * unless another ISIN outside its group has the same ticker ([rememberedCandidate], #387).
      */
     private suspend fun lookUp(isins: List<String>, first: Map<String, Long> = emptyMap(), related: Map<String, List<String>> = emptyMap()): Map<String, String> {
         val remembered = isins.associateWith { store.get("isin.$it") ?: cryptoTicker(it) }
-        val settled = remembered.filter { (isin, t) -> t != null && (cryptoTicker(isin) != null || store.get("isin.v4.$isin") != null) }
+        val settled = remembered.filter { (isin, t) -> t != null && (cryptoTicker(isin) != null || store.get("isin.v5.$isin") != null) }
+        val stored = storedTickers()
         val open = isins.filter { it !in settled }
         val groups = open.associateWith { relatedGroup(it, related) }
         val wanted = groups.values.flatten().distinct()
@@ -168,7 +174,7 @@ class ImportState(
             settled[isin] ?: run {
                 val firstDay = first[isin]?.floorDiv(86_400_000L) ?: (Long.MAX_VALUE / 4)
                 val got = io.github.damarxrider.tradebot.data.pickFor(
-                    groups.getValue(isin), figi, firstDay, remembered[isin]?.takeIf { it.isNotBlank() },
+                    groups.getValue(isin), figi, firstDay, rememberedCandidate(isin, groups.getValue(isin), stored),
                     span = { span(it) },
                     search = { q -> try { market.search(q).map { it.symbol } } catch (e: CancellationException) { throw e } catch (e: MarketDataException) { emptyList() } },
                     wikidata = { wikidata.symbols(it, kotlin.time.Clock.System.now().toEpochMilliseconds()) },
@@ -197,16 +203,19 @@ class ImportState(
                 val mapped = s.holdings.filter { tickers[it.isin].orEmpty().isNotBlank() }
                 mapped.forEach { // remembered for the next import, marked as chosen by the history rule (#309)
                     store.put("isin.${it.isin}", tickers.getValue(it.isin).trim())
-                    store.put("isin.v4.${it.isin}", "1")
+                    store.put("isin.v5.${it.isin}", "1")
                 }
                 if (s.holdings.isNotEmpty()) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
                 val received = distributions(s.rows)
                 portfolio.saveDistributions(received) // the whole export: replaces the last import's
                 // the dividend history needs every security ever held, sold ones too (#270): their tickers are looked up
-                // and remembered like the holdings'
+                // and remembered like the holdings'; one remembered before the v5 rules is looked up again (#387), and forgotten
+                // when nothing is found (it may have been a related ISIN's ticker)
                 val changes = shareChanges(s.rows)
-                val sold = changes.map { it.isin }.distinct().filter { it !in tickers && store.get("isin.$it") == null }
-                lookUp(sold, s.firstTrades, isinRelations(s.rows)).forEach { (isin, t) -> if (t.isNotBlank()) { store.put("isin.$isin", t); store.put("isin.v4.$isin", "1") } }
+                val sold = changes.map { it.isin }.distinct().filter { it !in tickers && (store.get("isin.$it") == null || store.get("isin.v5.$it") == null) }
+                lookUp(sold, s.firstTrades, isinRelations(s.rows)).forEach { (isin, t) ->
+                    if (t.isNotBlank()) { store.put("isin.$isin", t); store.put("isin.v5.$isin", "1") } else store.remove("isin.$isin")
+                }
                 portfolio.saveLedger(ledgerEvents(s.rows)) // trades, transfers and the cash account: the performance page's source (#309)
                 portfolio.saveShareChanges(changes)
                 portfolio.saveRealisations(s.realisations)

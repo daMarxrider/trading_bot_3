@@ -36,25 +36,66 @@ class IsinLookupTest {
     fun aSplitIsNoRelationButANewLineWithTheSameNameIs() {
         val split = export(line("2025-03-03", "Acme", "Corporate action", a, "-2"), line("2025-03-03", "Acme", "Corporate action", b, "20"))
         assertEquals(emptyMap(), isinRelations(split), "other numbers of shares")
-        val newLine = export(line("2025-01-02", "Acme AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
+        // a new ISIN line: the new ISIN comes in, the old one is written out by the broker a day later
+        val newLine = export(
+            line("2025-01-02", "Acme AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-04", "Acme AG", "Corporate action", a, "-3"),
+        )
         assertEquals(mapOf(b to listOf(a), a to listOf(b)), isinRelations(newLine))
-        val legal = export(line("2025-01-02", "Acme", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
-        assertEquals(mapOf(a to listOf(b), b to listOf(a)), isinRelations(legal), "the legal form is not part of the name")
-        val other = export(line("2025-01-02", "Beta AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"))
+        val legal = export(
+            line("2025-01-02", "Acme", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-05", "Acme", "Corporate action", a, "-3"),
+        )
+        assertEquals(mapOf(b to listOf(a), a to listOf(b)), isinRelations(legal), "the legal form is not part of the name")
+        val other = export(
+            line("2025-01-02", "Beta AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-04", "Beta AG", "Corporate action", a, "-3"),
+        )
         assertEquals(emptyMap(), isinRelations(other), "another name")
+    }
+
+    @Test
+    fun aNewLineNeedsTheOldIsinWrittenOutSoonWithNothingTradedBetween() {
+        val late = export(
+            line("2025-01-02", "Acme", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-04-03", "Acme", "Corporate action", a, "-3"),
+        )
+        assertEquals(emptyMap(), isinRelations(late), "written out a month later: another event")
+        val traded = export(
+            line("2025-01-02", "Acme", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-04", "Acme", "Buy", a, "1"), line("2025-03-05", "Acme", "Corporate action", a, "-4"),
+        )
+        assertEquals(emptyMap(), isinRelations(traded), "bought in between: the old line was still trading")
     }
 
     @Test
     fun subscriptionRightsAreNotANewLineOfTheSharesTheyCameWith() {
         // a rights issue (#387): the rights come in alone under the company's name, as many as the shares held, and are sold for
-        // a few cents; the shares stay and are traded after. Not the same security: the rights' sale is no fill of the shares
-        val rows = export(
+        // a few cents; the shares are not written out. Not the same security: the rights' sale is no fill of the shares
+        val tradedOn = export(
             line("2025-01-02", "Acme", "Buy", a, "3"),
             line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
             line("2025-03-10", "ACME AG", "Sell", b, "3"),
             line("2025-05-02", "Acme", "Sell", a, "3"),
         )
-        assertEquals(emptyMap(), isinRelations(rows))
+        assertEquals(emptyMap(), isinRelations(tradedOn))
+        val held = export(
+            line("2025-01-02", "Acme", "Buy", a, "3"),
+            line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-10", "ACME AG", "Sell", b, "3"),
+        )
+        assertEquals(emptyMap(), isinRelations(held), "the shares kept and never traded again")
+    }
+
+    @Test
+    fun aRememberedTickerAnotherUnrelatedIsinHasIsNotOfferedAgain() {
+        // #387: before v5 the rights took their shares' ticker; judged again, neither keeps the shared pick as a candidate
+        val stored = mapOf(a to "SHR.DE", b to "SHR.DE", c to "MINE")
+        assertEquals(null, rememberedCandidate(b, listOf(b), stored), "the rights' borrowed ticker")
+        assertEquals(null, rememberedCandidate(a, listOf(a), stored), "the shares look theirs up again")
+        assertEquals("SHR.DE", rememberedCandidate(b, listOf(b, a), stored), "still one security: the shared ticker stays")
+        assertEquals("MINE", rememberedCandidate(c, listOf(c), stored), "a ticker only this ISIN has (typed) stays")
+        assertEquals(null, rememberedCandidate("XX0000000009", listOf("XX0000000009"), stored), "nothing remembered")
     }
 
     @Test

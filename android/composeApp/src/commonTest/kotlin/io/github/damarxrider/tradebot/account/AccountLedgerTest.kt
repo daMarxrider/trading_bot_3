@@ -295,4 +295,14 @@ class AccountLedgerTest {
         val close = closes(*DoubleArray(30) { if (it < 19) 10.0 else 5.0 })
         assertNull(rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 20.0), fill(25, "X", "sell", 1.0, 5.0))).second)
     }
+
+    @Test
+    fun oneFillFarOffTheCloseBetweenFillsThatAgreeIsNoBreak() {
+        // #387: the closes double on day 20 and the fills before and after sit on them; one fill in between at ten times the
+        // close (a booking at a nominal or wrong price) must not rescale the history before the step
+        val close = closes(*DoubleArray(30) { if (it < 19) 10.0 else 20.0 })
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 10.0), fill(10, "X", "buy", 1.0, 100.0), fill(25, "X", "sell", 1.0, 20.0)))
+        assertNull(note)
+        assertEquals(close, out)
+    }
 }

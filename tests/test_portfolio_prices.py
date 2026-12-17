@@ -161,6 +161,19 @@ def test_a_break_against_the_direction_of_the_fills_is_not_used():
     assert note is None
 
 
+def test_one_fill_far_off_the_close_between_fills_that_agree_is_no_break():
+    # #387: the closes double on day 20 and the fills before and after sit on them; one fill in
+    # between at ten times the close (a booking at a nominal or wrong price) must not rescale the
+    # history before the step
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = series([10.0 if i < 19 else 20.0 for i in range(30)])
+    fills = [fill(3, "X", 10.0), fill(10, "X", 100.0), fill(25, "X", 20.0)]
+    out, note = rebase_to_fills(close, fills)
+    assert note is None
+    assert list(out) == list(close)
+
+
 def test_analyse_rebases_and_says_so():
     class Summary:
         holdings: list = []

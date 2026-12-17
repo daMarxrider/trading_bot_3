@@ -4,15 +4,9 @@ package io.github.damarxrider.tradebot.account
 import kotlin.math.abs
 import kotlin.math.max
 
-/**
- * The ISINs that are one security across corporate actions (#314; desktop `ledger.isin_relations`): ISIN -> the others, both
- * ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of shares (an exchange, a
- * conversion); or an ISIN comes in alone with the name of another ISIN that held as many shares at the time and has no rows
- * after that day (a new ISIN line). Splits and mergers (other numbers) are left out: the shares of the two would not be the
- * same position. An ISIN that comes in alone while the other is still traded afterwards came on top, such as subscription
- * rights (#387): priced as the shares, their sale for cents would be a fill of the shares at about 1 % of the close and
- * rescale the shares' history.
- */
+/** A new ISIN line's old ISIN is written out at most this many days from the new one's arrival (desktop `NEW_LINE_DAYS`). */
+internal const val NEW_LINE_DAYS = 5L
+
 private val LEGAL_FORMS = setOf("ag", "se", "sa", "nv", "plc", "inc", "corp", "ltd", "co", "kgaa")
 
 /** A security's name without case, dots and its legal form: `BAYWA AG` and `BayWa` match (desktop `_name_key`). */
@@ -22,6 +16,15 @@ internal fun nameKey(name: String): String {
     return words.joinToString(" ")
 }
 
+/**
+ * The ISINs that are one security across corporate actions (#314; desktop `ledger.isin_relations`): ISIN -> the others, both
+ * ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of shares (an exchange, a
+ * conversion); or an ISIN comes in alone with the name of another ISIN that a corporate action writes out within a few days, all
+ * of it and as many shares, with nothing traded between (a new ISIN line, its two halves booked on different days). Splits and
+ * mergers (other numbers) are left out: the shares of the two would not be the same position. An ISIN that comes in alone while
+ * the other one stays is something given on top, such as subscription rights (#387): priced as the shares, their sale for cents
+ * would be a fill of the shares at about 1 % of the close and rescale the shares' history.
+ */
 fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
     val executed = rows.filter { it.status.equals("Executed", ignoreCase = true) && it.isin.isNotEmpty() && (it.shares ?: 0.0) != 0.0 }
     val out = LinkedHashMap<String, MutableList<String>>()
@@ -42,8 +45,20 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
             else -> 0.0
         }
     }
+    fun isCorporate(r: ScalableRow) = r.type.contains("corporate", ignoreCase = true) || r.type.contains("kapitalma", ignoreCase = true)
+    // a corporate action takes q shares of this ISIN out within NEW_LINE_DAYS of day, all it held then, with no buy or sell of
+    // it between day and that write-out (desktop `_written_out`)
+    fun writtenOut(rows: List<ScalableRow>, day: Long, q: Double): Boolean {
+        val outDays = rows.filter { isCorporate(it) && abs(it.time / 86_400_000L - day) <= NEW_LINE_DAYS }
+            .groupBy { it.time / 86_400_000L }.mapValues { (_, rs) -> rs.sumOf { it.shares ?: 0.0 } }
+        return outDays.any { (d, n) ->
+            val held = rows.filter { it.time / 86_400_000L < d }.sumOf { signed(it) }
+            val traded = rows.any { (effectOf(it) == Effect.Buy || effectOf(it) == Effect.Sell) && it.time / 86_400_000L in minOf(d, day)..maxOf(d, day) }
+            n < -1e-9 && same(-n, q) && same(held, q) && !traded
+        }
+    }
     val holders = executed.groupBy { it.isin }
-    val corporate = executed.filter { it.type.contains("corporate", ignoreCase = true) || it.type.contains("kapitalma", ignoreCase = true) }
+    val corporate = executed.filter { isCorporate(it) }
     for ((day, dayRows) in corporate.groupBy { it.time / 86_400_000L }.toSortedMap()) {
         val shares = dayRows.groupBy { it.isin }.mapValues { (_, rs) -> rs.sumOf { it.shares ?: 0.0 } }
         val gone = shares.filterValues { it < -1e-9 }.mapValues { -it.value }
@@ -55,9 +70,7 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
                 val name = nameKey(dayRows.first { it.isin == isin }.description)
                 for ((other, otherRows) in holders) {
                     if (other == isin || nameKey(otherRows.first().description) != name) continue
-                    val held = otherRows.filter { it.time / 86_400_000L < day }.sumOf { signed(it) }
-                    val livesOn = otherRows.any { it.time / 86_400_000L > day } // still traded: not replaced
-                    if (!livesOn && same(held, q)) link(isin, other)
+                    if (writtenOut(otherRows, day, q)) link(isin, other)
                 }
             }
         }
@@ -78,4 +91,14 @@ fun relatedGroup(isin: String, related: Map<String, List<String>>): List<String>
         }
     }
     return group
+}
+
+/**
+ * The remembered ticker of [isin] that may stay a candidate when it is judged again (#387), or null: not when an ISIN outside
+ * [group] has the same ticker [stored] (ISIN -> remembered ticker), which is a pick taken over through a relation that no longer
+ * holds (subscription rights that took their shares' ticker). A ticker only this ISIN carries, such as one the user typed, stays.
+ */
+fun rememberedCandidate(isin: String, group: List<String>, stored: Map<String, String>): String? {
+    val t = stored[isin]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return t.takeIf { stored.none { (other, o) -> other != isin && other !in group && o.trim().equals(t, ignoreCase = true) } }
 }

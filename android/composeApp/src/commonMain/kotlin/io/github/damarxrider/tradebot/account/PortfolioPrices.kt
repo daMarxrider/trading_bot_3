@@ -285,12 +285,30 @@ fun priceNotes(s: PerformanceSummary, priceNotes: Map<String, String>, quality: 
 
 // -- a provider's rewritten history against the broker's fills ---------------------------------------------------------
 
+/** [runs] without a run of one fill between two runs that agree with each other (within [DEVIATION]): a booking at a nominal or
+ *  wrong price, no break (#387). The two become one (desktop `_without_lone_outliers`). */
+private fun withoutLoneOutliers(runs: MutableList<MutableList<Pair<Long, Double>>>) {
+    val all = runs.toList()
+    runs.clear()
+    for (run in all) {
+        runs += run
+        if (runs.size >= 3 && runs[runs.size - 2].size == 1 &&
+            abs(median(runs[runs.size - 3].map { it.second }) / median(runs.last().map { it.second }) - 1) <= DEVIATION
+        ) {
+            val merged = (runs[runs.size - 3] + runs.last()).toMutableList()
+            repeat(3) { runs.removeAt(runs.size - 1) }
+            runs += merged
+        }
+    }
+}
+
 /**
  * [close] made continuous with the prices the account really traded at, and a note saying so (null when nothing changed).
  * Yahoo rewrites the history of a security behind a capital measure without a split on record: the old closes are scaled,
  * the fills at the time are not. Fills are grouped in runs of a similar fill/close ratio; between two runs whose ratio
  * differs by more than [DEVIATION], the day with the largest step in the closes is the break (it must step the same way)
  * and the closes before it are multiplied by the ratio of the runs. The latest run is the reference (desktop `rebase_to_fills`).
+ * A lone fill far off the close between fills that agree with each other changes nothing (#387).
  */
 fun rebaseToFills(close: Closes, fills: List<Fill>): Pair<Closes, String?> {
     val c = daily(close)
@@ -304,6 +322,7 @@ fun rebaseToFills(close: Closes, fills: List<Fill>): Pair<Closes, String?> {
     for (pt in pts) {
         if (runs.isNotEmpty() && abs(pt.second / median(runs.last().map { it.second }) - 1) <= DEVIATION) runs.last() += pt else runs += mutableListOf(pt)
     }
+    withoutLoneOutliers(runs)
     val breaks = mutableListOf<Pair<Long, Double>>()
     for (k in runs.size - 1 downTo 1) {
         val before = runs[k - 1]

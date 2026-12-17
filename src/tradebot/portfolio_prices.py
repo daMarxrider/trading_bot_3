@@ -253,6 +253,21 @@ def _fill_ratios(close: pd.Series, fills: list[dict]) -> list[tuple[pd.Timestamp
     return out
 
 
+def _without_lone_outliers(runs: list[list[tuple[pd.Timestamp, float]]]
+                           ) -> list[list[tuple[pd.Timestamp, float]]]:
+    """``runs`` without a run of one fill between two runs that agree with each other (within
+    :data:`BREAK`): a booking at a nominal or wrong price, no break (#387). The two become one."""
+    out: list[list[tuple[pd.Timestamp, float]]] = []
+    for run in runs:
+        out.append(run)
+        if len(out) >= 3 and len(out[-2]) == 1:
+            a = pd.Series([r for _, r in out[-3]]).median()
+            b = pd.Series([r for _, r in out[-1]]).median()
+            if abs(a / b - 1) <= BREAK:
+                out[-3:] = [out[-3] + out[-1]]
+    return out
+
+
 def rebase_to_fills(close: pd.Series, fills: list[dict]) -> tuple[pd.Series, str | None]:
     """``close`` with its history made continuous with the prices the account really traded at, and a
     note saying so (None when nothing changed).
@@ -264,7 +279,8 @@ def rebase_to_fills(close: pd.Series, fills: list[dict]) -> tuple[pd.Series, str
     differs by more than :data:`BREAK`, the day with the largest step in the closes is the break
     (it must step the same way), and the closes before it are multiplied by the ratio of the runs, so
     the earlier fills sit on them as the later ones do. The latest run is the reference. Fills without
-    a break in the closes between them (a bad quote, a spread) change nothing."""
+    a break in the closes between them (a bad quote, a spread) change nothing, nor does a lone fill
+    far off the close between fills that agree with each other (#387)."""
     c = _daily(close)
     pts = _fill_ratios(c, fills)
     runs: list[list[tuple[pd.Timestamp, float]]] = []
@@ -273,6 +289,7 @@ def rebase_to_fills(close: pd.Series, fills: list[dict]) -> tuple[pd.Series, str
             runs[-1].append(pt)
         else:
             runs.append([pt])
+    runs = _without_lone_outliers(runs)
     scaled, notes = c.astype(float), []
     for k in range(len(runs) - 1, 0, -1):
         before, after = runs[k - 1], runs[k]
