@@ -143,6 +143,45 @@ def test_a_card_casts_a_shadow_that_follows_it(app, tmp_path):
     window.close()
 
 
+@pytest.mark.parametrize("dpr", [1.0, 1.5, 2.0])
+def test_a_card_paints_the_backdrop_where_it_is_at_any_scale(app, tmp_path, dpr):
+    """A card's fill is its part of the root's picture, which is in device pixels. It was scaled
+    to logical pixels a second time, on top of Qt's own scaling: at 150 % the picture covered two
+    thirds of the window and tiled past that, a hard edge across the cards (#376)."""
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QLinearGradient
+
+    from tradebot.gui.vibrancy import Shadows
+
+    themes = ThemeManager(user_dir=tmp_path)
+    root = GlassBackdrop(themes)
+    root.resize(400, 300)
+    card = QFrame(root, objectName="Card")
+    card.setGeometry(20, 10, 360, 280)
+    shadows = Shadows(root, themes)
+
+    def ramp(t, depth):  # the root's picture: red growing with y, at ``dpr``
+        def paint(p):
+            grad = QLinearGradient(QPointF(0, 0), QPointF(0, 300))
+            grad.setColorAt(0, QColor(0, 0, 0))
+            grad.setColorAt(1, QColor(250, 0, 0))
+            p.fillRect(0, 0, 400, 300, grad)
+
+        return theming.smooth_image(400, 300, dpr, paint)
+
+    root.tinted_image = ramp
+    themes.apply("rune")
+    root.show()
+    app.processEvents()
+    shot = card.grab().toImage()
+    for y in range(20, 270, 10):
+        red = shot.pixelColor(180, y).red()
+        assert abs(red - 250 * (10 + y) / 300) < 6, (y, red)  # the ramp at the card's place
+    themes.apply("graphite")
+    assert not shadows.panels
+    root.close()
+
+
 def test_soft_gradients_have_no_bands(app):
     """A slow fade at 8 bits is flat runs of one value with steps between: rings that glass bends
     into wavy contours (#376). Drawn deep and cut with noise, no run is long and the mean still

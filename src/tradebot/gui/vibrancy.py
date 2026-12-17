@@ -119,11 +119,12 @@ class Shadows(QObject):
             p.fillPath(shape, qcolor(t.panel))
             return
         image = self.root.tinted_image(t, self._depth(panel))
-        dpr = image.devicePixelRatio()
         at = panel.mapTo(self.root, panel.rect().topLeft())
         brush = QBrush(image)
-        # the brush is in the image's device pixels: scaled to logical, moved to the panel
-        brush.setTransform(QTransform().translate(-at.x(), -at.y()).scale(1 / dpr, 1 / dpr))
+        # moved to the panel. No scale: Qt already lays a texture out in logical pixels by its
+        # device pixel ratio; scaling it again shrank the picture to 1/dpr of the window, and past
+        # that it tiled: a hard edge across the cards at two thirds of a 150 % window
+        brush.setTransform(QTransform().translate(-at.x(), -at.y()))
         p.fillPath(shape, brush)
 
     def rects(self) -> list[tuple[QRectF, float]]:
