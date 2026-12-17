@@ -45,8 +45,8 @@ def series(s):
 
 
 def rebase_cases():
-    """``rebase_to_fills`` on made-up closes and fills (#309, #387): a provider-adjusted history, a
-    lone fill far off the close between fills that agree, and both together."""
+    """``rebase_to_fills`` on made-up closes and fills (#309, #387): a provider-adjusted history,
+    lone fills far off the others (between, first, last) and a measure in two steps."""
     from tradebot.portfolio_prices import rebase_to_fills
 
     idx = pd.date_range("2025-01-01", periods=30, freq="D", tz="UTC")
@@ -61,6 +61,11 @@ def rebase_cases():
                          [fill(3, 10.0), fill(10, 100.0), fill(25, 20.0)]),
         "adjusted_with_outlier": (halved, [fill(3, 10.1), fill(5, 10.0), fill(8, 0.2),
                                            fill(10, 10.3), fill(25, 10.25)]),
+        "outlier_between_differing": (halved, [fill(3, 10.0), fill(10, 0.0375), fill(25, 10.0)]),
+        "outlier_last": (halved, [fill(3, 10.0), fill(5, 10.0), fill(25, 0.075)]),
+        "outlier_first": (halved, [fill(3, 0.04), fill(10, 10.0), fill(25, 10.0)]),
+        "two_steps": ([2.5 if i < 9 else 5.0 if i < 19 else 10.0 for i in range(30)],
+                      [fill(3, 10.0), fill(15, 10.0), fill(25, 10.0)]),
     }
     out = {}
     for name, (values, fills) in cases.items():

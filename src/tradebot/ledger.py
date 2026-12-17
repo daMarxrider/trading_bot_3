@@ -174,8 +174,10 @@ def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
     for r in executed:
         if _corporate(r):
             by_day[r.time.date()].append(r)
+    # days a corporate action brings an ISIN in: a write-out on such a day is an exchange of its own
+    incoming = {d for d, day_rows in by_day.items() if any(r.shares > 0 for r in day_rows)}
     for day, day_rows in sorted(by_day.items()):
-        for a, b in _day_links(day, day_rows, holders):
+        for a, b in _day_links(day, day_rows, holders, incoming):
             link(a, b)
     return dict(out)
 
@@ -196,8 +198,8 @@ def _same_shares(a: float, b: float) -> bool:
     return abs(a - b) <= 1e-6 * max(abs(a), abs(b), 1.0)
 
 
-def _day_links(day: date, day_rows: list[ScalableRow],
-               holders: dict[str, list[ScalableRow]]) -> list[tuple[str, str]]:
+def _day_links(day: date, day_rows: list[ScalableRow], holders: dict[str, list[ScalableRow]],
+               incoming: set[date]) -> list[tuple[str, str]]:
     """The ISIN pairs one day's corporate action rows say are one security."""
     shares: dict[str, float] = defaultdict(float)
     for r in day_rows:
@@ -214,7 +216,7 @@ def _day_links(day: date, day_rows: list[ScalableRow],
         name = _name_key(next(r.description for r in day_rows if r.isin == isin))
         for other, other_rows in holders.items():
             if (other != isin and _name_key(other_rows[0].description) == name
-                    and _written_out(other_rows, day, q)):
+                    and _written_out(other_rows, day, q, incoming)):
                 out.append((isin, other))
     return out
 
@@ -223,13 +225,15 @@ def _day_links(day: date, day_rows: list[ScalableRow],
 NEW_LINE_DAYS = 5
 
 
-def _written_out(rows: list[ScalableRow], day: date, q: float) -> bool:
+def _written_out(rows: list[ScalableRow], day: date, q: float, incoming: set[date]) -> bool:
     """Whether a corporate action takes ``q`` shares of this ISIN out within :data:`NEW_LINE_DAYS`
-    of ``day``, all it held then, with no buy or sell of it between ``day`` and that write-out."""
+    of ``day``, all it held then, with no buy or sell of it between ``day`` and that write-out. A
+    write-out on a day that brings an ISIN in (``incoming``) is an exchange of its own."""
     out_days: dict[date, float] = defaultdict(float)
     for r in rows:
-        if _corporate(r) and abs((r.time.date() - day).days) <= NEW_LINE_DAYS:
-            out_days[r.time.date()] += r.shares
+        d = r.time.date()
+        if _corporate(r) and abs((d - day).days) <= NEW_LINE_DAYS and d not in incoming:
+            out_days[d] += r.shares
     for d, n in out_days.items():
         lo, hi = min(d, day), max(d, day)
         held = sum(_signed(r) for r in rows if r.time.date() < d)

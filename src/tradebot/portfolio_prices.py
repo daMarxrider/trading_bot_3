@@ -19,6 +19,7 @@ the option to price them by the coin itself.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -253,18 +254,37 @@ def _fill_ratios(close: pd.Series, fills: list[dict]) -> list[tuple[pd.Timestamp
     return out
 
 
+#: a lone first or last fill this many times off its neighbouring run is a booking, no trade (#387)
+END_OFF = 5.0
+
+
+def _median(run: list[tuple[pd.Timestamp, float]]) -> float:
+    return float(pd.Series([r for _, r in run]).median())
+
+
 def _without_lone_outliers(runs: list[list[tuple[pd.Timestamp, float]]]
                            ) -> list[list[tuple[pd.Timestamp, float]]]:
-    """``runs`` without a run of one fill between two runs that agree with each other (within
-    :data:`BREAK`): a booking at a nominal or wrong price, no break (#387). The two become one."""
+    """``runs`` without the lone fills that are bookings at a nominal or wrong price, no break
+    (#387): a lone first or last fill more than :data:`END_OFF` times off its neighbouring run and
+    farther from the close than it; then a run of one fill between two runs whose ratio lies
+    outside theirs (by more than :data:`BREAK`), the two then joined when they agree. A lone fill
+    between the two (a measure in two steps) stays."""
+    runs = list(runs)
+    # the ends first: a lone fill at an end is no neighbour to judge the others by
+    for end, near in ((0, 1), (-1, -2)):
+        if len(runs) >= 2 and len(runs[end]) == 1:
+            x, n = runs[end][0][1], _median(runs[near])
+            if max(x / n, n / x) > END_OFF and abs(math.log(x)) > abs(math.log(n)):
+                del runs[end]
     out: list[list[tuple[pd.Timestamp, float]]] = []
     for run in runs:
         out.append(run)
         if len(out) >= 3 and len(out[-2]) == 1:
-            a = pd.Series([r for _, r in out[-3]]).median()
-            b = pd.Series([r for _, r in out[-1]]).median()
-            if abs(a / b - 1) <= BREAK:
-                out[-3:] = [out[-3] + out[-1]]
+            a, b, x = _median(out[-3]), _median(out[-1]), out[-2][0][1]
+            if not min(a, b) * (1 - BREAK) <= x <= max(a, b) * (1 + BREAK):
+                del out[-2]
+                if abs(a / b - 1) <= BREAK:
+                    out[-2:] = [out[-2] + out[-1]]
     return out
 
 
@@ -279,8 +299,8 @@ def rebase_to_fills(close: pd.Series, fills: list[dict]) -> tuple[pd.Series, str
     differs by more than :data:`BREAK`, the day with the largest step in the closes is the break
     (it must step the same way), and the closes before it are multiplied by the ratio of the runs, so
     the earlier fills sit on them as the later ones do. The latest run is the reference. Fills without
-    a break in the closes between them (a bad quote, a spread) change nothing, nor does a lone fill
-    far off the close between fills that agree with each other (#387)."""
+    a break in the closes between them (a bad quote, a spread) change nothing, nor do lone fills
+    far off the others (#387, :func:`_without_lone_outliers`)."""
     c = _daily(close)
     pts = _fill_ratios(c, fills)
     runs: list[list[tuple[pd.Timestamp, float]]] = []

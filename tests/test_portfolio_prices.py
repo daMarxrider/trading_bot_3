@@ -174,6 +174,43 @@ def test_one_fill_far_off_the_close_between_fills_that_agree_is_no_break():
     assert list(out) == list(close)
 
 
+def _halved():
+    """Closes at half the real level until day 20 (a provider-adjusted history)."""
+    return series([5.0 if i < 19 else 10.0 for i in range(30)])
+
+
+def test_a_lone_fill_far_outside_both_neighbours_is_no_break_even_when_they_differ():
+    # #387, the real shape: buy at 2x the adjusted close, rights booked at ~1 % of it, sell on it.
+    # The rebase is the buy's and the sale's (x2), not the cents' (x266)
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    fills = [fill(3, "X", 10.0), fill(10, "X", 0.0375), fill(25, "X", 10.0)]
+    _, note = rebase_to_fills(_halved(), fills)
+    assert note and "x2.00" in note
+
+
+def test_a_lone_last_fill_far_off_is_no_break():
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = _halved()
+    fills = [fill(3, "X", 10.0), fill(5, "X", 10.0), fill(25, "X", 0.075)]
+    out, note = rebase_to_fills(close, fills)
+    assert note is None
+    assert list(out) == list(close)
+
+
+def test_a_lone_fill_between_its_neighbours_is_a_real_step():
+    # two measures: the history is a quarter, then half, then the real level; the middle fill is
+    # alone but lies between the others, so both breaks are kept
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = series([2.5 if i < 9 else 5.0 if i < 19 else 10.0 for i in range(30)])
+    fills = [fill(3, "X", 10.0), fill(15, "X", 10.0), fill(25, "X", 10.0)]
+    out, note = rebase_to_fills(close, fills)
+    assert note and note.count("x2.00") == 2, "x2 at each step"
+    assert out.iloc[0] == pytest.approx(10.0)
+
+
 def test_analyse_rebases_and_says_so():
     class Summary:
         holdings: list = []

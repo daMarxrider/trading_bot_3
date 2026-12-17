@@ -47,9 +47,9 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
     }
     fun isCorporate(r: ScalableRow) = r.type.contains("corporate", ignoreCase = true) || r.type.contains("kapitalma", ignoreCase = true)
     // a corporate action takes q shares of this ISIN out within NEW_LINE_DAYS of day, all it held then, with no buy or sell of
-    // it between day and that write-out (desktop `_written_out`)
-    fun writtenOut(rows: List<ScalableRow>, day: Long, q: Double): Boolean {
-        val outDays = rows.filter { isCorporate(it) && abs(it.time / 86_400_000L - day) <= NEW_LINE_DAYS }
+    // it between day and that write-out (desktop `_written_out`); a write-out on a day that brings an ISIN in is an exchange of its own
+    fun writtenOut(rows: List<ScalableRow>, day: Long, q: Double, incoming: Set<Long>): Boolean {
+        val outDays = rows.filter { isCorporate(it) && abs(it.time / 86_400_000L - day) <= NEW_LINE_DAYS && it.time / 86_400_000L !in incoming }
             .groupBy { it.time / 86_400_000L }.mapValues { (_, rs) -> rs.sumOf { it.shares ?: 0.0 } }
         return outDays.any { (d, n) ->
             val held = rows.filter { it.time / 86_400_000L < d }.sumOf { signed(it) }
@@ -59,7 +59,9 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
     }
     val holders = executed.groupBy { it.isin }
     val corporate = executed.filter { isCorporate(it) }
-    for ((day, dayRows) in corporate.groupBy { it.time / 86_400_000L }.toSortedMap()) {
+    val byDay = corporate.groupBy { it.time / 86_400_000L }.toSortedMap()
+    val incoming = byDay.filterValues { rs -> rs.any { (it.shares ?: 0.0) > 0 } }.keys
+    for ((day, dayRows) in byDay) {
         val shares = dayRows.groupBy { it.isin }.mapValues { (_, rs) -> rs.sumOf { it.shares ?: 0.0 } }
         val gone = shares.filterValues { it < -1e-9 }.mapValues { -it.value }
         val came = shares.filterValues { it > 1e-9 }
@@ -70,7 +72,7 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
                 val name = nameKey(dayRows.first { it.isin == isin }.description)
                 for ((other, otherRows) in holders) {
                     if (other == isin || nameKey(otherRows.first().description) != name) continue
-                    if (writtenOut(otherRows, day, q)) link(isin, other)
+                    if (writtenOut(otherRows, day, q, incoming)) link(isin, other)
                 }
             }
         }
@@ -102,3 +104,22 @@ fun rememberedCandidate(isin: String, group: List<String>, stored: Map<String, S
     val t = stored[isin]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return t.takeIf { stored.none { (other, o) -> other != isin && other !in group && o.trim().equals(t, ignoreCase = true) } }
 }
+
+/** What an import keeps for an ISIN it looked up (#387): [ticker] ("" forgets it) and whether it is [settled] by the current rules
+ *  (marked `isin.v5.`, not looked up again). */
+data class KeptTicker(val ticker: String, val settled: Boolean)
+
+/**
+ * The ticker to keep for [isin] after a lookup that [found] a ticker ("" when nothing: no listing, or a source failed). What was
+ * found is settled. Otherwise the remembered pick ([stored], ISIN -> remembered ticker) stays, unsettled so it is looked up again:
+ * a failed lookup decides nothing. Only a pick [rememberedCandidate] disqualifies, and whose ticker an ISIN outside [group] holds
+ * by the current rules ([confirmed]: marked or just found), is forgotten: subscription rights that took their shares' ticker.
+ */
+fun keptTicker(isin: String, found: String, group: List<String>, stored: Map<String, String>, confirmed: Map<String, String>): KeptTicker {
+    if (found.isNotBlank()) return KeptTicker(found, true)
+    val remembered = stored[isin]?.trim().orEmpty()
+    if (remembered.isEmpty() || rememberedCandidate(isin, group, stored) != null) return KeptTicker(remembered, false)
+    val owned = confirmed.any { (other, t) -> other != isin && other !in group && t.trim().equals(remembered, ignoreCase = true) }
+    return KeptTicker(if (owned) "" else remembered, false)
+}
+

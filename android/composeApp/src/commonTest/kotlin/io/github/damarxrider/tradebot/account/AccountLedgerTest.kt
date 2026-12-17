@@ -305,4 +305,33 @@ class AccountLedgerTest {
         assertNull(note)
         assertEquals(close, out)
     }
+
+    /** Closes at half the real level until day 20 (a provider-adjusted history). */
+    private fun halved(): Closes = closes(*DoubleArray(30) { if (it < 19) 5.0 else 10.0 })
+
+    @Test
+    fun aLoneFillFarOutsideBothNeighboursIsNoBreakEvenWhenTheyDiffer() {
+        // #387, the real shape: buy at 2x the adjusted close, rights booked at ~1 % of it, sell on it: the rebase is x2, not the cents'
+        val note = rebaseToFills(halved(), listOf(fill(3, "X", "buy", 1.0, 10.0), fill(10, "X", "sell", 1.0, 0.0375), fill(25, "X", "sell", 1.0, 10.0))).second
+        assertNotNull(note)
+        assertTrue("x2.0 " in note, note)
+    }
+
+    @Test
+    fun aLoneLastFillFarOffIsNoBreak() {
+        val close = halved()
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 10.0), fill(5, "X", "buy", 1.0, 10.0), fill(25, "X", "sell", 1.0, 0.075)))
+        assertNull(note)
+        assertEquals(close, out)
+    }
+
+    @Test
+    fun aLoneFillBetweenItsNeighboursIsARealStep() {
+        // two measures: a quarter, then half, then the real level; the middle fill is alone but lies between the others
+        val close = closes(*DoubleArray(30) { if (it < 9) 2.5 else if (it < 19) 5.0 else 10.0 })
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 10.0), fill(15, "X", "buy", 1.0, 10.0), fill(25, "X", "sell", 1.0, 10.0)))
+        assertNotNull(note)
+        assertEquals(2, Regex("x2\\.0 ").findAll(note).count(), note)
+        assertEquals(10.0, out.first().second, 1e-9)
+    }
 }

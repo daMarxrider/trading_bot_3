@@ -80,6 +80,19 @@ def test_subscription_rights_are_not_a_new_line_of_the_shares_they_came_with():
     assert isin_relations(held) == {}, "the shares kept and never traded again"
 
 
+def test_rights_are_not_linked_when_the_shares_change_isin_within_days():
+    # the shares are exchanged 1:1 for a new ISIN three days after the rights came in: that
+    # write-out is an exchange of its own (an ISIN comes in the same day), not the rights' other
+    # half
+    c = "XX0000000003"
+    rows = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                 _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                 _line("2025-03-04", "ACME AG", "Sell", B, "3"),
+                 _line("2025-03-06", "Acme", "Corporate action", A, "-3"),
+                 _line("2025-03-06", "Acme Holding", "Corporate action", c, "3"))
+    assert isin_relations(rows) == {A: [c], c: [A]}
+
+
 def test_a_delisted_isin_takes_its_successors_listing_and_history(tmp_path, monkeypatch):
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
     listings = {A: [("GY", "OLDP")], B: [("GY", "NEWC")]}
