@@ -144,8 +144,10 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
 
     dividends, describe = dividends or cached_dividends, describe or yf_describe
 
+    notes: dict[str, str] = {}
+
     def price(sym: str) -> float:
-        px = rules.amount(engine.latest_price(sym), rules.quote_of(sym))
+        px = rules.amount(latest_price(engine, sym, notes), rules.quote_of(sym))
         if px is None:
             raise LookupError(f"no {rules.base} rate for {rules.quote_of(sym)}")
         return px
@@ -163,7 +165,33 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
             converted.append(replace(p, avg_cost=cost))
     pf = build_portfolio(converted, price, dividends_of, describe)
     pf.currency = rules.base
+    pf.price_notes = notes
     return pf
+
+
+#: how far back a security known only by ISIN may have traded on gettex and still be valued at
+#: that trade (it trades on few days; #382)
+GETTEX_LOOKBACK = pd.Timedelta(days=400)
+
+
+def latest_price(engine, sym: str, notes: dict[str, str]) -> float:
+    """``engine.latest_price``: the last close of the last ten days. A security known only by ISIN
+    may instead take a gettex trade (they trade on few days) up to :data:`GETTEX_LOOKBACK` old,
+    noted with gettex's name and the day."""
+    from tradebot.data import gettex
+    from tradebot.data.providers import DataUnavailable
+
+    if not gettex.is_isin(sym):
+        return engine.latest_price(sym)
+    now = pd.Timestamp.now(tz="UTC")
+    df = engine.get_ohlc(sym, "1d", start=now - GETTEX_LOOKBACK)
+    last = df.index[-1]
+    gettex_close = df.attrs.get("last_source") == gettex.SOURCE
+    if now - last > pd.Timedelta(days=10) and not gettex_close:
+        raise DataUnavailable(f"no close of {sym} in the last ten days")
+    if gettex_close:
+        notes[sym] = f"{gettex.LABEL}, last trade {last.tz_convert(gettex.TIME_ZONE):%Y-%m-%d}"
+    return float(df["close"].iloc[-1])
 
 
 def realisations_in(rules: PriceRules, sales: list | None, currency: str = BASE_BOOKED

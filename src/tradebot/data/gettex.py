@@ -10,10 +10,11 @@ per 15-minute slot, under Art. 13 MiFIR, and keeps each file for at least 24 hou
 ``MUNC`` is the regulated market, ``MUND`` the open market (most stocks, ETFs and warrants).
 The time in the name is the slot's end in UTC; the rows have no header and are
 ``ISIN,HH:MM:SS.ffffff,currency,price,quantity`` with the trade's UTC time inside the slot.
-Rows with quantity 0 are no trades (thousands of them, one per instrument, mostly at the end
-of a slot and in any currency) and are skipped, as are rows in another currency than euros.
-The pre-trade files (``ISIN,time,currency,bid,bid size,ask,ask size``) are about 500 MB per
-slot, so they are not used.
+There are no files at night (about 22:00 to 05:15 UTC). Rows with quantity 0 are skipped:
+thousands of them, one per instrument, mostly at the end of a slot and in any currency, at
+prices near the trades; what they are is an open question. Rows in another currency than euros
+are skipped too. The pre-trade files (``ISIN,time,currency,bid,bid size,ask,ask size``) are
+about 500 MB per slot, so they are not used: a security only gets a price on the days it trades.
 
 **Terms** (:data:`CONDITIONS_URL`): only a natural person, for their private purposes, may use
 the data; they may not pass it on, nor use it for anyone else's commercial benefit;
@@ -23,10 +24,12 @@ files itself, nothing goes through any server, and the price is named "gettex, 1
 
 :class:`GettexCollector` downloads the files of the last 24 hours not read yet, keeps only the
 trades of the ISINs of interest (the watchlists' and the portfolio's securities known only by
-ISIN) and stores them as 1-minute and daily candles (:class:`GettexStore`, in the cache
-folder's ``gettex/``). A file is streamed and decompressed row by row, one file at a time. As
-the files only cover a day, there is no backfill: the history grows from the day it was
-switched on. :class:`GettexProvider` serves those candles to the market data engine.
+ISIN) and stores them as 1-minute and daily candles (:class:`GettexStore`, in the data folder's
+``gettex/``: unlike the cache, this history can't be downloaded again). A file is streamed and
+decompressed row by row, one file at a time. Storing a file's trades replaces what an earlier
+read of the same file stored, so reading a file twice (a crash before the state was saved)
+counts nothing twice. As the files only cover a day, there is no backfill: the history grows
+from the day it was switched on. :class:`GettexProvider` serves the candles to the engine.
 """
 
 from __future__ import annotations
@@ -36,16 +39,21 @@ import io
 import json
 import logging
 import math
+import os
+import threading
+import time
+import zlib
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import IO, NamedTuple
 
 import numpy as np
 import pandas as pd
 
-from tradebot.config import load_config, os_cache_dir
+from tradebot.config import load_config, os_data_dir
 from tradebot.core.models import AssetClass
 from tradebot.core.timeframes import resample, to_timedelta
 from tradebot.data.cache import DiskCache
@@ -60,25 +68,28 @@ SLOT = pd.Timedelta(minutes=15)
 WINDOW = pd.Timedelta(hours=24)  #: how long a file stays up
 #: a slot's file appears a minute or two after the slot ends; asked for only after this
 PUBLISH_LAG = pd.Timedelta(minutes=3)
-#: a file still missing this long after its slot ended won't come (no trading at night)
-GIVE_UP = pd.Timedelta(hours=1)
+#: a missing file is asked for again after this, doubling up to :data:`MAX_BACKOFF`
+BACKOFF = pd.Timedelta(minutes=15)
+MAX_BACKOFF = pd.Timedelta(hours=2)
+#: a row this far after its slot's end belongs to the day before (the slot ending at 00:00)
+DAY_BEFORE = pd.Timedelta(hours=1)
 CURRENCY = "EUR"  #: gettex trades in euros; rows in another currency are no trades of ours
 TIME_ZONE = "Europe/Berlin"  #: a day's candle starts at local midnight, as Yahoo's and EODHD's
 SOURCE = "gettex"  #: the provider name each candle is tagged with
 LABEL = "gettex, 15 min delayed"  #: how the apps name the source next to the price
 CONFIG_TABLE, CONFIG_KEY = "gettex", "delayed_data"
-TIMEOUT = 30
+TIMEOUT = (10, 20)  #: connect, read (seconds)
+PAUSE = 0.2  #: seconds between two requests
+LOCK_STALE = 600.0  #: seconds after which another app's lock counts as left behind
+ENABLED_FOR = 5.0  #: seconds the provider trusts its last look at the setting
 AGG = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
 
 
 def enabled() -> bool:
-    """Whether the user switched the gettex delayed data on (Settings; off by default)."""
+    """Whether the user switched the gettex delayed data on (Settings; off by default). Only a
+    TOML ``true`` counts."""
     conf = load_config().get(CONFIG_TABLE, {})
     return isinstance(conf, dict) and conf.get(CONFIG_KEY) is True
-
-
-def _enabled() -> bool:
-    return enabled()  # looked up when asked, so a test can switch the setting off for all
 
 
 def is_isin(symbol: str) -> bool:
@@ -120,6 +131,15 @@ def slots(now: pd.Timestamp, window: pd.Timedelta = WINDOW,
     return [Slot(end, mic) for end in slot_ends(now, window, lag) for mic in MICS]
 
 
+def slot_of(name: str) -> pd.Timestamp | None:
+    """A file name's slot end (UTC); None for anything else."""
+    try:
+        return pd.Timestamp(pd.to_datetime(name.split(".", 1)[1][:14], format="%Y%m%d.%H.%M"),
+                            tz="UTC")
+    except (IndexError, ValueError):
+        return None
+
+
 # -- parsing ----------------------------------------------------------------------------------
 class Trade(NamedTuple):
     isin: str
@@ -135,6 +155,10 @@ class ParseStats:
     no_quantity: int = 0  #: quantity 0: no trade
     other_currency: int = 0
     bad: int = 0
+
+    def add(self, other: ParseStats) -> None:
+        for k in ("rows", "kept", "no_quantity", "other_currency", "bad"):
+            setattr(self, k, getattr(self, k) + getattr(other, k))
 
 
 def _parse_row(line: str, day: pd.Timestamp, slot_end: pd.Timestamp, stats: ParseStats
@@ -159,7 +183,7 @@ def _parse_row(line: str, day: pd.Timestamp, slot_end: pd.Timestamp, stats: Pars
         stats.other_currency += 1
         return None
     t = day + offset
-    if t > slot_end:  # the slot ending at 00:00 holds the day before
+    if t - slot_end > DAY_BEFORE:  # the slot ending at 00:00 holds the evening before
         t -= pd.Timedelta(days=1)
     stats.kept += 1
     return Trade(isin, t, px, qty)
@@ -168,8 +192,8 @@ def _parse_row(line: str, day: pd.Timestamp, slot_end: pd.Timestamp, stats: Pars
 def parse_posttrade(lines: Iterable[str], slot_end: pd.Timestamp, isins: set[str] | None = None,
                     stats: ParseStats | None = None) -> Iterator[Trade]:
     """The trades in a post-trade file's ``lines``, of ``isins`` only (None: all). The rows hold
-    the time of day only: the date is the slot's, a day earlier for a time after the slot's end.
-    Rows that don't parse are counted in ``stats`` and skipped."""
+    the time of day only: the date is the slot's, a day earlier for a time well after the slot's
+    end. Rows that don't parse are counted in ``stats`` and skipped."""
     stats = stats if stats is not None else ParseStats()
     slot_end = _utc(slot_end)
     day = slot_end.normalize()
@@ -207,99 +231,197 @@ def _by_key(df: pd.DataFrame, key: pd.DatetimeIndex) -> pd.DataFrame:
     return out
 
 
+def _local_days(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """Each time's local midnight (:data:`TIME_ZONE`), in UTC."""
+    return index.tz_convert(TIME_ZONE).normalize().tz_convert("UTC")
+
+
 def daily_candles(minutes: pd.DataFrame) -> pd.DataFrame:
     """Daily candles from 1-minute ones, a day from the local midnight (:data:`TIME_ZONE`)."""
     if minutes.empty:
         return minutes
-    return _by_key(minutes, minutes.index.tz_convert(TIME_ZONE).normalize().tz_convert("UTC"))
+    return _by_key(minutes, _local_days(minutes.index))
 
 
-def merge_candles(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
-    """``new`` candles added to ``old``; a candle both have (a minute traded in both segments)
-    is combined, ``old`` holding the earlier trades."""
-    if old is None or old.empty:
-        return new.sort_index()
-    both = old.index.intersection(new.index)
-    out = new.combine_first(old)
+def merge_candles(a: pd.DataFrame | None, b: pd.DataFrame | None) -> pd.DataFrame | None:
+    """Two segments' candles as one series; a minute traded in both is combined (open from the
+    first, close from the second: within a minute the order across segments is unknown)."""
+    if a is None or a.empty:
+        return b
+    if b is None or b.empty:
+        return a
+    both = a.index.intersection(b.index)
+    out = b.combine_first(a)
     if len(both):
-        a, b = old.loc[both], new.loc[both]
-        out.loc[both, "open"] = a["open"]
-        out.loc[both, "high"] = np.maximum(a["high"], b["high"])
-        out.loc[both, "low"] = np.minimum(a["low"], b["low"])
-        out.loc[both, "close"] = b["close"]
-        out.loc[both, "volume"] = a["volume"] + b["volume"]
+        x, y = a.loc[both], b.loc[both]
+        out.loc[both, "open"] = x["open"]
+        out.loc[both, "high"] = np.maximum(x["high"], y["high"])
+        out.loc[both, "low"] = np.minimum(x["low"], y["low"])
+        out.loc[both, "volume"] = x["volume"] + y["volume"]
     return out.sort_index()
 
 
 # -- storage ----------------------------------------------------------------------------------
+class StoreLockedError(RuntimeError):
+    """Another tradebot is collecting into the same folder."""
+
+
 class GettexStore:
-    """The collected candles (``ohlc/<ISIN>/1m.npz`` and ``1d.npz``, the cache's format) and
-    which file was read for which ISINs (``state.json``), in the cache folder's ``gettex/``.
-    The candles can't be downloaded again after a day, so the cache's cleanup and Clear buttons
-    leave this folder alone."""
+    """The collected candles and what was read, in the data folder's ``gettex/``:
+
+    * ``ohlc/<ISIN>/1m-munc.npz`` and ``1m-mund.npz``: each segment's 1-minute candles, and
+      ``1d.npz`` the daily ones of both (the cache's format, :class:`DiskCache`, which here never
+      deletes a file it can't read: an unreadable one is moved aside and logged);
+    * ``files.json``: which file was read for which ISINs, which ones won't come, and when to ask
+      again for one that was missing; ``interest.json``: the ISINs the last portfolio load named.
+    """
 
     def __init__(self, folder: Path | None = None):
-        self.folder = Path(folder) if folder is not None else os_cache_dir() / "gettex"
-        self.cache = DiskCache(self.folder, max_mb=1e9)
+        self.folder = Path(folder) if folder is not None else os_data_dir() / "gettex"
+        self.cache = DiskCache(self.folder, max_mb=1e9, strict=True)
 
-    @property
-    def state_path(self) -> Path:
-        return self.folder / "state.json"
-
-    def state(self) -> dict:
+    # -- state --------------------------------------------------------------------------------
+    def _read_json(self, name: str) -> dict:
         try:
-            data = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        data = data if isinstance(data, dict) else {}
-        files = data.get("files")
-        interest = data.get("interest")
-        return {"files": files if isinstance(files, dict) else {},
-                "interest": interest if isinstance(interest, list) else []}
+            data = json.loads((self.folder / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            log.warning("gettex: ignoring unreadable %s: %s", name, exc)
+            return {}
+        return data if isinstance(data, dict) else {}
 
-    def save_state(self, state: dict) -> None:
+    def _write_json(self, name: str, data: dict) -> None:
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_path.with_name("state.json.tmp")
-            tmp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
-            tmp.replace(self.state_path)
+            tmp = self.folder / f"{name}.tmp"
+            tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+            tmp.replace(self.folder / name)
         except OSError as exc:
-            log.warning("could not save %s: %s", self.state_path, exc)
+            log.warning("gettex: could not save %s: %s", name, exc)
+
+    def files(self) -> dict:
+        """``{"read": {file: [ISIN, ...]}, "gone": [file, ...], "missing": {file: {"tries": n,
+        "next": iso time}}}``."""
+        data = self._read_json("files.json")
+        read = data.get("read") if isinstance(data.get("read"), dict) else {}
+        gone = data.get("gone") if isinstance(data.get("gone"), list) else []
+        missing = data.get("missing") if isinstance(data.get("missing"), dict) else {}
+        return {"read": {k: list(v) for k, v in read.items() if isinstance(v, list)},
+                "gone": [g for g in gone if isinstance(g, str)],
+                "missing": {k: v for k, v in missing.items() if isinstance(v, dict)}}
+
+    def save_files(self, files: dict, now: pd.Timestamp) -> None:
+        """Save ``files`` merged with what is on disk (what was read stays read), without the
+        files older than the 24 hours they stay up."""
+        disk = self.files()
+        read = disk["read"]
+        for name, isins in files["read"].items():
+            read[name] = sorted(set(read.get(name, ())) | set(isins))
+        gone = set(disk["gone"]) | set(files["gone"])
+        keep = _recent_filter(now)
+        self._write_json("files.json", {
+            "read": {k: v for k, v in read.items() if keep(k)},
+            "gone": sorted(g for g in gone if keep(g)),
+            "missing": {k: v for k, v in files["missing"].items() if keep(k) and k not in gone}})
 
     def interest(self) -> list[str]:
         """The ISINs the last portfolio load named, so a start collects them at once."""
-        return [i for i in self.state()["interest"] if isinstance(i, str)]
+        found = self._read_json("interest.json").get("isins")
+        return [i for i in found if isinstance(i, str)] if isinstance(found, list) else []
 
     def remember_interest(self, isins: Iterable[str]) -> None:
-        state = self.state()
-        state["interest"] = sorted({i for i in isins if is_isin(i)})
-        self.save_state(state)
+        self._write_json("interest.json", {"isins": sorted({i for i in isins if is_isin(i)})})
 
-    def add(self, isin: str, minutes: pd.DataFrame) -> None:
-        """Merge new 1-minute candles of ``isin``; rebuild the daily candles of the days touched."""
-        if minutes.empty:
+    # -- one tradebot at a time ---------------------------------------------------------------
+    @property
+    def lock_path(self) -> Path:
+        return self.folder / "collect.lock"
+
+    def lock(self) -> None:
+        """Take the folder for a collection run; :class:`StoreLockedError` while another app has
+        it (a lock older than :data:`LOCK_STALE` was left behind and is taken over)."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - self.lock_path.stat().st_mtime
+            except OSError:
+                age = LOCK_STALE
+            if age < LOCK_STALE:
+                raise StoreLockedError(str(self.lock_path)) from None
+            self.lock_path.write_text(str(os.getpid()), encoding="utf-8")
             return
-        stored = self.cache.load(isin, "1m")
-        merged = merge_candles(stored[0] if stored else None, minutes)
-        self.cache.save(isin, "1m", merged, origin=pd.Series(SOURCE, index=merged.index))
-        days = daily_candles(merged)
-        new_days = days.loc[days.index.isin(daily_candles(minutes).index)]
-        old = self.cache.load(isin, "1d")
-        daily = new_days.combine_first(old[0]) if old else new_days
-        self.cache.save(isin, "1d", daily, origin=pd.Series(SOURCE, index=daily.index))
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+
+    def touch_lock(self) -> None:
+        with suppress(OSError):
+            os.utime(self.lock_path)
+
+    def unlock(self) -> None:
+        self.lock_path.unlink(missing_ok=True)
+
+    # -- candles ------------------------------------------------------------------------------
+    def _load(self, isin: str, timeframe: str) -> pd.DataFrame | None:
+        """A stored series; an unreadable file is moved aside (kept for a look), not deleted."""
+        try:
+            stored = self.cache.load(isin, timeframe)
+        except Exception as exc:
+            path = self.cache.path(isin, timeframe)
+            aside = path.with_name(f"{path.name}.unreadable-{int(time.time())}")
+            log.warning("gettex: %s is unreadable (%s), moved to %s", path, exc, aside.name)
+            with suppress(OSError):
+                path.replace(aside)
+            return None
+        return stored[0] if stored else None
+
+    def _save(self, isin: str, timeframe: str, df: pd.DataFrame) -> None:
+        self.cache.save(isin, timeframe, df, origin=pd.Series(SOURCE, index=df.index))
+
+    def add_file(self, isin: str, slot: Slot, minutes: pd.DataFrame) -> None:
+        """Store one file's 1-minute candles of ``isin``. They replace whatever an earlier read of
+        that file stored (its slot's minutes in its segment), so a file read twice counts once.
+        The daily candles of the days touched are rebuilt from both segments."""
+        start = slot.end - SLOT
+        old = self._load(isin, f"1m-{slot.mic}")
+        if old is not None:
+            drop = ((old.index >= start) & (old.index < slot.end)) | old.index.isin(minutes.index)
+            old = old[~drop]
+        series = minutes if old is None or old.empty else pd.concat([old, minutes]).sort_index()
+        if series.empty:
+            return
+        self._save(isin, f"1m-{slot.mic}", series)
+        days = _local_days(pd.DatetimeIndex([start, *minutes.index]))
+        self._rebuild_days(isin, days)
+
+    def _rebuild_days(self, isin: str, days: pd.DatetimeIndex) -> None:
+        both = self.minutes(isin)
+        if both is None or both.empty:
+            return
+        fresh = daily_candles(both)
+        fresh = fresh[fresh.index.isin(days)]
+        old = self._load(isin, "1d")
+        if old is not None:
+            old = old[~old.index.isin(days)]
+        daily = fresh if old is None or old.empty else pd.concat([old, fresh]).sort_index()
+        if not daily.empty:
+            self._save(isin, "1d", daily)
+
+    def minutes(self, isin: str) -> pd.DataFrame | None:
+        """Both segments' 1-minute candles as one series."""
+        return merge_candles(*(self._load(isin, f"1m-{mic}") for mic in MICS))
 
     def candles(self, isin: str, timeframe: str) -> pd.DataFrame | None:
         """Candles of ``isin``: intraday ones from the minutes, longer ones from the days."""
         if to_timedelta(timeframe) < pd.Timedelta(days=1):
-            stored = self.cache.load(isin, "1m")
-            if stored is None:
+            minutes = self.minutes(isin)
+            if minutes is None:
                 return None
-            return stored[0] if timeframe == "1m" else resample(stored[0], timeframe)
-        stored = self.cache.load(isin, "1d")
-        if stored is None:
-            return None
-        days = stored[0]
-        if timeframe == "1d":
+            return minutes if timeframe == "1m" else resample(minutes, timeframe)
+        days = self._load(isin, "1d")
+        if days is None or timeframe == "1d":
             return days
         local = days.index.tz_convert(TIME_ZONE)
         if timeframe == "1w":  # from the local Monday, as Yahoo's and EODHD's weeks
@@ -311,7 +433,16 @@ class GettexStore:
 
 # -- downloading ------------------------------------------------------------------------------
 class FileMissingError(Exception):
-    """The file isn't there (not yet, or no trading in that slot)."""
+    """HTTP 404: the file isn't there (not yet, no trading in that slot, or the server is down)."""
+
+
+class FileRejectedError(Exception):
+    """The file can't be used this time (another 4xx, a broken gzip, no row that parses): it is
+    skipped and asked for again at the next run."""
+
+
+class ServerError(OSError):
+    """HTTP 5xx: the run stops and the next one takes it up."""
 
 
 class _Closing(AbstractContextManager):
@@ -332,110 +463,176 @@ def _open_url(url: str) -> AbstractContextManager[IO[bytes]]:
     from tradebot.data.market import USER_AGENT
 
     r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=TIMEOUT, stream=True)
-    if r.status_code != 200:
-        r.close()
-        if r.status_code == 404:
-            raise FileMissingError(url)
-        raise OSError(f"HTTP {r.status_code}")
-    return _Closing(r)
+    if r.status_code == 200:
+        return _Closing(r)
+    r.close()
+    if r.status_code == 404:
+        raise FileMissingError(url)
+    if r.status_code >= 500:
+        raise ServerError(f"HTTP {r.status_code}")
+    raise FileRejectedError(f"HTTP {r.status_code}")
 
 
 @dataclass
 class SyncResult:
     files: int = 0  #: files downloaded and read
     missing: int = 0  #: files not there (yet)
+    skipped: int = 0  #: files that couldn't be used this time (asked for again next run)
     trades: int = 0  #: trades kept
     isins: set[str] = field(default_factory=set)  #: ISINs that got trades
-    error: str | None = None  #: why the run stopped early (offline, a server error)
+    error: str | None = None  #: why the run stopped early (offline, a server error, switched off)
     stats: ParseStats = field(default_factory=ParseStats)
+
+
+#: a broken or cut-off gzip, or text that isn't ASCII
+_BROKEN = (gzip.BadGzipFile, EOFError, zlib.error, UnicodeDecodeError)
 
 
 class GettexCollector:
     """Fetches the files of the last 24 hours not yet read for the ISINs of interest, one at a
     time. ``open_url(url)`` returns a context manager over a file's raw bytes and raises
-    :class:`FileMissingError` for a missing file (default: a streamed HTTP GET). ``is_enabled``
-    is the opt-in (default: the setting): while it's off, nothing is downloaded."""
+    :class:`FileMissingError`, :class:`FileRejectedError` or :class:`ServerError` (default: a
+    streamed HTTP GET). ``is_enabled`` is the opt-in (default: the setting), checked before every
+    slot: while it's off, nothing is downloaded. :meth:`stop` ends a run at the next file."""
 
     def __init__(self, store: GettexStore | None = None,
                  open_url: Callable[[str], AbstractContextManager[IO[bytes]]] | None = None,
-                 is_enabled: Callable[[], bool] | None = None):
+                 is_enabled: Callable[[], bool] | None = None, pause: float = PAUSE):
         self.store = store or GettexStore()
         self.open_url = open_url or _open_url
-        self.is_enabled = is_enabled or _enabled
+        self.is_enabled = is_enabled or enabled
+        self.pause = pause
+        self._stop = threading.Event()
+
+    def stop(self) -> None:
+        """End the running and any later run (the app is closing)."""
+        self._stop.set()
 
     def sync(self, isins: Iterable[str], now: pd.Timestamp | None = None) -> SyncResult:
         """Catch up: read every file of the last 24 hours that wasn't read for all of ``isins``
-        (other symbols are ignored), for the ISINs it wasn't read for. A file still missing long
-        after its slot (night, holiday) is not asked for again; any other failure stops the run,
-        and the next run takes it up from there."""
+        (other symbols are ignored), for the ISINs it wasn't read for.
+
+        A missing file (404) is given up only when this run read a newer slot: then the server
+        works and that slot had no trading. Otherwise it is asked for again later, waiting longer
+        each time (:data:`BACKOFF`). A file that can't be used is skipped and asked for again
+        next run. A connection error or HTTP 5xx stops the run; the next one resumes there."""
         result = SyncResult()
         wanted = {i.strip().upper() for i in isins if isinstance(i, str) and is_isin(i)}
-        if not wanted or not self.is_enabled():
+        if not wanted or self._stop.is_set() or not self.is_enabled():
             return result
         now = _utc(now) if now is not None else pd.Timestamp.now(tz="UTC")
-        state = self.store.state()
-        for end in slot_ends(now):
-            read = self._slot(end, wanted, state["files"], now, result)
-            for name, got in read.items():
-                state["files"][name] = sorted(set(state["files"].get(name, ())) | got)
-            if read:  # after the candles were stored: a crash never reads a file twice
-                self._save(state, now)
-            if result.error:
-                break
-        self._save(state, now)
+        try:
+            self.store.lock()
+        except StoreLockedError:
+            result.error = "another tradebot is collecting"
+            return result
+        try:
+            self._run(wanted, now, result)
+        finally:
+            self.store.unlock()
         return result
 
-    def _slot(self, end: pd.Timestamp, wanted: set[str], done: dict, now: pd.Timestamp,
-              result: SyncResult) -> dict[str, set[str]]:
-        """Read one slot's files (both segments) for the ISINs not read yet and store the candles.
-        Returns the files read (or given up on) and for which ISINs."""
-        trades: list[Trade] = []
-        read: dict[str, set[str]] = {}
-        for mic in MICS:
-            slot = Slot(end, mic)
+    def _run(self, wanted: set[str], now: pd.Timestamp, result: SyncResult) -> None:
+        files = self.store.files()
+        done, files["read"] = files["read"], {}  # only what this run adds: saving merges
+        absent: list[Slot] = []
+        newest_ok: pd.Timestamp | None = None
+        for slot in slots(now):
+            if self._stop.is_set() or not self.is_enabled():
+                result.error = "stopped"
+                break
             need = wanted - set(done.get(slot.name, ()))
-            if not need:
+            if not need or slot.name in files["gone"] or not _due(files["missing"], slot, now):
                 continue
-            try:
-                with self.open_url(slot.url) as raw:
-                    trades.extend(self._read(raw, end, need, result.stats))
-            except FileMissingError:
-                result.missing += 1
-                if now - end > GIVE_UP:
-                    read[slot.name] = need
-                continue
-            except Exception as exc:  # offline, a server error, a broken file: resume next time
-                result.error = f"{slot.name}: {exc}"
-                log.info("gettex: stopped at %s: %s", slot.name, exc)
-                return {}  # this slot's other segment is read again next time, so keep neither
-            result.files += 1
-            read[slot.name] = need
+            outcome = self._fetch(slot, need, result)
+            if outcome == "error":
+                break
+            if outcome == "missing":
+                absent.append(slot)
+            elif outcome == "read":
+                files["read"][slot.name] = sorted(need)
+                files["missing"].pop(slot.name, None)
+                newest_ok = slot.end
+                self.store.save_files(files, now)
+            self.store.touch_lock()
+            self._stop.wait(self.pause)
+        for slot in absent:
+            if newest_ok is not None and slot.end < newest_ok:
+                files["gone"].append(slot.name)  # the server answered for later slots
+                files["missing"].pop(slot.name, None)
+            else:
+                files["missing"][slot.name] = _backoff(files["missing"].get(slot.name), now)
+        self.store.save_files(files, now)
+
+    def _fetch(self, slot: Slot, need: set[str], result: SyncResult) -> str:
+        """Read one file and store its candles: "read", "missing", "skipped" or "error"."""
+        stats = ParseStats()
+        try:
+            with self.open_url(slot.url) as raw:
+                trades = self._read(raw, slot.end, need, stats)
+        except FileMissingError:
+            result.missing += 1
+            return "missing"
+        except (FileRejectedError, *_BROKEN) as exc:
+            result.skipped += 1
+            log.warning("gettex: skipped %s for now: %s", slot.name, exc)
+            return "skipped"
+        except Exception as exc:  # offline, a server error: stop, resume next time
+            result.error = f"{slot.name}: {exc}"
+            log.info("gettex: stopped at %s: %s", slot.name, exc)
+            return "error"
+        result.stats.add(stats)
+        result.files += 1
         for isin, candles in minute_candles(trades).items():
-            self.store.add(isin, candles)
+            self.store.add_file(isin, slot, candles)
             result.isins.add(isin)
         result.trades += len(trades)
-        return read
-
-    def _save(self, state: dict, now: pd.Timestamp) -> None:
-        state["files"] = {n: v for n, v in state["files"].items() if _recent(n, now)}
-        self.store.save_state(state)
+        return "read"
 
     @staticmethod
     def _read(raw: IO[bytes], slot_end: pd.Timestamp, isins: set[str], stats: ParseStats
               ) -> list[Trade]:
-        """The trades of ``isins`` in one gzipped file, decompressed as it streams in."""
+        """The trades of ``isins`` in one gzipped file, decompressed as it streams in. A file
+        whose first row doesn't parse, or whose rows of ``isins`` all fail, is rejected: its
+        format may have changed."""
         with gzip.GzipFile(fileobj=raw) as gz, \
-                io.TextIOWrapper(gz, encoding="ascii", errors="replace") as text:
-            return list(parse_posttrade(text, slot_end, isins, stats))
+                io.TextIOWrapper(gz, encoding="ascii", errors="strict") as text:
+            first = text.readline()
+            probe = ParseStats()
+            if first and _parse_row(first, slot_end.normalize(), slot_end, probe) is None \
+                    and probe.bad:
+                raise FileRejectedError("the first row does not parse: has the format changed?")
+            trades = list(parse_posttrade(chain([first], text), slot_end, isins, stats))
+        checked = stats.kept + stats.no_quantity + stats.other_currency + stats.bad
+        if checked and stats.bad == checked:
+            raise FileRejectedError(f"none of {stats.bad} rows parse: has the format changed?")
+        return trades
 
 
-def _recent(name: str, now: pd.Timestamp) -> bool:
-    """Whether a file's slot is still within the 24 hours files stay up (an hour to spare)."""
+def _due(missing: dict, slot: Slot, now: pd.Timestamp) -> bool:
+    """Whether a file that was missing may be asked for again."""
+    entry = missing.get(slot.name)
+    if not entry:
+        return True
     try:
-        stamp = pd.to_datetime(name.split(".", 1)[1][:14], format="%Y%m%d.%H.%M")
-    except (IndexError, ValueError):
-        return False
-    return now - pd.Timestamp(stamp, tz="UTC") <= WINDOW + pd.Timedelta(hours=1)
+        return now >= pd.Timestamp(entry["next"])
+    except (KeyError, ValueError, TypeError):
+        return True
+
+
+def _backoff(entry: dict | None, now: pd.Timestamp) -> dict:
+    tries = int(entry.get("tries", 0)) + 1 if isinstance(entry, dict) else 1
+    wait = min(BACKOFF * 2 ** (tries - 1), MAX_BACKOFF)
+    return {"tries": tries, "next": (now + wait).isoformat()}
+
+
+def _recent_filter(now: pd.Timestamp) -> Callable[[str], bool]:
+    """Whether a file's slot is still within the 24 hours files stay up (an hour to spare)."""
+    def keep(name: str) -> bool:
+        end = slot_of(name)
+        return end is not None and now - end <= WINDOW + pd.Timedelta(hours=1)
+
+    return keep
 
 
 def isins_of_interest(*symbol_lists: Iterable[str]) -> list[str]:
@@ -456,7 +653,8 @@ class GettexProvider(BaseDataProvider):
     def __init__(self, store: GettexStore | None = None,
                  is_enabled: Callable[[], bool] | None = None):
         self._store = store
-        self.is_enabled = is_enabled or _enabled
+        self.is_enabled = is_enabled or enabled
+        self._on: tuple[float, bool] | None = None  # (when, the setting): few config reads
 
     @property
     def store(self) -> GettexStore:
@@ -464,9 +662,15 @@ class GettexProvider(BaseDataProvider):
             self._store = GettexStore()
         return self._store
 
+    def _enabled(self) -> bool:
+        now = time.monotonic()
+        if self._on is None or now - self._on[0] > ENABLED_FOR:
+            self._on = (now, self.is_enabled())
+        return self._on[1]
+
     def supports(self, asset_class, timeframe):
         return (timeframe in self.timeframes and super().supports(asset_class, timeframe)
-                and self.is_enabled())
+                and self._enabled())
 
     def fetch(self, symbol, timeframe, start, end):
         if not is_isin(symbol):

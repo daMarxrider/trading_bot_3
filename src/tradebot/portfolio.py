@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Callable
 
@@ -94,6 +94,8 @@ class PortfolioSummary:
     #: transaction export; part of the value and of the allocation
     cash: float = 0.0
     currency: str = "EUR"  #: what every amount is in (#347)
+    #: symbol -> where its price came from, where that needs saying (a gettex close, its day; #382)
+    price_notes: dict[str, str] = field(default_factory=dict)
 
     @property
     def total_value(self) -> float:

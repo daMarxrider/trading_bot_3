@@ -2,6 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 """Named watchlists (#67): storage in config.toml with the migration of the old ``watchlist``."""
 
+import pandas as pd
 import pytest
 
 from tradebot.config import (
@@ -347,14 +348,33 @@ def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel
     assert ticker_text(label.symbol) == "BTC/USD ÷ ETH/USD"
 
 
+def gettex_days(*days: str, last_source: str = "gettex"):
+    df = pd.DataFrame({c: [100.0 + i for i in range(len(days))] for c in
+                       ("open", "high", "low", "close")},
+                      index=pd.DatetimeIndex([pd.Timestamp(d, tz="Europe/Berlin") for d in days]
+                                             ).tz_convert("UTC"))
+    df.attrs["last_source"] = last_source
+    return df
+
+
 def test_a_gettex_price_names_its_source_next_to_it(panel):
-    """#382: a price from the gettex delayed trades says so; others don't."""
-    df = make_ohlc(5).assign(close=[90, 90, 90, 100, 110])
-    df.attrs["sources"] = ["gettex"]
-    panel._quoted("AAPL", df, True)
+    """#382: a price whose last candle came from the gettex trades says so; others don't."""
+    today = pd.Timestamp.now(tz="Europe/Berlin").normalize()
+    panel._quoted("AAPL", gettex_days(str(today - pd.Timedelta(days=1)), str(today)), True)
     row = panel.list.itemWidget(panel.list.item(0))
     assert "gettex, 15 min delayed" in row.quote.text() and row.quote.toolTip()
-    plain = make_ohlc(5).assign(close=[90, 90, 90, 100, 111])
-    plain.attrs["sources"] = ["yfinance"]
-    panel._quoted("AAPL", plain, True)
+    assert "+1.00%" in row.quote.text()
+    panel._quoted("AAPL", gettex_days(str(today - pd.Timedelta(days=1)), str(today),
+                                      last_source="yfinance"), True)
     assert "gettex" not in row.quote.text() and not row.quote.toolTip()
+
+
+def test_an_old_gettex_trade_shows_its_day_and_no_days_change(panel):
+    panel._quoted("AAPL", gettex_days("2026-03-02", "2026-03-20"), True)
+    text = panel.list.itemWidget(panel.list.item(0)).quote.text()
+    assert "gettex, last trade 20 Mar" in text and "%" not in text  # trades weeks apart
+
+
+def test_the_cached_first_paint_is_labelled_too(panel):
+    panel._quoted("MSFT", gettex_days("2026-03-19", "2026-03-20"), False)  # from engine.peek
+    assert "gettex" in panel.list.itemWidget(panel.list.item(1)).quote.text()

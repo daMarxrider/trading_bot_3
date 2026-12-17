@@ -9,6 +9,7 @@ which one is shown is remembered in settings.json.
 from __future__ import annotations
 
 
+import pandas as pd
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -30,11 +31,12 @@ from PyQt6.QtWidgets import (
 
 from tradebot.config import Settings, delete_watchlist, save_watchlist, watchlists
 from tradebot.core.models import canonical_symbol
+from tradebot.data import gettex
 from tradebot.gui.common import SymbolCompleter, last_and_change, run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
-from tradebot.gui.symbol_cell import SymbolLabel, request_names
+from tradebot.gui.symbol_cell import NAME_PX, SymbolLabel, request_names
 from tradebot.symbols import SymbolSearch
 
 REFRESH_MS = 60 * 1000
@@ -110,7 +112,7 @@ class WatchlistPanel(QWidget):
         self.lists: dict[str, list[str]] = watchlists()
         self.charted = ""  # the chart's symbol: highlighted, and what "Add current symbol" adds
         self.quotes: dict[str, tuple[float, float | None, bool]] = {}  # symbol -> (last, day change, fresh)
-        self.delayed: set[str] = set()  # symbols priced by the gettex delayed trades (#382)
+        self.delayed: dict[str, object] = {}  # symbol -> day of its gettex price (#382)
         self._visible = False
 
         self.selector = QComboBox(toolTip="The watchlist shown")
@@ -360,14 +362,12 @@ class WatchlistPanel(QWidget):
         if df is None or df.empty or (not fresh and self.quotes.get(symbol, (0, 0, False))[2]):
             return  # nothing cached, or the current price already came
         last, change = last_and_change(df)
+        self.delayed.pop(symbol, None)
+        if df.attrs.get("last_source") == gettex.SOURCE:  # the last price came from gettex (#382)
+            self.delayed[symbol] = df.index[-1]
+            if len(df) > 1 and df.index[-1] - df.index[-2] > STALE_CHANGE:
+                change = None  # trades weeks apart: no day's change
         self.quotes[symbol] = (last, change, fresh)
-        if fresh:  # the cached candles carry no sources
-            from tradebot.data.gettex import SOURCE
-
-            if SOURCE in df.attrs.get("sources", []):
-                self.delayed.add(symbol)
-            else:
-                self.delayed.discard(symbol)
         self._update_row(symbol)
         self.quoted.emit(symbol)
 
@@ -413,15 +413,21 @@ class WatchlistPanel(QWidget):
         item.setSizeHint(row.sizeHint())
 
     def _source_line(self, symbol: str) -> str:
-        """The source under a price from the gettex delayed trades, as their terms ask (#382)."""
-        if symbol not in self.delayed:
+        """The source under a price from the gettex delayed trades, as their terms ask (#382),
+        with the day of the last trade when that wasn't today."""
+        day = self.delayed.get(symbol)
+        if day is None:
             return ""
-        from tradebot.data.gettex import LABEL
+        local = pd.Timestamp(day).tz_convert(gettex.TIME_ZONE).date()
+        today = pd.Timestamp.now(tz=gettex.TIME_ZONE).date()
+        text = gettex.LABEL if local >= today else f"gettex, last trade {local:%d %b}"
+        muted = self.themes.current.muted  # the size and colour of the name under a ticker
+        return f"<br><span style='color:{muted}; font-size:{NAME_PX}px'>{text}</span>"
 
-        return f"<br><span style='color:{self.themes.current.muted}'>{LABEL}</span>"
 
-
-DELAYED_TIP = "Last trade on gettex, shown 15 minutes late"
+DELAYED_TIP = "Last trade on gettex (prices are shown 15 minutes late)"
+#: two gettex closes further apart than this show no day's change
+STALE_CHANGE = pd.Timedelta(days=4)
 
 
 def fmt_price(v: float) -> str:

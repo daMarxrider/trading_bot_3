@@ -1078,7 +1078,9 @@ class PortfolioView(QWidget):
         self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
-        self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
+        # a price that needs its source and day said, e.g. a gettex trade (#382)
+        notes = "".join(f" · {sym}: {note}" for sym, note in pf.price_notes.items())
+        self.status.emit(f"portfolio: {len(pf.holdings)} holdings{notes}")
         self._load_dividends(pf, [n for n, cb in self.checks.items() if cb.isChecked()])
 
     def _show_total_return(self, pf, sales, dists):

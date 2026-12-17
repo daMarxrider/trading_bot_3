@@ -40,12 +40,12 @@ from tradebot.gui.chart_panels import ChartPanels
 from tradebot.gui.calendar_page import CalendarView
 from tradebot.gui.common import run_async
 from tradebot.gui.evolve import EvolveView
+from tradebot.gui.gettex_sync import GettexSync
 from tradebot.gui.icons import pixmap
 from tradebot.gui.journal import JournalView
 from tradebot.gui.pairs import PairView
 from tradebot.gui.portfolio_backtest import PortfolioBacktestView
 from tradebot.gui.scripts_page import ScriptsView
-from tradebot.gui.gettex_sync import GettexSync
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
 from tradebot.gui import blur, liquid, motion
@@ -287,10 +287,11 @@ class MainWindow(QMainWindow):
 
         self.gettex = GettexSync(symbols, parent=self)
         self.portfolio.loaded.connect(self.gettex.remember)
-        self.gettex.collected.connect(lambda _: self.engine.clear_memory())
+        self.gettex.collected.connect(self.engine.clear_memory)  # only the ISINs that got trades
         self.gettex.start()
 
     def closeEvent(self, event):
+        self.gettex.stop()  # a running catch-up ends at the next file
         self.bots.shutdown()  # the bots' state is saved, they resume when started again
         super().closeEvent(event)
 
@@ -356,10 +357,15 @@ class MainWindow(QMainWindow):
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
             dialog.synced.connect(self._synced)
-            dialog.gettex_changed.connect(lambda on: self.gettex.run() if on else None)
+            dialog.gettex_changed.connect(self._gettex_changed)
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)
+
+    def _gettex_changed(self, on: bool):
+        """Switched on: collect now. Off: a running catch-up stops at its next file by itself."""
+        if on:
+            self.gettex.run()
 
     def _synced(self):
         """A phone sync wrote the journal, broker files or settings (#336, #345): show them."""

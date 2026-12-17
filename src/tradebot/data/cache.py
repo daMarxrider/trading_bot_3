@@ -63,9 +63,13 @@ class CacheInfo:
 
 
 class DiskCache:
-    def __init__(self, folder: Path | None = None, max_mb: float = DEFAULT_MAX_MB):
+    def __init__(self, folder: Path | None = None, max_mb: float = DEFAULT_MAX_MB,
+                 strict: bool = False):
+        """``strict``: an unreadable file raises in :meth:`load` instead of being deleted, for
+        data that can't be fetched again (#382)."""
         self.folder = Path(folder) if folder is not None else os_cache_dir()
         self.max_bytes = int(max_mb * 1024 * 1024)
+        self.strict = strict
 
     @classmethod
     def from_config(cls) -> DiskCache | None:
@@ -105,6 +109,8 @@ class DiskCache:
                 listed = int(data["listed"]) if "listed" in data.files else -1
             os.utime(path)  # last use, for the cleanup
         except Exception as exc:  # corrupt or from an incompatible version: fetch again
+            if self.strict:
+                raise
             log.info("dropping unreadable cache file %s: %s", path, exc)
             path.unlink(missing_ok=True)
             return None

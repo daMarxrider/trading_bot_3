@@ -100,10 +100,16 @@ class MarketDataEngine:
     def market(self, value) -> None:
         self._market = value
 
-    def clear_memory(self) -> None:
-        """Forget the candles held in memory, e.g. after the disk cache was cleared."""
-        if self._cache is not None:
+    def clear_memory(self, symbols=None) -> None:
+        """Forget the candles held in memory, e.g. after the disk cache was cleared; ``symbols``:
+        only theirs (new gettex trades came in, #382)."""
+        if self._cache is None:
+            return
+        if symbols is None:
             self._cache.clear()
+            return
+        for key in [k for k in self._cache if k[0] in set(symbols)]:
+            del self._cache[key]
 
     def peek(self, symbol: str, timeframe: str = "1d", start=None, end=None, bars: int | None = None) -> pd.DataFrame | None:
         """What the disk cache has for a request, without any network: for showing a chart right away."""
@@ -114,7 +120,12 @@ class MarketDataEngine:
         if end is not None:
             df = df[df.index < _utc(end)]
         df = df[df.index >= _utc(start)] if start is not None else df.iloc[-(bars or 500):]
-        return df if not df.empty else None
+        if df.empty:
+            return None
+        df = df.copy()
+        origin = self.disk.origin(symbol, timeframe, stored[0])
+        df.attrs["last_source"] = _last_source(origin, df.index)
+        return df
 
     def get_ohlc(
         self,
@@ -179,11 +190,9 @@ class MarketDataEngine:
             self._store(symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors)
             if not errors and end - result.index[-1] <= _slack(step):
                 self._refreshed[symbol, timeframe] = time.monotonic()
-        result = result.copy()
-        if errors and cached is not None:
-            result.attrs["offline"] = True
-        result.attrs["sources"] = _sources(origin, result.index)
-        result.attrs["disagree"] = fetch.disagree
+        # a provider that answered (gettex for an ISIN Yahoo doesn't know, #382): not offline
+        offline = bool(errors and cached is not None and not fetched)
+        result = _tagged(result, origin, fetch.disagree, offline)
         if self._cache is not None and not errors:
             self._cache[key] = result
         return result
@@ -344,6 +353,23 @@ class _Fetched(NamedTuple):
     fetched: bool  #: whether any provider answered with candles
     origin: pd.Series | None  #: the provider of each candle ("" where unknown: cached by an older version)
     disagree: list[tuple[str, str, float]]  #: (provider, the other provider, median difference of the closes)
+
+
+def _tagged(df: pd.DataFrame, origin: pd.Series | None, disagree, offline: bool) -> pd.DataFrame:
+    """A copy of ``df`` saying where its candles came from (all, and the last one's provider), where
+    providers disagree, and whether it's cached candles only (offline)."""
+    df = df.copy()
+    if offline:
+        df.attrs["offline"] = True
+    df.attrs["sources"] = _sources(origin, df.index)
+    df.attrs["last_source"] = _last_source(origin, df.index)
+    df.attrs["disagree"] = disagree
+    return df
+
+
+def _last_source(origin: pd.Series | None, index: pd.Index) -> str:
+    """The provider of the last candle on ``index`` ("" where unknown)."""
+    return str(origin.get(index[-1], "")) if origin is not None and len(index) else ""
 
 
 def _merge_origin(origin: pd.Series | None, other: pd.Series | None, index: pd.Index) -> pd.Series:

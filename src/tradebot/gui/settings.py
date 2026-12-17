@@ -46,6 +46,7 @@ from tradebot.config import (
     portfolio_currency,
     save_config_value,
 )
+from tradebot.data import gettex
 from tradebot.data.cache import DEFAULT_MAX_MB, DiskCache, human_size
 from tradebot.gui.common import run_async
 from tradebot.gui.icons import bind_icon
@@ -570,16 +571,16 @@ class SettingsDialog(QDialog):
 
     def _gettex_box(self) -> QGroupBox:
         """gettex's free delayed trades (#382): off until the user has read the conditions."""
-        from tradebot.data import gettex
-
         box = QGroupBox("gettex delayed prices")
         lay = QVBoxLayout(box)
         lay.addWidget(QLabel(
             "Prices for securities known only by their ISIN (warrants, certificates, funds Yahoo "
             "doesn't list), from the trade files gettex publishes for free, 15 minutes late. "
             "tradebot downloads them on this computer while it runs, for the ISINs in your "
-            "watchlists and portfolio, and nothing passes through anyone else. The files only "
-            "cover the last 24 hours, so the history starts on the day you switch this on.",
+            "watchlists and portfolio, and nothing passes through anyone else. A price exists only "
+            "on the days a security traded on gettex; on other days the last one counts, with its "
+            "date. The files only cover the last 24 hours, so the history starts on the day you "
+            "switch this on.",
             objectName="Muted", wordWrap=True))
         self.gettex_terms = QLabel(wordWrap=True, openExternalLinks=True)
         self._show_gettex_terms()
@@ -591,8 +592,6 @@ class SettingsDialog(QDialog):
         return box
 
     def _show_gettex_terms(self):
-        from tradebot.data import gettex
-
         accent = self.themes.current.accent  # Qt's default link blue is unreadable on dark
         self.gettex_terms.setText(
             "<b>gettex's conditions.</b> Only a natural person may use this data, and only for "
@@ -601,8 +600,6 @@ class SettingsDialog(QDialog):
             f"<a style='color:{accent}' href='{gettex.CONDITIONS_URL}'>Read them on gettex.de</a>")
 
     def _save_gettex(self, on: bool):
-        from tradebot.data import gettex
-
         if not save_config_value(gettex.CONFIG_KEY, on, table=gettex.CONFIG_TABLE):
             self.message.emit(f"Setting not saved: couldn't write {config_path()}")
             return

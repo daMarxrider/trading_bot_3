@@ -32,11 +32,18 @@ Providers are tried in this order, and the first that has the data wins:
 4. gettex delayed trades (#382), off until you switch them on in Settings → Data & cache: securities known
    just by their ISIN, from the trade files gettex publishes for free, 15 minutes late. While tradebot runs
    it downloads the files of the last 24 hours on your computer, keeps the trades of the ISINs in your
-   watchlists and portfolio, and turns them into 1-minute and daily candles (in the cache folder's
-   `gettex/`, which Clear leaves alone, as the files can't be fetched again after a day). There is no
-   older history: it grows from the day you switch it on. Prices from it are labelled "gettex, 15 min
-   delayed". gettex's conditions (https://www.gettex.de/en/trading/delayed-data/) allow only a natural
+   watchlists and portfolio, and turns them into 1-minute and daily candles. They are kept in the data
+   folder's `gettex/` (`~/.local/share/tradebot/gettex` on Linux, `TRADEBOT_DATA_DIR` to move it), not in
+   the cache: the files can't be fetched again after a day. There is no older history: it grows from the
+   day you switch it on. Only trades count, so a security has a price only on the days it traded on
+   gettex; the holdings then show its last gettex trade, with the day, for up to 400 days. Prices from it
+   are labelled "gettex, 15 min delayed" (the chart's status line, the watchlist, the portfolio's status
+   line). gettex's conditions (https://www.gettex.de/en/trading/delayed-data/) allow only a natural
    person's private use and forbid passing the data on; downloading a file confirms them.
+   Open question: each file also has thousands of rows with quantity 0, about one per instrument, mostly
+   at the end of the slot and in many currencies, at prices near the trades. What they are isn't known,
+   so they are skipped. The bid/ask files would price untraded days too, but are about 500 MB per
+   15 minutes, so they aren't used.
 5. Alpha Vantage (needs `ALPHAVANTAGE_API_KEY`) and Financial Modeling Prep (needs `FMP_API_KEY`)
 
 Keyed providers are skipped without a key. Each key is your own and under that provider's terms, which mostly

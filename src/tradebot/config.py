@@ -271,6 +271,16 @@ def os_config_dir() -> Path:
     return Path(base).expanduser() / "tradebot"
 
 
+def os_data_dir() -> Path:
+    """The OS's per-user folder for data tradebot can't download again (``TRADEBOT_DATA_DIR`` wins):
+    %APPDATA%, ~/Library/Application Support or XDG's data home."""
+    if os.environ.get("TRADEBOT_DATA_DIR"):
+        return Path(os.environ["TRADEBOT_DATA_DIR"]).expanduser()
+    if sys.platform in ("win32", "darwin"):
+        return os_config_dir()
+    return Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser() / "tradebot"
+
+
 def os_cache_dir() -> Path:
     """The OS's per-user cache folder for tradebot (safe to delete; it's rebuilt on demand)."""
     if os.environ.get("TRADEBOT_CACHE_DIR"):
