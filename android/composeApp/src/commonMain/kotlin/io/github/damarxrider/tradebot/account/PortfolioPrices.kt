@@ -285,12 +285,16 @@ fun priceNotes(s: PerformanceSummary, priceNotes: Map<String, String>, quality: 
 
 // -- a provider's rewritten history against the broker's fills ---------------------------------------------------------
 
-/** A lone first or last fill this many times off its neighbouring run is a booking, no trade (#387; desktop `END_OFF`). */
+/** A lone last fill this many times off its neighbouring run is a booking, no trade (#387; desktop `END_OFF`). */
 const val END_OFF = 5.0
+
+/** The same for a lone first fill: a real adjustment of the history can be several times, a nominal booking is 50 times off and
+ *  more (a single early buy against a history scaled more than this is taken for a booking and left uncorrected; desktop `FIRST_OFF`). */
+const val FIRST_OFF = 50.0
 
 /**
  * [runs] without the lone fills that are bookings at a nominal or wrong price, no break (#387; desktop `_without_lone_outliers`):
- * a lone first or last fill more than [END_OFF] times off its neighbouring run and farther from the close than it; then a run
+ * a lone first or last fill more than [FIRST_OFF] or [END_OFF] times off its neighbouring run and farther from the close than it; then a run
  * of one fill between two runs whose ratio lies outside theirs (by more than [DEVIATION]), the two then joined when they agree.
  * A lone fill between the two (a measure in two steps) stays.
  */
@@ -303,7 +307,8 @@ private fun withoutLoneOutliers(runs: MutableList<MutableList<Pair<Long, Double>
         if (runs[i].size != 1) continue
         val x = runs[i][0].second
         val n = med(runs[near])
-        if (maxOf(x / n, n / x) > END_OFF && abs(kotlin.math.ln(x)) > abs(kotlin.math.ln(n))) runs.removeAt(i)
+        val off = if (end == 0) FIRST_OFF else END_OFF
+        if (maxOf(x / n, n / x) > off && abs(kotlin.math.ln(x)) > abs(kotlin.math.ln(n))) runs.removeAt(i)
     }
     val all = runs.toList()
     runs.clear()

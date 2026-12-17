@@ -254,8 +254,12 @@ def _fill_ratios(close: pd.Series, fills: list[dict]) -> list[tuple[pd.Timestamp
     return out
 
 
-#: a lone first or last fill this many times off its neighbouring run is a booking, no trade (#387)
+#: a lone last fill this many times off its neighbouring run is a booking, no trade (#387)
 END_OFF = 5.0
+#: the same for a lone first fill: a real adjustment of the history can be several times, a nominal
+#: booking is 50 times off and more (a single early buy against a history scaled more than this
+#: is taken for a booking and left uncorrected)
+FIRST_OFF = 50.0
 
 
 def _median(run: list[tuple[pd.Timestamp, float]]) -> float:
@@ -265,16 +269,16 @@ def _median(run: list[tuple[pd.Timestamp, float]]) -> float:
 def _without_lone_outliers(runs: list[list[tuple[pd.Timestamp, float]]]
                            ) -> list[list[tuple[pd.Timestamp, float]]]:
     """``runs`` without the lone fills that are bookings at a nominal or wrong price, no break
-    (#387): a lone first or last fill more than :data:`END_OFF` times off its neighbouring run and
-    farther from the close than it; then a run of one fill between two runs whose ratio lies
-    outside theirs (by more than :data:`BREAK`), the two then joined when they agree. A lone fill
-    between the two (a measure in two steps) stays."""
+    (#387): a lone first or last fill more than :data:`FIRST_OFF` or :data:`END_OFF` times off its
+    neighbouring run and farther from the close than it; then a run of one fill between two runs
+    whose ratio lies outside theirs (by more than :data:`BREAK`), the two then joined when they
+    agree. A lone fill between the two (a measure in two steps) stays."""
     runs = list(runs)
     # the ends first: a lone fill at an end is no neighbour to judge the others by
-    for end, near in ((0, 1), (-1, -2)):
+    for end, near, off in ((0, 1, FIRST_OFF), (-1, -2, END_OFF)):
         if len(runs) >= 2 and len(runs[end]) == 1:
             x, n = runs[end][0][1], _median(runs[near])
-            if max(x / n, n / x) > END_OFF and abs(math.log(x)) > abs(math.log(n)):
+            if max(x / n, n / x) > off and abs(math.log(x)) > abs(math.log(n)):
                 del runs[end]
     out: list[list[tuple[pd.Timestamp, float]]] = []
     for run in runs:

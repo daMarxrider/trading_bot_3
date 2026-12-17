@@ -64,6 +64,8 @@ def rebase_cases():
         "outlier_between_differing": (halved, [fill(3, 10.0), fill(10, 0.0375), fill(25, 10.0)]),
         "outlier_last": (halved, [fill(3, 10.0), fill(5, 10.0), fill(25, 0.075)]),
         "outlier_first": (halved, [fill(3, 0.04), fill(10, 10.0), fill(25, 10.0)]),
+        "first_adjusted_6x": ([10.0 / 6 if i < 19 else 10.0 for i in range(30)],
+                              [fill(3, 10.0), fill(25, 10.0)]),
         "two_steps": ([2.5 if i < 9 else 5.0 if i < 19 else 10.0 for i in range(30)],
                       [fill(3, 10.0), fill(15, 10.0), fill(25, 10.0)]),
     }

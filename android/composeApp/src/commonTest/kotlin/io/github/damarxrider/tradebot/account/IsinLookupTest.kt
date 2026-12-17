@@ -101,29 +101,55 @@ class IsinLookupTest {
         assertEquals(mapOf(a to listOf(c), c to listOf(a)), isinRelations(rows))
     }
 
+    /** Shares bought, rights booked in alone under the company's name and sold for cents (#387). */
+    private fun rightsIssue() = export(
+        line("2025-01-02", "Acme", "Buy", a, "3"),
+        line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+        line("2025-03-10", "ACME AG", "Sell", b, "3"),
+    )
+
     @Test
-    fun aRememberedTickerAnotherUnrelatedIsinHasIsNotOfferedAgain() {
-        // #387: before v5 the rights took their shares' ticker; judged again, neither keeps the shared pick as a candidate
-        val stored = mapOf(a to "SHR.DE", b to "SHR.DE", c to "MINE")
-        assertEquals(null, rememberedCandidate(b, listOf(b), stored), "the rights' borrowed ticker")
-        assertEquals(null, rememberedCandidate(a, listOf(a), stored), "the shares look theirs up again")
-        assertEquals("SHR.DE", rememberedCandidate(b, listOf(b, a), stored), "still one security: the shared ticker stays")
-        assertEquals("MINE", rememberedCandidate(c, listOf(c), stored), "a ticker only this ISIN has (typed) stays")
-        assertEquals(null, rememberedCandidate("XX0000000009", listOf("XX0000000009"), stored), "nothing remembered")
+    fun theIsinsTheOldRuleTookForANewLineAreKnownByTheirBookings() {
+        val rights = rightsIssue()
+        assertEquals(setOf(b), formerlyBorrowed(rights, isinRelations(rights)), "the rights, not the shares")
+        val newLine = export(
+            line("2025-01-02", "Acme AG", "Buy", a, "3"), line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-04", "Acme AG", "Corporate action", a, "-3"),
+        )
+        assertEquals(emptySet(), formerlyBorrowed(newLine, isinRelations(newLine)), "still one security by the current rules")
+        val exchange = export(
+            line("2025-01-02", "Acme Pref", "Buy", a, "2"), line("2025-03-03", "Acme Pref", "Corporate action", a, "-2"),
+            line("2025-03-03", "Acme Common", "Corporate action", b, "2"),
+        )
+        assertEquals(emptySet(), formerlyBorrowed(exchange, isinRelations(exchange)))
     }
 
     @Test
-    fun aFailedLookupKeepsTheRememberedPickAndForgetsOnlyABorrowedOne() {
-        // #387: after the update every remembered pick is looked up again; a lookup that finds nothing (offline, a source failing)
-        // must not cost a pick, only the rights' ticker taken over from their shares goes, once the shares hold it by the new rules
+    fun theRightsLoseTheirOldPickWhateverTickerTheSharesCarry() {
+        // #387: decided by the bookings, not by comparing tickers: the shares on another venue (SHR.F), found again as something
+        // else in the same import, or typed over by the user change nothing
+        val rights = rightsIssue()
+        val borrowed = formerlyBorrowed(rights, isinRelations(rights))
+        for (shares in listOf("SHR.F", "SHR.DE", "OTHER.DE", "")) {
+            val stored = mapOf(a to shares, b to "SHR.DE").filterValues { it.isNotEmpty() }
+            assertEquals(null, rememberedCandidate(b, stored, borrowed), "not offered again, shares as '$shares'")
+            assertEquals(KeptTicker("", false), keptTicker(b, "", stored, borrowed), "forgotten, shares as '$shares'")
+        }
+        assertEquals(KeptTicker("RGT.DE", true), keptTicker(b, "RGT.DE", mapOf(b to "SHR.DE"), borrowed), "a listing of their own is kept")
+    }
+
+    @Test
+    fun aFailedLookupKeepsTheRememberedPick() {
+        // after the update every remembered pick is looked up again; a lookup that finds nothing (offline, a source failing) must
+        // not cost a pick: it stays, unsettled, and is looked up again next import
+        val rights = rightsIssue()
+        val borrowed = formerlyBorrowed(rights, isinRelations(rights))
         val stored = mapOf(a to "SHR.DE", b to "SHR.DE", c to "MINE")
-        assertEquals(KeptTicker("NEW.DE", true), keptTicker(c, "NEW.DE", listOf(c), stored, emptyMap()), "found: settled")
-        assertEquals(KeptTicker("MINE", false), keptTicker(c, "", listOf(c), stored, emptyMap()), "a typed pick survives a failure, unsettled")
-        assertEquals(KeptTicker("SHR.DE", false), keptTicker(b, "", listOf(b), stored, emptyMap()), "nothing confirms the shares' ticker yet: kept")
-        assertEquals(KeptTicker("SHR.DE", false), keptTicker(a, "", listOf(a), stored, emptyMap()), "the shares offline: kept")
-        assertEquals(KeptTicker("", false), keptTicker(b, "", listOf(b), stored, mapOf(a to "SHR.DE")), "the shares found it again: the rights' goes")
-        assertEquals(KeptTicker("SHR.DE", false), keptTicker(b, "", listOf(b, a), stored, mapOf(a to "SHR.DE")), "one security: kept")
-        assertEquals(KeptTicker("", false), keptTicker("XX0000000009", "", listOf("XX0000000009"), stored, emptyMap()), "nothing at all")
+        assertEquals(KeptTicker("SHR.DE", false), keptTicker(a, "", stored, borrowed), "the shares offline: kept")
+        assertEquals(KeptTicker("MINE", false), keptTicker(c, "", stored, borrowed), "a typed pick survives a failure")
+        assertEquals("MINE", rememberedCandidate(c, stored, borrowed))
+        assertEquals(KeptTicker("NEW.DE", true), keptTicker(c, "NEW.DE", stored, borrowed), "found: settled")
+        assertEquals(KeptTicker("", false), keptTicker("XX0000000009", "", stored, borrowed), "nothing at all")
     }
 
     @Test

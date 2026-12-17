@@ -160,7 +160,10 @@ def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
     mergers (other numbers) are left out: the shares of the two would not be the same position.
     An ISIN that comes in alone while the other one stays is something given on top, such as
     subscription rights (#387): priced as the shares, their sale for cents would be a fill of the
-    shares at about 1 % of the close and rescale the shares' history."""
+    shares at about 1 % of the close and rescale the shares' history. A write-out on a day that
+    brings any ISIN in counts as an exchange of its own: strict on purpose, a genuine new line
+    written out on the day of an unrelated corporate action stays unlinked (and its ISIN is
+    valued at its trade price), the cheap mistake."""
     executed = [r for r in rows if r.executed and r.isin and r.shares]
     out: dict[str, list[str]] = defaultdict(list)
 

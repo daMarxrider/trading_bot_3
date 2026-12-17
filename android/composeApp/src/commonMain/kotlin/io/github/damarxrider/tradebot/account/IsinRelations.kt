@@ -23,7 +23,9 @@ internal fun nameKey(name: String): String {
  * of it and as many shares, with nothing traded between (a new ISIN line, its two halves booked on different days). Splits and
  * mergers (other numbers) are left out: the shares of the two would not be the same position. An ISIN that comes in alone while
  * the other one stays is something given on top, such as subscription rights (#387): priced as the shares, their sale for cents
- * would be a fill of the shares at about 1 % of the close and rescale the shares' history.
+ * would be a fill of the shares at about 1 % of the close and rescale the shares' history. A write-out on a day that brings any
+ * ISIN in counts as an exchange of its own: strict on purpose, a genuine new line written out on the day of an unrelated corporate
+ * action stays unlinked (and its ISIN is valued at its trade price), the cheap mistake.
  */
 fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
     val executed = rows.filter { it.status.equals("Executed", ignoreCase = true) && it.isin.isNotEmpty() && (it.shares ?: 0.0) != 0.0 }
@@ -96,30 +98,54 @@ fun relatedGroup(isin: String, related: Map<String, List<String>>): List<String>
 }
 
 /**
- * The remembered ticker of [isin] that may stay a candidate when it is judged again (#387), or null: not when an ISIN outside
- * [group] has the same ticker [stored] (ISIN -> remembered ticker), which is a pick taken over through a relation that no longer
- * holds (subscription rights that took their shares' ticker). A ticker only this ISIN carries, such as one the user typed, stays.
+ * The ISINs the rule before v5 (#314) took for a new ISIN line of another one and the current rules don't (#387): an ISIN that
+ * came in alone by a corporate action under the name of another ISIN holding as many shares, such as subscription rights. A pick
+ * remembered for one of them before v5 may be the other ISIN's ticker, whichever venue or spelling either carries now.
  */
-fun rememberedCandidate(isin: String, group: List<String>, stored: Map<String, String>): String? {
-    val t = stored[isin]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return t.takeIf { stored.none { (other, o) -> other != isin && other !in group && o.trim().equals(t, ignoreCase = true) } }
+fun formerlyBorrowed(rows: List<ScalableRow>, related: Map<String, List<String>>): Set<String> {
+    val executed = rows.filter { it.status.equals("Executed", ignoreCase = true) && it.isin.isNotEmpty() && (it.shares ?: 0.0) != 0.0 }
+    val holders = executed.groupBy { it.isin }
+    val corporate = executed.filter { it.type.contains("corporate", ignoreCase = true) || it.type.contains("kapitalma", ignoreCase = true) }
+    fun signed(r: ScalableRow): Double {
+        val q = abs(r.shares ?: 0.0)
+        return when (effectOf(r)) {
+            Effect.Buy, Effect.TransferIn -> q
+            Effect.Sell, Effect.TransferOut -> -q
+            else -> 0.0
+        }
+    }
+    val out = mutableSetOf<String>()
+    for ((day, dayRows) in corporate.groupBy { it.time / 86_400_000L }) {
+        val shares = dayRows.groupBy { it.isin }.mapValues { (_, rs) -> rs.sumOf { it.shares ?: 0.0 } }
+        if (shares.values.any { it < -1e-9 }) continue
+        for ((isin, q) in shares.filterValues { it > 1e-9 }) {
+            val name = nameKey(dayRows.first { it.isin == isin }.description)
+            for ((other, otherRows) in holders) {
+                if (other == isin || nameKey(otherRows.first().description) != name || other in related[isin].orEmpty()) continue
+                val held = otherRows.filter { it.time / 86_400_000L < day }.sumOf { signed(it) }
+                if (abs(held - q) <= 1e-6 * max(max(abs(held), abs(q)), 1.0)) out += isin
+            }
+        }
+    }
+    return out
 }
+
+/**
+ * The remembered ticker of [isin] ([stored], ISIN -> remembered ticker) that may stay a candidate when a pick made before v5 is
+ * judged again (#387), or null: none for an ISIN in [borrowed] ([formerlyBorrowed]); a ticker the user typed for any other stays.
+ */
+fun rememberedCandidate(isin: String, stored: Map<String, String>, borrowed: Set<String>): String? =
+    if (isin in borrowed) null else stored[isin]?.trim()?.takeIf { it.isNotEmpty() }
 
 /** What an import keeps for an ISIN it looked up (#387): [ticker] ("" forgets it) and whether it is [settled] by the current rules
  *  (marked `isin.v5.`, not looked up again). */
 data class KeptTicker(val ticker: String, val settled: Boolean)
 
 /**
- * The ticker to keep for [isin] after a lookup that [found] a ticker ("" when nothing: no listing, or a source failed). What was
- * found is settled. Otherwise the remembered pick ([stored], ISIN -> remembered ticker) stays, unsettled so it is looked up again:
- * a failed lookup decides nothing. Only a pick [rememberedCandidate] disqualifies, and whose ticker an ISIN outside [group] holds
- * by the current rules ([confirmed]: marked or just found), is forgotten: subscription rights that took their shares' ticker.
+ * The ticker to keep for [isin], a pick made before v5 judged again, after a lookup that [found] a ticker ("" when nothing: no
+ * listing, or a source failed). What was found is settled. Otherwise the remembered pick ([rememberedCandidate]) stays, unsettled so
+ * it is looked up again: a failed lookup decides nothing. One for an ISIN in [borrowed] is forgotten: decided by the bookings, not by
+ * the network or the other ISIN's ticker.
  */
-fun keptTicker(isin: String, found: String, group: List<String>, stored: Map<String, String>, confirmed: Map<String, String>): KeptTicker {
-    if (found.isNotBlank()) return KeptTicker(found, true)
-    val remembered = stored[isin]?.trim().orEmpty()
-    if (remembered.isEmpty() || rememberedCandidate(isin, group, stored) != null) return KeptTicker(remembered, false)
-    val owned = confirmed.any { (other, t) -> other != isin && other !in group && t.trim().equals(remembered, ignoreCase = true) }
-    return KeptTicker(if (owned) "" else remembered, false)
-}
-
+fun keptTicker(isin: String, found: String, stored: Map<String, String>, borrowed: Set<String>): KeptTicker =
+    if (found.isNotBlank()) KeptTicker(found, true) else KeptTicker(rememberedCandidate(isin, stored, borrowed).orEmpty(), false)

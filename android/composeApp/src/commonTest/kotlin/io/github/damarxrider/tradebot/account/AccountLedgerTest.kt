@@ -334,4 +334,14 @@ class AccountLedgerTest {
         assertEquals(2, Regex("x2\\.0 ").findAll(note).count(), note)
         assertEquals(10.0, out.first().second, 1e-9)
     }
+
+    @Test
+    fun oneEarlyBuyAgainstAHistoryScaledSixTimesIsRebased() {
+        // a real provider adjustment beyond 5x with one buy before it: the buy is no outlier (#387)
+        val close = closes(*DoubleArray(30) { if (it < 19) 10.0 / 6 else 10.0 })
+        val (out, note) = rebaseToFills(close, listOf(fill(3, "X", "buy", 1.0, 10.0), fill(25, "X", "sell", 1.0, 10.0)))
+        assertNotNull(note)
+        assertTrue("x6.0 " in note, note)
+        assertEquals(10.0, out.first().second, 1e-9)
+    }
 }

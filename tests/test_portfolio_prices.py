@@ -211,6 +211,16 @@ def test_a_lone_fill_between_its_neighbours_is_a_real_step():
     assert out.iloc[0] == pytest.approx(10.0)
 
 
+def test_one_early_buy_against_a_history_scaled_six_times_is_rebased():
+    # a real provider adjustment beyond 5x with one buy before it: the buy is no outlier (#387)
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    close = series([10.0 / 6 if i < 19 else 10.0 for i in range(30)])
+    out, note = rebase_to_fills(close, [fill(3, "X", 10.0), fill(25, "X", 10.0)])
+    assert note and "x6.00" in note
+    assert out.iloc[0] == pytest.approx(10.0)
+
+
 def test_analyse_rebases_and_says_so():
     class Summary:
         holdings: list = []
