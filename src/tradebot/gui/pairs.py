@@ -9,9 +9,9 @@ from html import escape
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6.QtCore import pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QLabel, QLineEdit, QPushButton, QSpinBox,
-                             QVBoxLayout, QWidget)
+                             QStackedWidget, QVBoxLayout, QWidget)
 
 from tradebot.analysis.pairs import cointegration, pair_health, kalman_pair, pair_stats, rolling_pair
 from tradebot.analysis.reversion import reversion
@@ -105,7 +105,13 @@ class PairView(QWidget):
         plots = card()
         plots.layout().setSpacing(8)
         plots.layout().addWidget(self.prices, 3)
-        plots.layout().addWidget(self.zplot, 2)
+        # the gap's plot, or in its place why it has nothing to show (too few candles for the z-score)
+        self.z_message = QLabel(objectName="Muted", wordWrap=True, textFormat=Qt.TextFormat.PlainText)
+        self.z_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.z_body = QStackedWidget()
+        self.z_body.addWidget(self.zplot)
+        self.z_body.addWidget(self.z_message)
+        plots.layout().addWidget(self.z_body, 2)
         plots.layout().addWidget(self.chance, 1)
         lay.addWidget(plots, 1)
         themes.changed.connect(self._style)
@@ -140,6 +146,18 @@ class PairView(QWidget):
 
         run_async(work, lambda r: self._show(a, b, window, method, *r), lambda err: self.status.emit(f"pairs failed: {err}"))
 
+    def _levels(self, exit: float, stop: float) -> None:
+        """The gap's reference levels: its mean, the entries at ±2 σ, the exits and the stops."""
+        t = self.themes.current
+        style = pg.QtCore.Qt.PenStyle
+        levels = [(0, t.muted, style.DashLine, "mean"), (2, t.down, style.DashLine, "short entry"),
+                  (-2, t.up, style.DashLine, "long entry")]
+        levels += [(exit, t.muted, style.DotLine, "short exit"), (-exit, t.muted, style.DotLine, "long exit"),
+                   (stop, t.muted, style.DashDotLine, "short stop"), (-stop, t.muted, style.DashDotLine, "long stop")]
+        for level, color, style, name in levels:
+            self.zplot.addItem(pg.InfiniteLine(level, angle=0, name=name,
+                                               pen=pg.mkPen(qcolor(color), width=1, style=style)))
+
     def _show(self, a, b, window, method, ca, cb):
         t = self.themes.current
         x = ca.index.as_unit("ns").asi8 / 1e9
@@ -155,14 +173,16 @@ class PairView(QWidget):
         self.zplot.plot(x, z, pen=pg.mkPen(qcolor(t.accent), width=2), name="z-score")
         self.z_fit.set_data(x, [z])
         exit, stop, horizon = self.exit.value(), self.stop.value(), self.horizon.value()
-        style = pg.QtCore.Qt.PenStyle
-        levels = [(0, t.muted, style.DashLine, "mean"), (2, t.down, style.DashLine, "short entry"),
-                  (-2, t.up, style.DashLine, "long entry")]
-        levels += [(exit, t.muted, style.DotLine, "short exit"), (-exit, t.muted, style.DotLine, "long exit"),
-                   (stop, t.muted, style.DashDotLine, "short stop"), (-stop, t.muted, style.DashDotLine, "long stop")]
-        for level, color, style, name in levels:
-            self.zplot.addItem(pg.InfiniteLine(level, angle=0, name=name,
-                                               pen=pg.mkPen(qcolor(color), width=1, style=style)))
+        if np.isfinite(z).any():
+            self.z_body.setCurrentWidget(self.zplot)
+            self._levels(exit, stop)
+        else:  # the levels would mark a gap that isn't there: say why instead
+            needs = ("the Kalman filter's warm-up" if method == "kalman" else
+                     f"the {window}-candle window")
+            more = "Load more candles." if method == "kalman" else "Load more candles or shorten the window."
+            self.z_message.setText(f"No z-score yet: {a} and {b} have {len(ca)} candles in "
+                                   f"common, too few for {needs}. {more}")
+            self.z_body.setCurrentWidget(self.z_message)
         chance_text = []
         if exit < stop:
             rev = reversion(roll.zscore, horizon, exit, stop, 2 * window).reindex(ca.index)
