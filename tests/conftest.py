@@ -66,6 +66,13 @@ def _no_wikidata_in_tests(request, monkeypatch):
         monkeypatch.setattr("tradebot.isin.wikidata_symbols", lambda isin: [])
 
 
+@pytest.fixture(autouse=True)
+def _no_gettex_downloads(monkeypatch):
+    """The gettex delayed data (#382) is off in every test, whatever the user's own config says:
+    no test downloads real gettex files. Tests of it pass their own switch and a fake server."""
+    monkeypatch.setattr("tradebot.data.gettex.enabled", lambda: False)
+
+
 def _flush_deferred_deletes(module):
     """deleteLater() is not honoured by a bare processEvents(): destroy those widgets now, in order, not at exit."""
     from PyQt6.QtCore import QEvent

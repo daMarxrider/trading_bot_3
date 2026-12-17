@@ -110,6 +110,7 @@ class WatchlistPanel(QWidget):
         self.lists: dict[str, list[str]] = watchlists()
         self.charted = ""  # the chart's symbol: highlighted, and what "Add current symbol" adds
         self.quotes: dict[str, tuple[float, float | None, bool]] = {}  # symbol -> (last, day change, fresh)
+        self.delayed: set[str] = set()  # symbols priced by the gettex delayed trades (#382)
         self._visible = False
 
         self.selector = QComboBox(toolTip="The watchlist shown")
@@ -360,6 +361,13 @@ class WatchlistPanel(QWidget):
             return  # nothing cached, or the current price already came
         last, change = last_and_change(df)
         self.quotes[symbol] = (last, change, fresh)
+        if fresh:  # the cached candles carry no sources
+            from tradebot.data.gettex import SOURCE
+
+            if SOURCE in df.attrs.get("sources", []):
+                self.delayed.add(symbol)
+            else:
+                self.delayed.discard(symbol)
         self._update_row(symbol)
         self.quoted.emit(symbol)
 
@@ -399,8 +407,21 @@ class WatchlistPanel(QWidget):
             if change is not None:
                 mark = "▲" if change > 0 else "▼" if change < 0 else ""
                 text += f"<br><span style='color:{t.up if change >= 0 else t.down}'>{mark} {change * 100:+.2f}%</span>"
+            text += self._source_line(symbol)
             row.quote.setText(text)
+            row.quote.setToolTip(DELAYED_TIP if symbol in self.delayed else "")
         item.setSizeHint(row.sizeHint())
+
+    def _source_line(self, symbol: str) -> str:
+        """The source under a price from the gettex delayed trades, as their terms ask (#382)."""
+        if symbol not in self.delayed:
+            return ""
+        from tradebot.data.gettex import LABEL
+
+        return f"<br><span style='color:{self.themes.current.muted}'>{LABEL}</span>"
+
+
+DELAYED_TIP = "Last trade on gettex, shown 15 minutes late"
 
 
 def fmt_price(v: float) -> str:

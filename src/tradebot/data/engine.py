@@ -37,6 +37,8 @@ from tradebot.core.models import AssetClass, guess_asset_class, split_pair
 from tradebot.core.timeframes import to_timedelta
 from tradebot.data.cache import DiskCache
 from tradebot.data.currency import quote_currency, yahoo_currency
+from tradebot.data.gettex import LABEL as GETTEX_LABEL
+from tradebot.data.gettex import GettexProvider
 from tradebot.data.providers import (
     AlphaVantageProvider,
     BaseDataProvider,
@@ -57,14 +59,16 @@ DISAGREE = 0.02  #: median relative difference of the overlapping closes above w
 
 def default_providers() -> list[BaseDataProvider]:
     """Preference order: exchanges first for crypto, then Yahoo, then keyed APIs (skipped without a key):
-    EODHD first of them, as it also knows the European listings and securities known only by ISIN."""
+    EODHD first of them, as it also knows the European listings and securities known only by ISIN;
+    then the gettex trades collected for securities known only by ISIN (#382, once opted in)."""
     providers: list[BaseDataProvider] = []
     for exchange_id in ("binance", "kucoin", "kraken"):
         try:
             providers.append(CCXTDataProvider(exchange_id))
         except Exception as exc:  # pragma: no cover - ccxt missing/broken
             log.debug("ccxt %s unavailable: %s", exchange_id, exc)
-    providers += [YFinanceProvider(), EODHDProvider(), AlphaVantageProvider(), FMPProvider()]
+    providers += [YFinanceProvider(), EODHDProvider(), GettexProvider(), AlphaVantageProvider(),
+                  FMPProvider()]
     return providers
 
 
@@ -380,7 +384,8 @@ def _difference(a: pd.DataFrame, b: pd.DataFrame) -> float | None:
 
 
 #: provider -> the name the apps show
-SOURCE_NAMES = {"yfinance": "Yahoo", "eodhd": "EODHD", "alphavantage": "Alpha Vantage", "fmp": "FMP"}
+SOURCE_NAMES = {"yfinance": "Yahoo", "eodhd": "EODHD", "alphavantage": "Alpha Vantage", "fmp": "FMP",
+                "gettex": GETTEX_LABEL}
 
 
 def source_name(provider: str) -> str:

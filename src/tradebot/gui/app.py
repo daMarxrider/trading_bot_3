@@ -45,6 +45,7 @@ from tradebot.gui.journal import JournalView
 from tradebot.gui.pairs import PairView
 from tradebot.gui.portfolio_backtest import PortfolioBacktestView
 from tradebot.gui.scripts_page import ScriptsView
+from tradebot.gui.gettex_sync import GettexSync
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
 from tradebot.gui import blur, liquid, motion
@@ -206,6 +207,7 @@ class MainWindow(QMainWindow):
         self.scanner.open_chart.connect(scanned_symbol)
         self.portfolio.open_symbol.connect(chart_symbol)
         self.portfolio.loaded.connect(lambda syms: setattr(self, "portfolio_symbols", syms))
+        self._start_gettex()
 
         def lab_to_chart(sym, algo):
             chart_symbol(sym)
@@ -278,6 +280,16 @@ class MainWindow(QMainWindow):
     def _bots_running(self, _modes=None):
         self._kill_ui(self.kill_btn.isChecked())
 
+    def _start_gettex(self):
+        """gettex's delayed trades of the securities known only by ISIN, once opted in (#382)."""
+        def symbols():
+            return self.chart.watchlists.all_symbols() + self.portfolio_symbols
+
+        self.gettex = GettexSync(symbols, parent=self)
+        self.portfolio.loaded.connect(self.gettex.remember)
+        self.gettex.collected.connect(lambda _: self.engine.clear_memory())
+        self.gettex.start()
+
     def closeEvent(self, event):
         self.bots.shutdown()  # the bots' state is saved, they resume when started again
         super().closeEvent(event)
@@ -344,6 +356,7 @@ class MainWindow(QMainWindow):
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
             dialog.synced.connect(self._synced)
+            dialog.gettex_changed.connect(lambda on: self.gettex.run() if on else None)
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)

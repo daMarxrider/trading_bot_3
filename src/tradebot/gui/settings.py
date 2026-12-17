@@ -80,6 +80,7 @@ class SettingsDialog(QDialog):
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
     update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
     synced = pyqtSignal()  #: a phone synced the journal or broker files (#336)
+    gettex_changed = pyqtSignal(bool)  #: the gettex delayed prices were switched on or off (#382)
 
     def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False,
                  app_settings=None):
@@ -567,6 +568,48 @@ class SettingsDialog(QDialog):
         else:
             self.message.emit(f"Setting not saved: couldn't write {config_path()}")
 
+    def _gettex_box(self) -> QGroupBox:
+        """gettex's free delayed trades (#382): off until the user has read the conditions."""
+        from tradebot.data import gettex
+
+        box = QGroupBox("gettex delayed prices")
+        lay = QVBoxLayout(box)
+        lay.addWidget(QLabel(
+            "Prices for securities known only by their ISIN (warrants, certificates, funds Yahoo "
+            "doesn't list), from the trade files gettex publishes for free, 15 minutes late. "
+            "tradebot downloads them on this computer while it runs, for the ISINs in your "
+            "watchlists and portfolio, and nothing passes through anyone else. The files only "
+            "cover the last 24 hours, so the history starts on the day you switch this on.",
+            objectName="Muted", wordWrap=True))
+        self.gettex_terms = QLabel(wordWrap=True, openExternalLinks=True)
+        self._show_gettex_terms()
+        lay.addWidget(self.gettex_terms)
+        self.gettex_box = QCheckBox("Download gettex delayed prices: I accept the conditions above")
+        self.gettex_box.setChecked(gettex.enabled())
+        self.gettex_box.toggled.connect(self._save_gettex)
+        lay.addWidget(self.gettex_box)
+        return box
+
+    def _show_gettex_terms(self):
+        from tradebot.data import gettex
+
+        accent = self.themes.current.accent  # Qt's default link blue is unreadable on dark
+        self.gettex_terms.setText(
+            "<b>gettex's conditions.</b> Only a natural person may use this data, and only for "
+            "private purposes. You may not pass it on to anyone, nor use it for anyone else's "
+            "commercial benefit. Downloading a file confirms these conditions. "
+            f"<a style='color:{accent}' href='{gettex.CONDITIONS_URL}'>Read them on gettex.de</a>")
+
+    def _save_gettex(self, on: bool):
+        from tradebot.data import gettex
+
+        if not save_config_value(gettex.CONFIG_KEY, on, table=gettex.CONFIG_TABLE):
+            self.message.emit(f"Setting not saved: couldn't write {config_path()}")
+            return
+        self.message.emit("gettex delayed prices on: collecting from now on" if on else
+                          "gettex delayed prices off: nothing more is downloaded")
+        self.gettex_changed.emit(on)
+
     def _cache_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -590,6 +633,7 @@ class SettingsDialog(QDialog):
         lay.addWidget(box)
 
         lay.addWidget(self._portfolio_prices_box())
+        lay.addWidget(self._gettex_box())
 
         box = QGroupBox("Cached data")
         form = QFormLayout(box)
@@ -671,6 +715,7 @@ class SettingsDialog(QDialog):
     def _refresh(self, _theme=None):
         for key in self.paths:
             self._show_status(key)
+        self._show_gettex_terms()
 
     def _browse(self, key: str):
         path, _ = QFileDialog.getOpenFileName(self, f"Find {tools.tool(key).name}", self.paths[key].text())

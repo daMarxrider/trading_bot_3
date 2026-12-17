@@ -345,3 +345,16 @@ def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel
 
     label = panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label
     assert ticker_text(label.symbol) == "BTC/USD ÷ ETH/USD"
+
+
+def test_a_gettex_price_names_its_source_next_to_it(panel):
+    """#382: a price from the gettex delayed trades says so; others don't."""
+    df = make_ohlc(5).assign(close=[90, 90, 90, 100, 110])
+    df.attrs["sources"] = ["gettex"]
+    panel._quoted("AAPL", df, True)
+    row = panel.list.itemWidget(panel.list.item(0))
+    assert "gettex, 15 min delayed" in row.quote.text() and row.quote.toolTip()
+    plain = make_ohlc(5).assign(close=[90, 90, 90, 100, 111])
+    plain.attrs["sources"] = ["yfinance"]
+    panel._quoted("AAPL", plain, True)
+    assert "gettex" not in row.quote.text() and not row.quote.toolTip()

@@ -29,7 +29,15 @@ Providers are tried in this order, and the first that has the data wins:
 3. EODHD (needs `EODHD_API_KEY`; a free key allows 20 requests a day and one year of daily history): stocks and
    ETFs, also on the European exchanges, and the only source for securities known just by their ISIN (a
    broker's position without a ticker). For those it takes a euro listing, Xetra first.
-4. Alpha Vantage (needs `ALPHAVANTAGE_API_KEY`) and Financial Modeling Prep (needs `FMP_API_KEY`)
+4. gettex delayed trades (#382), off until you switch them on in Settings → Data & cache: securities known
+   just by their ISIN, from the trade files gettex publishes for free, 15 minutes late. While tradebot runs
+   it downloads the files of the last 24 hours on your computer, keeps the trades of the ISINs in your
+   watchlists and portfolio, and turns them into 1-minute and daily candles (in the cache folder's
+   `gettex/`, which Clear leaves alone, as the files can't be fetched again after a day). There is no
+   older history: it grows from the day you switch it on. Prices from it are labelled "gettex, 15 min
+   delayed". gettex's conditions (https://www.gettex.de/en/trading/delayed-data/) allow only a natural
+   person's private use and forbid passing the data on; downloading a file confirms them.
+5. Alpha Vantage (needs `ALPHAVANTAGE_API_KEY`) and Financial Modeling Prep (needs `FMP_API_KEY`)
 
 Keyed providers are skipped without a key. Each key is your own and under that provider's terms, which mostly
 allow personal use only.
