@@ -7,8 +7,11 @@ import kotlin.math.max
 /**
  * The ISINs that are one security across corporate actions (#314; desktop `ledger.isin_relations`): ISIN -> the others, both
  * ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of shares (an exchange, a
- * conversion); or an ISIN comes in alone with the name of another ISIN that held as many shares at the time (a new ISIN line).
- * Splits and mergers (other numbers) are left out: the shares of the two would not be the same position.
+ * conversion); or an ISIN comes in alone with the name of another ISIN that held as many shares at the time and has no rows
+ * after that day (a new ISIN line). Splits and mergers (other numbers) are left out: the shares of the two would not be the
+ * same position. An ISIN that comes in alone while the other is still traded afterwards came on top, such as subscription
+ * rights (#387): priced as the shares, their sale for cents would be a fill of the shares at about 1 % of the close and
+ * rescale the shares' history.
  */
 private val LEGAL_FORMS = setOf("ag", "se", "sa", "nv", "plc", "inc", "corp", "ltd", "co", "kgaa")
 
@@ -53,7 +56,8 @@ fun isinRelations(rows: List<ScalableRow>): Map<String, List<String>> {
                 for ((other, otherRows) in holders) {
                     if (other == isin || nameKey(otherRows.first().description) != name) continue
                     val held = otherRows.filter { it.time / 86_400_000L < day }.sumOf { signed(it) }
-                    if (same(held, q)) link(isin, other)
+                    val livesOn = otherRows.any { it.time / 86_400_000L > day } // still traded: not replaced
+                    if (!livesOn && same(held, q)) link(isin, other)
                 }
             }
         }

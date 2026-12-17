@@ -152,6 +152,33 @@ def test_a_corporate_action_moves_the_quantity_without_cash_or_flow():
     assert list(perf["flows"]) == [400.0]
 
 
+def test_rights_sold_for_cents_do_not_rescale_the_shares_history():
+    # #387: shares bought, rights booked in by a corporate action and sold for cents, the shares sold
+    # later. The provider halved the closes before the measure. Only the shares' own fills may decide
+    # the rebase (x2), not the rights' sale at ~1 % of the close (that made it x~260, a false spike)
+    from tradebot.isin import related_group
+    from tradebot.ledger import isin_relations
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    shares, rights = "DE0000000001", "DE0000000002"
+    rows = export(
+        row(2, "Deposit", amount="1.000,00"),
+        row(2, "Buy", shares, "10", "20,00", "-200,00"),
+        row(10, "Corporate action", rights, "10", "0,00", "0,00"),
+        row(15, "Sell", rights, "10", "0,15", "1,50"),
+        row(20, "Sell", shares, "10", "20,00", "200,00"),
+    )
+    related = isin_relations(rows)
+    tickers = {i: "AAA" for i in related_group(shares, related)}  # a related ISIN takes the listing
+    fills, moves, cash = account_inputs(ledger_events(rows), tickers)
+    px = closes([10.0] * 9 + [20.0] * 15)  # halved before the 10th
+    out, note = rebase_to_fills(px, [f for f in fills if f["symbol"] == "AAA"])
+    assert note and "x2.00" in note
+    assert out.iloc[0] == pytest.approx(20.0)
+    perf = pa.performance(fills, {"AAA": out}, moves=moves, cash=cash)
+    assert perf["twr"].abs().max() < 0.01, "no jump on the buy, no drop on the measure"
+
+
 def test_without_an_export_the_flows_are_the_trades_as_before():
     perf = pa.performance([fill(1, "A", "buy", 1, 100.0)], {"A": closes([100, 110])})
     assert list(perf["flows"]) == [100.0] and perf["summary"]["cash"] is None

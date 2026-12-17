@@ -45,6 +45,19 @@ class IsinLookupTest {
     }
 
     @Test
+    fun subscriptionRightsAreNotANewLineOfTheSharesTheyCameWith() {
+        // a rights issue (#387): the rights come in alone under the company's name, as many as the shares held, and are sold for
+        // a few cents; the shares stay and are traded after. Not the same security: the rights' sale is no fill of the shares
+        val rows = export(
+            line("2025-01-02", "Acme", "Buy", a, "3"),
+            line("2025-03-03", "ACME AG", "Corporate action", b, "3"),
+            line("2025-03-10", "ACME AG", "Sell", b, "3"),
+            line("2025-05-02", "Acme", "Sell", a, "3"),
+        )
+        assertEquals(emptyMap(), isinRelations(rows))
+    }
+
+    @Test
     fun aDelistedIsinTakesItsSuccessorsListingAndHistory() = kotlinx.coroutines.test.runTest {
         val listings = mapOf(a to listOf("GY" to "OLDP"), b to listOf("GY" to "NEWC"))
         val spans = mapOf("OLDP.DE" to (d(2020, 1, 2) to d(2025, 3, 3)), "NEWC.DE" to (d(2010, 1, 4) to d(2025, 12, 1)))

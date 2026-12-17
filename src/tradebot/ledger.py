@@ -155,8 +155,11 @@ def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
     """The ISINs that are one security across corporate actions (#314): ISIN -> the others, both
     ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of
     shares (an exchange, a conversion); or an ISIN comes in alone with the name of another ISIN
-    that held as many shares at the time (a new ISIN line). Splits and mergers (other numbers)
-    are left out: the shares of the two would not be the same position."""
+    that held as many shares at the time and has no rows after that day (a new ISIN line). Splits
+    and mergers (other numbers) are left out: the shares of the two would not be the same
+    position. An ISIN that comes in alone while the other is still traded afterwards came on top,
+    such as subscription rights (#387): priced as the shares, their sale for cents would be a fill
+    of the shares at about 1 % of the close and rescale the shares' history."""
     executed = [r for r in rows if r.executed and r.isin and r.shares]
     out: dict[str, list[str]] = defaultdict(list)
 
@@ -210,7 +213,8 @@ def _day_links(day: date, day_rows: list[ScalableRow],
         name = _name_key(next(r.description for r in day_rows if r.isin == isin))
         for other, other_rows in holders.items():
             held = sum(_signed(r) for r in other_rows if r.time.date() < day)
-            if (other != isin and _name_key(other_rows[0].description) == name
+            lives_on = any(r.time.date() > day for r in other_rows)  # still traded: not replaced
+            if (other != isin and not lives_on and _name_key(other_rows[0].description) == name
                     and _same_shares(held, q)):
                 out.append((isin, other))
     return out

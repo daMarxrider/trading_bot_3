@@ -49,6 +49,17 @@ def test_a_split_is_no_relation_but_a_new_line_with_the_same_name_is():
     assert isin_relations(other) == {}, "another name"
 
 
+def test_subscription_rights_are_not_a_new_line_of_the_shares_they_came_with():
+    # a rights issue (#387): the rights come in alone under the company's name, as many as the shares
+    # held, and are sold for a few cents; the shares stay and are traded after. They are not the
+    # same security, so the rights' sale must not become a fill of the shares at a nominal price
+    rows = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                 _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                 _line("2025-03-10", "ACME AG", "Sell", B, "3"),
+                 _line("2025-05-02", "Acme", "Sell", A, "3"))
+    assert isin_relations(rows) == {}
+
+
 def test_a_delisted_isin_takes_its_successors_listing_and_history(tmp_path, monkeypatch):
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
     listings = {A: [("GY", "OLDP")], B: [("GY", "NEWC")]}
