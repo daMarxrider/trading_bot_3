@@ -631,10 +631,11 @@ class ThemeManager(QObject):
         ThemeManager.active = self
         app = QApplication.instance()
         load_fonts()
-        if theme.liquid or theme.rune:  # glass popups (#373), switches (#376): from now on
-            from tradebot.gui import liquid_popups
+        # glass popups (#373), switches (#376), dropdown lists as wide as their items: from the
+        # first theme on, it does nothing else in the other themes
+        from tradebot.gui import liquid_popups
 
-            liquid_popups.install(_active_theme)
+        liquid_popups.install(_active_theme)
         app.setStyleSheet(stylesheet(theme, self.touch))
         set_fonts(theme)
         self.changed.emit(theme)

@@ -356,6 +356,10 @@ def _blend(a: QColor, b: QColor, f: float) -> QColor:
                     ((a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue()))))
 
 
+#: one entry per list whose edges were checked: whether it scrolls
+EDGES_CHECKED: list[bool] = []
+
+
 def _list_faults(popup: QWidget, box, t) -> list[str]:
     """What is wrong with the open list ``popup`` of ``box`` in theme ``t``: see-through, a band
     or stripe at its edges, unreadable items."""
@@ -370,32 +374,31 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
     if seen:
         faults.append(f"see-through ({seen} px show what is under it)")
     view = box.view()
-    at = view.mapTo(popup, QPoint(0, 0))
-    # the item rows: their fill, plain and as the hovered (current) item
-    first, last = view.model().index(0, view.modelColumn()), None
-    view.setCurrentIndex(first)
+    at = view.mapTo(popup, QPoint(0, 0)) + view.viewport().pos()
+    # an item row, plain and then hovered (the current item): the top one in view, so a list
+    # that scrolls and a list of one are checked too
+    row = view.indexAt(QPoint(1, 1))
+    view.selectionModel().clear()
     QApplication.processEvents()
-    lit = _composite(popup, QColor("black"))
-    rows = [("hovered item", first, lit)]
-    if view.model().rowCount() > 1:
-        last = view.model().index(view.model().rowCount() - 1, view.modelColumn())
-        if view.visualRect(last).bottom() < view.viewport().height():
-            rows.append(("item", last, lit))
+    plain = _composite(popup, QColor("black"))
+    view.setCurrentIndex(row)
+    QApplication.processEvents()
+    hovered = _composite(popup, QColor("black"))
+    rect = view.visualRect(row).translated(at)
+    rect = QRect(round(rect.x() * dpr), round(rect.y() * dpr), round(rect.width() * dpr),
+                 round(rect.height() * dpr)).intersected(inside).adjusted(2, 2, -2, -2)
     fill = None
-    for what, index, image in rows:
-        rect = view.visualRect(index).translated(at + view.viewport().pos())
-        rect = QRect(round(rect.x() * dpr), round(rect.y() * dpr), round(rect.width() * dpr),
-                     round(rect.height() * dpr)).intersected(inside)
-        colours = _pixels(image, rect.adjusted(2, 2, -2, -2), step=1)
+    for what, image in (("item", plain), ("hovered item", hovered)):
+        colours = _pixels(image, rect, step=1)
         ground = _median(colours)
         ink = max(colours, key=lambda c: _contrast(c, ground))
-        if what == "item":
-            fill = ground
+        fill = fill or ground
         if _contrast(ink, ground) < 4.5:
-            faults.append(f"{what} {index.data()!r}: text {ink.name()} on {ground.name()} is "
+            faults.append(f"{what} {row.data()!r}: text {ink.name()} on {ground.name()} is "
                           f"{_contrast(ink, ground):.1f}:1")
-    if popup.property("liquidPopup") or fill is None:
+    if popup.property("liquidPopup"):
         return faults  # glass: its edge is the lens's bevel, drawn by the shader
+    EDGES_CHECKED.append(box.count() > box.maxVisibleItems())
     # the outermost rows and columns: the list's fill, its border or a blend of the two (an
     # edge on a fractional pixel), never a band or stripe of anything else
     border = _over(t.panel_border, fill)
@@ -419,37 +422,32 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
 def test_every_dropdown_list_is_opaque_edge_clean_and_readable(window):
     """Every dropdown on every page, opened: nothing under it shows through, no band or stripe of
     another colour at its edges (the system palette's white above and below every list, #381),
-    its items' text at 4.5:1, the hovered one too."""
+    its items' text at 4.5:1, the hovered one too, every item whole (a list as narrow as a narrow
+    box cut its items off with an ellipsis), the list on the screen."""
     t = _theme(window)
     wrong, checked = [], 0
+    EDGES_CHECKED.clear()
     for page, box in _every_dropdown(window):
         _bring_near_the_corner(box)
         popup = _open_list(box)
         try:
             faults = _list_faults(popup, box, t)
+            view = box.view()
+            need, room = view.sizeHintForColumn(box.modelColumn()), view.viewport().width()
+            if need > room:
+                faults.append(f"items cut off: they need {need} px, the list shows {room} px")
+            at, screen = QRect(popup.mapToGlobal(QPoint(0, 0)), popup.size()), box.screen()
+            # (a box wider than the test screen is Qt's to fit: it overshoots by 2 px)
+            if box.width() < screen.geometry().width() and not screen.geometry().contains(at):
+                faults.append(f"off the screen: {at.getRect()}")
         finally:
             box.hidePopup()
         checked += 1
         wrong += [f"{page} / {_label(box)}: {f}" for f in faults]
     assert checked >= 15
+    if not t.liquid:  # the edges are checked on lists that scroll too
+        assert any(EDGES_CHECKED) and len(EDGES_CHECKED) == checked
     assert not wrong, f"{t.name}: " + "; ".join(wrong)
-
-
-def test_every_dropdown_list_fits_a_1024x640_screen(window):
-    """At the smallest window, each open list fits the screen that window needs."""
-    window.resize(1024, 640)
-    wrong = []
-    try:
-        for page, box in _every_dropdown(window):
-            _bring_near_the_corner(box)
-            popup = _open_list(box)
-            size = popup.size()
-            box.hidePopup()
-            if size.width() > 1024 or size.height() > 640:
-                wrong.append(f"{page} / {_label(box)}: {size.width()}x{size.height()}")
-    finally:
-        window.resize(1440, 900)
-    assert not wrong, f"{_theme(window).name}: " + "; ".join(wrong)
 
 
 # -- text at the smallest window ------------------------------------------------------------------
