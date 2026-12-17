@@ -259,7 +259,16 @@ QCalendarWidget QToolButton:hover {{ background: {selection}; }}
 QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {{ font-size: 18px; }}
 QCalendarWidget QAbstractItemView {{ selection-background-color: {accent}; selection-color: {accent_ink}; outline: 0; }}
 QCalendarWidget QAbstractItemView:disabled {{ color: {muted}; }}
+/* a dropdown's list drops below its box. In the style's default (combobox-popup: 1) Qt pads the
+   list with a margin above and below that the style paints from the system palette: a white band
+   at both ends of every list, in every theme. The list's own rule never reaches that margin */
+QComboBox {{ combobox-popup: 0; }}
 QComboBox QAbstractItemView, QMenu, QAbstractItemView#SymbolPopup {{ background: {menu_bg}; border: 1px solid {panel_border}; selection-background-color: {selection}; }}
+/* the hovered item: the theme's selection fill under the theme's text (the system's highlighted
+   text is white, unreadable on a light theme's selection), no focus frame around it; the items
+   as roomy as a menu's, their text in line with the box's */
+QComboBox QAbstractItemView {{ selection-color: {text}; outline: 0; }}
+QComboBox QAbstractItemView::item {{ padding: 4px 8px; }}
 QMenu::item {{ padding: 5px 22px; }}
 QFrame#PaneDropLine {{ background: {accent}; border: none; }}
 QFrame#Popover {{ background: {menu_bg}; border: 1px solid {border_strong}; }}
@@ -337,7 +346,6 @@ QLabel#TickerPrice, QLabel#TickerChange {{ font-family: 'IBM Plex Mono'; font-si
 QMenu {{ background: transparent; border: none; padding: 6px; }}
 QMenu::item {{ border-radius: 8px; padding: 5px 22px; }}
 QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}
-QComboBox {{ combobox-popup: 0; }}
 QComboBox QAbstractItemView, QAbstractItemView#SymbolPopup {{ background: transparent; border: none;
     padding: 4px; outline: 0; }}
 QComboBox QAbstractItemView::item, QAbstractItemView#SymbolPopup::item {{ border-radius: 8px;

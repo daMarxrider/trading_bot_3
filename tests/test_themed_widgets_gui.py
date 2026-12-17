@@ -14,6 +14,7 @@ QtGui = pytest.importorskip("PyQt6.QtGui")
 QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 pg = pytest.importorskip("pyqtgraph")
 theme_mod = pytest.importorskip("tradebot.gui.theme")
+liquid_popups = pytest.importorskip("tradebot.gui.liquid_popups")
 
 QPoint, QRect = QtCore.QPoint, QtCore.QRect
 QColor, QImage, QPainter, QRegion = QtGui.QColor, QtGui.QImage, QtGui.QPainter, QtGui.QRegion
@@ -304,6 +305,151 @@ def test_every_dropdown_opens_its_list_at_its_box(window):
             wrong.append(f"{page} {_name(box)}: box {at.getRect()}, list {listed.getRect()}")
     assert checked >= 15  # chart, pairs, calendar, backtest, evolve, bots ...
     assert not wrong, "; ".join(wrong)
+
+
+def _every_dropdown(win):
+    """(page, box) for every dropdown shown on every page, the wide ones too (the theme picker)."""
+    for nav in _pages(win):
+        nav.click()
+        QApplication.processEvents()
+        for box in _dropdowns(win):
+            yield nav.text().replace("&&", "&"), box
+
+
+def _label(box) -> str:
+    """What the user reads for ``box``: its form label, else its object name, else its text."""
+    for w in [box.parentWidget()] if box.parentWidget() else []:
+        for label in w.findChildren(QtWidgets.QLabel):
+            if label.buddy() is box and label.text():
+                return label.text().replace("&", "")
+    form = box.parentWidget().layout() if box.parentWidget() else None
+    if isinstance(form, QtWidgets.QFormLayout):
+        label = form.labelForField(box)
+        if label is not None and getattr(label, "text", lambda: "")():
+            return label.text().replace("&", "")
+    return box.objectName() or box.toolTip()[:40] or repr(box.currentText())
+
+
+def _open_list(box) -> QWidget:
+    """The open list's window of ``box``: Qt's frame around the list, with whatever it paints."""
+    box.showPopup()
+    QApplication.processEvents()
+    QApplication.processEvents()  # the glass of a Liquid popup is drawn on its Show
+    return box.view().window()
+
+
+def _composite(popup: QWidget, under: QColor) -> QImage:
+    """``popup`` as the compositor shows it over a surface of colour ``under``: what it leaves
+    transparent shows that colour."""
+    shot = popup.grab()
+    shot.setDevicePixelRatio(1)  # one image pixel per device pixel, at any scale
+    image = QImage(shot.size(), QImage.Format.Format_ARGB32)
+    image.fill(under)
+    p = QPainter(image)
+    p.drawPixmap(0, 0, shot)
+    p.end()
+    return image
+
+
+def _blend(a: QColor, b: QColor, f: float) -> QColor:
+    return QColor(*(round(x * (1 - f) + y * f) for x, y in
+                    ((a.red(), b.red()), (a.green(), b.green()), (a.blue(), b.blue()))))
+
+
+def _list_faults(popup: QWidget, box, t) -> list[str]:
+    """What is wrong with the open list ``popup`` of ``box`` in theme ``t``: see-through, a band
+    or stripe at its edges, unreadable items."""
+    faults = []
+    dpr = popup.devicePixelRatioF()
+    dark, light = _composite(popup, QColor("black")), _composite(popup, QColor("white"))
+    w, h = dark.width(), dark.height()
+    corner = round(liquid_popups.MENU_RADIUS * dpr) if popup.property("liquidPopup") else 2
+    inside = QRect(corner, corner, w - 2 * corner, h - 2 * corner)
+    seen = sum(_distance(a, b) > 8 for a, b in
+               zip(_pixels(dark, inside), _pixels(light, inside), strict=True))
+    if seen:
+        faults.append(f"see-through ({seen} px show what is under it)")
+    view = box.view()
+    at = view.mapTo(popup, QPoint(0, 0))
+    # the item rows: their fill, plain and as the hovered (current) item
+    first, last = view.model().index(0, view.modelColumn()), None
+    view.setCurrentIndex(first)
+    QApplication.processEvents()
+    lit = _composite(popup, QColor("black"))
+    rows = [("hovered item", first, lit)]
+    if view.model().rowCount() > 1:
+        last = view.model().index(view.model().rowCount() - 1, view.modelColumn())
+        if view.visualRect(last).bottom() < view.viewport().height():
+            rows.append(("item", last, lit))
+    fill = None
+    for what, index, image in rows:
+        rect = view.visualRect(index).translated(at + view.viewport().pos())
+        rect = QRect(round(rect.x() * dpr), round(rect.y() * dpr), round(rect.width() * dpr),
+                     round(rect.height() * dpr)).intersected(inside)
+        colours = _pixels(image, rect.adjusted(2, 2, -2, -2), step=1)
+        ground = _median(colours)
+        ink = max(colours, key=lambda c: _contrast(c, ground))
+        if what == "item":
+            fill = ground
+        if _contrast(ink, ground) < 4.5:
+            faults.append(f"{what} {index.data()!r}: text {ink.name()} on {ground.name()} is "
+                          f"{_contrast(ink, ground):.1f}:1")
+    if popup.property("liquidPopup") or fill is None:
+        return faults  # glass: its edge is the lens's bevel, drawn by the shader
+    # the outermost rows and columns: the list's fill, its border or a blend of the two (an
+    # edge on a fractional pixel), never a band or stripe of anything else
+    border = _over(t.panel_border, fill)
+    allowed = [_blend(fill, border, f / 4) for f in range(5)]
+    allowed += [_blend(view_fill, border, f / 4) for view_fill in
+                [_over(t.selection, fill)] for f in range(5)]
+    band = round(3 * dpr)  # inside, an item's text may start 4 px from the edge
+    lines = {"top": [QRect(corner, y, w - 2 * corner, 1) for y in range(band)],
+             "bottom": [QRect(corner, h - 1 - y, w - 2 * corner, 1) for y in range(band)],
+             "left": [QRect(x, corner, 1, h - 2 * corner) for x in range(band)],
+             "right": [QRect(w - 1 - x, corner, 1, h - 2 * corner) for x in range(band)]}
+    for side, edge in lines.items():
+        # each line's median: a band or stripe fills its line, an item's text only crosses it
+        odd = [m for m in (_median(_pixels(dark, line, step=1)) for line in edge)
+               if min(_distance(m, a) for a in allowed) > 24]
+        if odd:
+            faults.append(f"a band at its {side} edge ({odd[0].name()} on a {fill.name()} list)")
+    return faults
+
+
+def test_every_dropdown_list_is_opaque_edge_clean_and_readable(window):
+    """Every dropdown on every page, opened: nothing under it shows through, no band or stripe of
+    another colour at its edges (the system palette's white above and below every list, #381),
+    its items' text at 4.5:1, the hovered one too."""
+    t = _theme(window)
+    wrong, checked = [], 0
+    for page, box in _every_dropdown(window):
+        _bring_near_the_corner(box)
+        popup = _open_list(box)
+        try:
+            faults = _list_faults(popup, box, t)
+        finally:
+            box.hidePopup()
+        checked += 1
+        wrong += [f"{page} / {_label(box)}: {f}" for f in faults]
+    assert checked >= 15
+    assert not wrong, f"{t.name}: " + "; ".join(wrong)
+
+
+def test_every_dropdown_list_fits_a_1024x640_screen(window):
+    """At the smallest window, each open list fits the screen that window needs."""
+    window.resize(1024, 640)
+    wrong = []
+    try:
+        for page, box in _every_dropdown(window):
+            _bring_near_the_corner(box)
+            popup = _open_list(box)
+            size = popup.size()
+            box.hidePopup()
+            if size.width() > 1024 or size.height() > 640:
+                wrong.append(f"{page} / {_label(box)}: {size.width()}x{size.height()}")
+    finally:
+        window.resize(1440, 900)
+    assert not wrong, f"{_theme(window).name}: " + "; ".join(wrong)
 
 
 # -- text at the smallest window ------------------------------------------------------------------
