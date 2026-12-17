@@ -96,6 +96,8 @@ class PortfolioSummary:
     currency: str = "EUR"  #: what every amount is in (#347)
     #: symbol -> where its price came from, where that needs saying (a gettex close, its day; #382)
     price_notes: dict[str, str] = field(default_factory=dict)
+    #: symbol -> the day of the trade a noted price is (local to its market; #382)
+    price_days: dict[str, pd.Timestamp] = field(default_factory=dict)
 
     @property
     def total_value(self) -> float:

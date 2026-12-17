@@ -347,7 +347,12 @@ class MarketDataEngine:
         return best
 
     def latest_price(self, symbol: str) -> float:
-        return float(self.get_ohlc(symbol, "1d", start=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=10))["close"].iloc[-1])
+        return self.latest_close(symbol)[0]
+
+    def latest_close(self, symbol: str) -> tuple[float, str, pd.Timestamp]:
+        """The last close of the last ten days, its provider ("" where unknown) and its candle."""
+        df = self.get_ohlc(symbol, "1d", start=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=10))
+        return float(df["close"].iloc[-1]), df.attrs.get("last_source", ""), df.index[-1]
 
 
 class _Fetched(NamedTuple):

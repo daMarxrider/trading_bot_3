@@ -421,7 +421,11 @@ class GettexStore:
         """Store one file's 1-minute candles of ``isin``. They replace whatever an earlier read of
         that file stored (its slot's minutes in its segment), so a file read twice counts once.
         The daily candles of the days touched are rebuilt from both segments. A failed write
-        raises (:class:`OSError`): the file is then not marked read."""
+        raises (:class:`OSError`): the file is then not marked read.
+
+        Known limit: a stored minute outside the file's slot (none is: rows are kept in their
+        slot, see :func:`_parse_row`) would be combined with a re-read's, not replaced, so after
+        a crash between storing and marking the file read its trades could count twice."""
         start = slot.end - SLOT
         old = self._load(isin, f"1m-{slot.mic}")
         if old is not None:
@@ -569,6 +573,13 @@ class _Run:
     def __post_init__(self):
         self.done, self.files["read"] = self.files["read"], {}  # only this run's: saving merges
 
+    def need(self, slot: Slot, wanted: set[str], now: pd.Timestamp) -> set[str]:
+        """The ISINs to read ``slot`` for: none when it was read (by an earlier run or this one),
+        given up, or waiting after it was missing."""
+        if slot.name in self.files["read"] or not self.due(slot, now):
+            return set()
+        return wanted - set(self.done.get(slot.name, ()))
+
     def due(self, slot: Slot, now: pd.Timestamp) -> bool:
         """Whether to ask for a file: not given up, and not waiting after it was missing."""
         return slot.name not in self.files["gone"] and _due(self.files["missing"], slot, now)
@@ -579,7 +590,9 @@ class _Run:
             self.newest_ok, self.missing_in_a_row, self.rejected_in_a_row = slot.end, 0, 0
         elif outcome == "missing":
             self.absent.append(slot)
-            if in_trading_hours(slot.end):  # no file at night or at weekends is no sign of trouble
+            # no file at night, at weekends, or before a newer one that was there (the server
+            # works: no trading then) is no sign of trouble
+            if in_trading_hours(slot.end) and (self.newest_ok is None or slot.end > self.newest_ok):
                 self.missing_in_a_row += 1
         elif outcome == "skipped":
             self.rejected_in_a_row += 1
@@ -665,27 +678,44 @@ class GettexCollector:
         return result
 
     def _run(self, wanted: set[str], now: pd.Timestamp, result: SyncResult) -> None:
-        run = _Run(self.store.files())
-        for slot in slots(now):
+        run, todo = _Run(self.store.files()), slots(now)
+        probed = False
+        for i, slot in enumerate(todo):
             if self._stop.is_set() or not self.is_enabled():
                 result.error = "stopped"
                 break
-            need = wanted - set(run.done.get(slot.name, ()))
-            if not need or not run.due(slot, now):
+            need = run.need(slot, wanted, now)
+            if not need:
                 continue
-            outcome = self._fetch(slot, need, result)
-            if outcome == "read":
-                run.files["read"][slot.name] = sorted(need)
-                run.files["missing"].pop(slot.name, None)
-                self.store.save_files(run.files, now)
-            elif isinstance(outcome, pd.Timedelta):  # the server asked us to wait
-                run.files["pause_until"] = (now + outcome).isoformat()
-            if run.count(slot, outcome, result):
-                break
-            self.store.touch_lock()
-            self._stop.wait(self.pause)
+            if self._ask(run, slot, need, now, result):
+                if probed or run.missing_in_a_row < MAX_IN_A_ROW:
+                    break
+                # many misses in a row: an outage, or a closed day (a holiday). The newest file
+                # tells: read, the server works and the older misses had no trading.
+                probed = True
+                newest = next((s for s in reversed(todo[i + 1:]) if run.need(s, wanted, now)), None)
+                if newest is None or self._ask(run, newest, run.need(newest, wanted, now), now,
+                                               result) or newest.name not in run.files["read"]:
+                    break
+                result.error = None
         run.settle(now)
         self.store.save_files(run.files, now)
+
+    def _ask(self, run: _Run, slot: Slot, need: set[str], now: pd.Timestamp,
+             result: SyncResult) -> bool:
+        """Fetch one file and note its outcome; True when the run must stop."""
+        outcome = self._fetch(slot, need, result)
+        if outcome == "read":
+            run.files["read"][slot.name] = sorted(need)
+            run.files["missing"].pop(slot.name, None)
+            self.store.save_files(run.files, now)
+        elif isinstance(outcome, pd.Timedelta):  # the server asked us to wait
+            run.files["pause_until"] = (now + outcome).isoformat()
+        if run.count(slot, outcome, result):
+            return True
+        self.store.touch_lock()
+        self._stop.wait(self.pause)
+        return False
 
     def _fetch(self, slot: Slot, need: set[str], result: SyncResult) -> str | pd.Timedelta:
         """Read one file and store its candles: "read", "missing", "skipped", "error", or the wait

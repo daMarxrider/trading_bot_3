@@ -144,7 +144,7 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
 
     dividends, describe = dividends or cached_dividends, describe or yf_describe
 
-    notes: dict[str, str] = {}
+    notes: dict[str, tuple[str, pd.Timestamp]] = {}
 
     def price(sym: str) -> float:
         px = rules.amount(latest_price(engine, sym, notes), rules.quote_of(sym))
@@ -165,7 +165,8 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
             converted.append(replace(p, avg_cost=cost))
     pf = build_portfolio(converted, price, dividends_of, describe)
     pf.currency = rules.base
-    pf.price_notes = notes
+    pf.price_notes = {sym: note for sym, (note, _) in notes.items()}
+    pf.price_days = {sym: day for sym, (_, day) in notes.items()}
     return pf
 
 
@@ -174,37 +175,39 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
 GETTEX_LOOKBACK = pd.Timedelta(days=400)
 
 
-def latest_price(engine, sym: str, notes: dict[str, str]) -> float:
+def latest_price(engine, sym: str, notes: dict[str, tuple[str, pd.Timestamp]]) -> float:
     """``engine.latest_price``: the last close of the last ten days. When there is none, a security
     known only by ISIN may take its last gettex trade (they trade on few days) up to
     :data:`GETTEX_LOOKBACK` old, if gettex is switched on; read from the gettex store only, no other
-    provider is asked again. A gettex price is noted in ``notes`` with gettex's name and the day."""
+    provider is asked again. A gettex price goes into ``notes`` as (note, day of the trade)."""
     from tradebot.data import gettex
     from tradebot.data.providers import DataUnavailable
 
-    gettex_on = gettex.is_isin(sym) and gettex.enabled()
+    isin = sym.strip().upper()
+    gettex_on = gettex.is_isin(isin) and gettex.enabled()
     try:
-        price = engine.latest_price(sym)
+        if not hasattr(engine, "latest_close"):
+            return engine.latest_price(sym)
+        price, source, day = engine.latest_close(sym)
     except DataUnavailable:
         if not gettex_on:
             raise
-        days = gettex.GettexStore().candles(sym, "1d")
+        days = gettex.GettexStore().candles(isin, "1d")
         now = pd.Timestamp.now(tz="UTC")
         if days is None or days.empty or now - days.index[-1] > GETTEX_LOOKBACK:
             raise
         notes[sym] = _gettex_note(days.index[-1])
         return float(days["close"].iloc[-1])
-    if gettex_on:  # the fallback chain may have answered with gettex: say so (disk only)
-        cached = engine.peek(sym, "1d", bars=1) if hasattr(engine, "peek") else None
-        if cached is not None and cached.attrs.get("last_source") == gettex.SOURCE:
-            notes[sym] = _gettex_note(cached.index[-1])
+    if gettex_on and source == gettex.SOURCE:  # the fallback chain answered with gettex: say so
+        notes[sym] = _gettex_note(day)
     return price
 
 
-def _gettex_note(day: pd.Timestamp) -> str:
+def _gettex_note(day: pd.Timestamp) -> tuple[str, pd.Timestamp]:
     from tradebot.data import gettex
 
-    return f"{gettex.LABEL}, last trade {day.tz_convert(gettex.TIME_ZONE):%Y-%m-%d}"
+    local = day.tz_convert(gettex.TIME_ZONE)
+    return f"{gettex.LABEL}, last trade {local:%Y-%m-%d}", local
 
 
 def realisations_in(rules: PriceRules, sales: list | None, currency: str = BASE_BOOKED

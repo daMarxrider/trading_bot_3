@@ -99,14 +99,18 @@ from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchControl
 from tradebot.symbols import SymbolSearch
 
 
-def price_note_meta(note: str | None) -> str:
+def price_note_meta(note: str | None, day: pd.Timestamp | None,
+                    today: pd.Timestamp | None = None) -> str:
     """The short form of a price note for the symbol cell: "gettex 20 Nov" for "gettex, 15 min
-    delayed, last trade 2026-11-20" (#382)."""
+    delayed, last trade 2026-11-20" (#382), with the year once it is about a year old."""
     if not note:
         return ""
-    found = re.search(r"last trade (\d{4}-\d{2}-\d{2})$", note)
     source = note.split(",")[0]
-    return f"{source} {pd.Timestamp(found.group(1)):%d %b}" if found else source
+    if day is None:
+        return source
+    today = today if today is not None else pd.Timestamp.now(tz=day.tz)
+    old = today - day > pd.Timedelta(days=330)
+    return f"{source} {day:%d %b %Y}" if old else f"{source} {day:%d %b}"
 
 
 def _title(text: str) -> QLabel:
@@ -813,6 +817,7 @@ class PortfolioView(QWidget):
             "annual_income": lambda v: f"{v:,.2f}",
         }, row_tips=lambda row: self._price_notes.get(row["symbol"]))
         self._price_notes: dict[str, str] = {}  # a price that needs its source and day (#382)
+        self._price_days: dict[str, pd.Timestamp] = {}
         table = _table(self.model)
         install_symbol_column(table, 0, self.themes, name_of=lambda _, sym: self._holding_name(sym))
         table.doubleClicked.connect(lambda idx: self.open_symbol.emit(self.model.df.iat[idx.row(), 0]))
@@ -1075,7 +1080,7 @@ class PortfolioView(QWidget):
         """The name line of a holding; a price that needs its source and day said leads it, in
         short ("gettex 20 Nov · name"; the full note is the row's tooltip, #382)."""
         name = NAMES.name(sym)
-        short = price_note_meta(self._price_notes.get(sym))
+        short = price_note_meta(self._price_notes.get(sym), self._price_days.get(sym))
         return " · ".join(filter(None, [short, name]))
 
     def _loaded(self, pf):
@@ -1095,6 +1100,7 @@ class PortfolioView(QWidget):
         self.donut.set_weights(pf.allocation())
         self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self._price_notes = dict(pf.price_notes)  # before the rows paint
+        self._price_days = dict(getattr(pf, "price_days", {}))
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
         # a price that needs its source and day said, e.g. a gettex trade (#382)

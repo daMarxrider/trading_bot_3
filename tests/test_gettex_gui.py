@@ -4,6 +4,7 @@
 
 import os
 
+import pandas as pd
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -167,6 +168,7 @@ def test_the_holdings_table_says_a_gettex_price_and_its_day(app, tmp_path, monke
     pf = PortfolioSummary([Holding(ISIN, 3, 12.5, 10.0, DividendInfo(), AssetClass.STOCK),
                            Holding("ACME", 10, 50.0, 40.0, DividendInfo(), AssetClass.STOCK)])
     pf.price_notes = {ISIN: NOTE}
+    pf.price_days = {ISIN: pd.Timestamp("2026-11-20", tz="Europe/Berlin")}
     v.resize(1024, 640)
     v._loaded(pf)
     v.show()
@@ -183,6 +185,15 @@ def test_the_holdings_table_says_a_gettex_price_and_its_day(app, tmp_path, monke
         assert v.model.data(other, Qt.ItemDataRole.ToolTipRole) is None
     finally:
         v.close()
+
+
+def test_a_trade_about_a_year_old_shows_its_year():
+    from tradebot.gui.views import price_note_meta
+
+    day, today = pd.Timestamp("2025-11-20"), pd.Timestamp("2026-12-17")
+    assert price_note_meta(NOTE, day, today) == "gettex 20 Nov 2025"
+    assert price_note_meta(NOTE, pd.Timestamp("2026-11-20"), today) == "gettex 20 Nov"
+    assert price_note_meta(None, None) == ""
 
 
 def test_the_cli_prints_the_price_notes(tmp_path, monkeypatch):

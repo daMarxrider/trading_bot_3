@@ -285,6 +285,38 @@ def test_a_weekend_costs_one_request_per_file(tmp_path):
     assert asked <= 192 + 2 * 4 * 48  # the first catch-up, then the two files of each new slot
 
 
+class Holiday(FakeServer):
+    """gettex closed on ``closed`` (a weekday holiday: no files at all), open otherwise."""
+
+    def __init__(self, closed: str, **kw):
+        super().__init__(**kw)
+        self.closed = closed
+
+    def __call__(self, url: str):
+        file = url.rsplit("/", 1)[1]
+        if f"{gettex.slot_of(file).tz_convert('Europe/Berlin'):%Y-%m-%d}" == self.closed:
+            self.calls.append(file)
+            raise FileMissingError(url)
+        return super().__call__(url)
+
+
+def test_after_a_holiday_the_first_run_reaches_today(tmp_path):
+    """Closed Monday, first start Tuesday 09:07 local: the misses on Monday's slots stop the run
+    only until the newest file shows the server works; today's files are read at once."""
+    server = Holiday("2026-03-09",
+                     files={name("2026-03-10 07:00"): [f"{A},06:55:00,EUR,10,1"]})
+    c = collector(tmp_path, server)
+    result = c.sync([A], ts("2026-03-10 08:07"))
+    assert result.error is None
+    assert c.store.candles(A, "1m")["close"].tolist() == [10.0]
+    assert len(server.calls) <= 2 * 96  # every file of the day once at most
+    files = c.store.files()
+    assert name("2026-03-09 12:00") in files["gone"]  # Monday: no trading, not asked again
+    server.calls.clear()
+    c.sync([A], ts("2026-03-10 08:22"))
+    assert len(server.calls) == 2  # only the new slot's two files
+
+
 def read_all_but(c, keep: str, now) -> None:
     """Marks every file of the day read for A except ``keep`` (a catch-up that went well)."""
     c.store.save_files({"read": {s.name: [A] for s in slots(now) if s.name != keep},
@@ -814,10 +846,11 @@ class Engine:
             raise DataUnavailable(f"{symbol}: no close in the last ten days")
         return self.price
 
-    def peek(self, symbol, timeframe="1d", bars=None, **kw):
-        df = pd.DataFrame({"close": [self.price]}, index=[pd.Timestamp("2026-03-09", tz="UTC")])
-        df.attrs["last_source"] = self.source
-        return df
+    def latest_close(self, symbol):
+        return self.latest_price(symbol), self.source, pd.Timestamp("2026-03-09 12:00", tz="UTC")
+
+    def peek(self, *a, **kw):  # the cache may be off: the note comes from the answer itself
+        return None
 
     def get_ohlc(self, *a, **kw):
         raise AssertionError("valuing asks no provider beyond latest_price")
@@ -858,7 +891,7 @@ def test_a_holding_without_a_recent_close_takes_its_last_gettex_trade(monkeypatc
     assert latest_price(engine, A, notes) == 12.5
     assert engine.calls == [("latest_price", A)]  # the store is read directly, nothing re-asked
     day = when.tz_convert("Europe/Berlin")
-    assert notes == {A: f"gettex, 15 min delayed, last trade {day:%Y-%m-%d}"}
+    assert notes == {A: (f"gettex, 15 min delayed, last trade {day:%Y-%m-%d}", day.normalize())}
 
 
 def test_a_gettex_trade_older_than_the_lookback_is_not_used(monkeypatch):
@@ -879,7 +912,16 @@ def test_a_recent_price_is_noted_only_when_it_came_from_gettex(monkeypatch):
     notes = {}
     assert latest_price(Engine(7.0, "eodhd"), A, notes) == 7.0 and notes == {}
     assert latest_price(Engine(7.0, "gettex"), A, notes) == 7.0
-    assert notes == {A: "gettex, 15 min delayed, last trade 2026-03-09"}
+    assert notes[A][0] == "gettex, 15 min delayed, last trade 2026-03-09"
+    assert notes[A][1] == pd.Timestamp("2026-03-09 13:00", tz="Europe/Berlin")
+
+
+def test_a_lower_case_isin_falls_back_to_its_gettex_trade(monkeypatch):
+    from tradebot.portfolio_account import latest_price
+
+    gettex_on(monkeypatch)
+    stored_trade(30)
+    assert latest_price(Engine(None), A.lower(), {}) == 12.5
 
 
 def test_a_ticker_never_falls_back_to_gettex(monkeypatch):
@@ -904,3 +946,17 @@ def test_the_valued_portfolio_carries_the_price_notes(monkeypatch):
     assert pf.holdings[0].price == 12.5
     assert list(pf.price_notes) == [A]
     assert pf.price_notes[A].startswith("gettex, 15 min delayed, last trade ")
+    assert list(pf.price_days) == [A]
+
+
+def test_a_recent_gettex_price_is_noted_with_the_cache_off(monkeypatch):
+    """With ``[cache] enabled = false`` there is nothing to peek at: the note comes from the
+    answer that gave the price."""
+    from tradebot.portfolio_account import latest_price
+
+    gettex_on(monkeypatch)
+    stored_trade(2)
+    engine = MarketDataEngine([Failing(), GettexProvider(GettexStore(), lambda: True)], disk=None)
+    notes = {}
+    assert latest_price(engine, A, notes) == 12.5
+    assert notes[A][0].startswith("gettex, 15 min delayed, last trade ")

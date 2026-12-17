@@ -16,9 +16,12 @@ for _var in ("COLUMNS", "LINES"):
 # The data folder (gettex delayed trades, #382) lives outside the config folder; no test may read
 # or write the user's own. Set for the whole session here (before tradebot is imported) and per
 # test below.
+import atexit  # noqa: E402
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
 
 _DATA = tempfile.mkdtemp(prefix="tradebot-test-data-")
+atexit.register(shutil.rmtree, _DATA, ignore_errors=True)
 os.environ["TRADEBOT_DATA_DIR"] = os.path.join(_DATA, "tradebot")
 os.environ["XDG_DATA_HOME"] = _DATA
 
