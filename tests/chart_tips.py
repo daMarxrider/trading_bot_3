@@ -8,8 +8,8 @@ Four checks, none with a list of charts or lines to maintain:
    laid out and hovered line by line: each curve, bar series and reference line in any view box,
    however it was added. There the tooltip must have a heading (the date or category) and exactly
    one ``name: value`` row for that line, with a descriptive name no other line of the chart has
-   and a value. An unnamed line, a line that can't be hovered (drawn at a single x, out of view, a
-   level with no data to list it with), a drawn item the tooltip can't read, a chart the check
+   and a value. An unnamed line, a line that can't be hovered (out of view, a level with no data
+   to list it with), a drawn item the tooltip can't read, a chart the check
    can't name, or tooltips switched off fail the test that drew it. A chart the test closes or
    deletes is checked as that happens; one destroyed without notice fails as such.
 2. Every chart is drawn by some test (:func:`verdict`): the charts are found in the GUI source
@@ -180,8 +180,8 @@ def _curve_x(item, box, x0: float, x1: float) -> float | str | None:
     if not len(xs):
         return None
     lo, hi = float(xs.min()), float(xs.max())
-    if hi - lo < box.viewPixelSize()[0]:
-        return "is drawn at a single x, so it can't be hovered"
+    if hi - lo < box.viewPixelSize()[0]:  # a step line's riser, one point: hovered at its x
+        return lo if x0 <= lo <= x1 else OUT_OF_VIEW
     lo, hi = max(lo, x0), min(hi, x1)
     return (lo + hi) / 2 if lo <= hi else OUT_OF_VIEW
 

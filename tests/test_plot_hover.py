@@ -202,17 +202,14 @@ def test_a_checked_line_records_the_source_line_that_drew_it(zplot):
     assert chart_tips.SITES - before == {"pairs.py:1"}
 
 
-def test_the_check_fails_a_curve_drawn_at_a_single_x_without_hovering_it(zplot, monkeypatch):
-    calls = []
-    monkeypatch.setattr(chart_tips, "_hover", lambda *a: calls.append(a) or "")
+def test_the_check_hovers_a_curve_drawn_at_a_single_x_at_that_x(zplot):
     day = _days(30)[10]
-    zplot.plot([day, day, day], [0.0, 1.0, 2.0], name="z-score")  # a step line's single corner
-    expected = ["PairView.zplot: 'z-score' is drawn at a single x, so it can't be hovered"]
-    assert chart_tips.check_view(zplot) == expected
-    assert calls == []  # decided without a hover, so no rounding can flip it
+    zplot.plot([day, day, day], [0.0, 1.0, 2.0], name="z-score")  # a step line's single riser
+    assert chart_tips.check_view(zplot) == []
+    assert "z-score" in chart_tips.CHECKED["PairView.zplot"]
     zplot.clear()
     zplot.plot([day], [1.0], name="z-score")  # one point
-    assert chart_tips.check_view(zplot) == expected
+    assert chart_tips.check_view(zplot) == []
 
 
 def test_the_check_fails_a_curve_the_chart_never_shows(zplot):
@@ -747,6 +744,57 @@ def test_the_tooltip_follows_the_cursor_and_hides_off_the_data(qapp):
     move(7)
     QTest.qWait(400)  # the tooltip fades out
     assert not QToolTip.isVisible()
+    w.close()
+
+
+def _at(w, x: float, y: float, px: float = 0.0) -> QPoint:
+    """Viewport point of (x, y), ``px`` pixels to the right."""
+    vb = w.getPlotItem().vb
+    return w.mapFromScene(vb.mapViewToScene(QPointF(x, y))) + QPoint(round(px), 0)
+
+
+def test_a_line_drawn_at_a_single_x_is_named_within_a_few_pixels(qapp):
+    w = _plot(qapp)
+    w.plot([5.0, 5.0, 5.0], [0.0, 3.0, 3.0], name="bids, total size")  # a book with one bid level
+    w.setXRange(0, 10, padding=0)
+    w.setYRange(0, 4, padding=0)
+    qapp.processEvents()
+    for px in (0, -4, 4):
+        assert "bids, total size: 3" in _hover(w, _at(w, 5, 2, px)), px  # the amount, not the 0
+    assert _hover(w, _at(w, 5, 2, 20)) == ""  # well off it
+    w.clear()
+    w.plot([5.0], [2.0], name="one point")
+    qapp.processEvents()
+    assert "one point: 2" in _hover(w, _at(w, 5, 2, 3))
+    w.close()
+
+
+def test_a_curve_drawn_right_to_left_reaches_half_a_step_past_both_ends(qapp):
+    w = _plot(qapp)
+    w.plot([4.0, 3.0, 2.0, 1.0, 0.0], [40.0, 30.0, 20.0, 10.0, 0.0], name="falling")
+    w.setXRange(-2, 6, padding=0)
+    w.setYRange(0, 50, padding=0)
+    qapp.processEvents()
+    assert "falling: 40" in _hover(w, _at(w, 4.4, 20))
+    assert "falling: 0" in _hover(w, _at(w, -0.4, 20))
+    assert _hover(w, _at(w, 4.7, 20)) == "" and _hover(w, _at(w, -0.7, 20)) == ""
+    w.close()
+
+
+def test_a_step_line_shows_what_it_holds_on_each_side_of_a_riser(qapp):
+    from tradebot.gui.depth import outward
+
+    w = _plot(qapp)
+    prices = np.array([100.0, 99.0, 98.0])  # bids, from the best one outward (falling)
+    x, y = outward(prices, np.array([1.0, 3.0, 6.0]), 97.0)
+    w.plot(x, y, name="bids")
+    w.setXRange(96, 101, padding=0)
+    w.setYRange(0, 7, padding=0)
+    qapp.processEvents()
+    # 1 is held from 100 down to 99, 3 from 99 down to 98: just either side of the riser at 99
+    assert "bids: 1" in _hover(w, _at(w, 99.05, 2))
+    assert "bids: 3" in _hover(w, _at(w, 98.95, 2))
+    assert "bids: 1" in _hover(w, _at(w, 99.95, 2))  # inside the best bid, not the 0 it starts at
     w.close()
 
 

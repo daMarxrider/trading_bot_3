@@ -117,7 +117,10 @@ def _hit(item, x: float, box: pg.ViewBox):
         if _is_vertical(item) and abs(item.value() - x) <= near:
             return item.value(), name_of(item), "x", item.value()
         return None
-    hit = (_curve_at if isinstance(item, pg.PlotDataItem) else _bar_at)(item, x)
+    if isinstance(item, pg.PlotDataItem):
+        hit = _curve_at(item, x, NEAR * box.viewPixelSize()[0])
+    else:
+        hit = _bar_at(item, x)
     if hit is None:
         return None
     at, y, name = hit
@@ -139,8 +142,14 @@ def _is_vertical(line: pg.InfiniteLine) -> bool:
     return line.angle % 180 == 90
 
 
-def _curve_at(item: pg.PlotDataItem, x: float):
-    """The curve's point nearest ``x``, in view coordinates, if ``x`` is within the curve's span."""
+def _curve_at(item: pg.PlotDataItem, x: float, near: float = 0.0):
+    """The curve's point nearest ``x``, in view coordinates, if ``x`` is within the curve's span:
+    half its usual spacing beyond each end, or ``near`` (a few pixels, in view units) for a curve
+    drawn at a single x (a step line's riser, one point), in either direction of drawing.
+
+    Points sharing the nearest x (a step line's riser) give the one whose horizontal run goes
+    towards ``x``: the value the curve holds there; at a riser on its own (no run), the last one
+    drawn."""
     xs, ys = item.getData()
     if xs is None or len(xs) == 0:
         return None
@@ -149,11 +158,27 @@ def _curve_at(item: pg.PlotDataItem, x: float):
     if not finite.any():
         return None
     xs, ys = xs[finite], ys[finite]
-    step = float(np.median(np.diff(xs))) if len(xs) > 1 else 0.0
-    if x < xs.min() - step / 2 or x > xs.max() + step / 2:
+    gaps = np.abs(np.diff(xs))
+    gaps = gaps[gaps > 0]
+    reach = float(np.median(gaps)) / 2 if len(gaps) else near
+    if x < xs.min() - reach or x > xs.max() + reach:
         return None
-    i = int(np.argmin(np.abs(xs - x)))
+    i = _nearest(xs, x)
     return float(xs[i]), float(ys[i]), name_of(item)
+
+
+def _nearest(xs: np.ndarray, x: float) -> int:
+    """The index of the point nearest ``x``; of points sharing that x, see :func:`_curve_at`."""
+    dist = np.abs(xs - x)
+    tied = np.flatnonzero(dist == dist.min())
+    if len(tied) == 1:
+        return int(tied[0])
+    at, side = xs[tied[0]], np.sign(x - xs[tied[0]])
+    for i in tied:
+        for j in (i - 1, i + 1):
+            if 0 <= j < len(xs) and xs[j] != at and np.sign(xs[j] - at) == side:
+                return int(i)
+    return int(tied[-1])
 
 
 def _bar_at(item: pg.BarGraphItem, x: float):
