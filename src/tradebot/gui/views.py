@@ -2419,6 +2419,7 @@ class BacktestView(QWidget):
             curve = self.plot.plot(x, self._ty(y), pen=pen, name=name)
             if name.startswith(f"{SIMULATED} "):
                 curve.hover_group = SIMULATED
+                self.plot.getPlotItem().legend.removeItem(curve)  # the band and backtest stand for them
 
     def _ty(self, values):
         """Value -> the plot's view y: log10(value) on the log scale."""

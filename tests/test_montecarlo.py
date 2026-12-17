@@ -88,7 +88,7 @@ def test_lab_fan(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QApplication
 
     from tradebot.gui.theme import ThemeManager
-    from tradebot.gui.views import BacktestView
+    from tradebot.gui.views import SIMULATED, BacktestView
 
     class Engine:
         def get_ohlc(self, symbol, tf, start=None, end=None, bars=None):
@@ -106,6 +106,8 @@ def test_lab_fan(tmp_path, monkeypatch):
         app.processEvents()
         assert len(view.plot.getPlotItem().listDataItems()) > 10
         assert "probability" in view.metrics.df.columns
+        legend = [label.text for _, label in view.plot.getPlotItem().legend.items]
+        assert not any(SIMULATED in t for t in legend) and "backtest" in legend  # not 60 legend rows
         # hovering one of the faint runs lists it with the band and the backtest, not all 60
         from PyQt6.QtCore import QPointF
 
