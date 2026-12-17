@@ -2355,7 +2355,7 @@ class BacktestView(QWidget):
         self.underwater.clear()
         x = epoch_seconds(dd.index)
         y = dd.to_numpy(dtype=float) * 100
-        self.underwater.plot(x, y, pen=pg.mkPen(qcolor(t.series[0]), width=1), fillLevel=0,
+        self.underwater.plot(x, y, pen=pg.mkPen(qcolor(t.series[0]), width=1), fillLevel=0, name="drawdown",
                              brush=pg.mkBrush(QColor(214, 69, 65, 110)))
         self.underwater.setLabel("left", "drawdown %")
         self.underwater.getPlotItem().hover_suffix = " %"

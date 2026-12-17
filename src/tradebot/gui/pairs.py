@@ -152,15 +152,17 @@ class PairView(QWidget):
         self.prices_fit.set_data(x, indexed)
         roll = kalman_pair(ca, cb) if method == "kalman" else rolling_pair(ca, cb, window)
         z = roll.zscore.reindex(ca.index).to_numpy(dtype=float)
-        self.zplot.plot(x, z, pen=pg.mkPen(qcolor(t.accent), width=2))
+        self.zplot.plot(x, z, pen=pg.mkPen(qcolor(t.accent), width=2), name="z-score")
         self.z_fit.set_data(x, [z])
         exit, stop, horizon = self.exit.value(), self.stop.value(), self.horizon.value()
         style = pg.QtCore.Qt.PenStyle
-        levels = [(0, t.muted, style.DashLine), (2, t.down, style.DashLine), (-2, t.up, style.DashLine)]  # the entries
-        levels += [(v, t.muted, style.DotLine) for v in (exit, -exit)] \
-            + [(v, t.muted, style.DashDotLine) for v in (stop, -stop)]
-        for level, color, style in levels:
-            self.zplot.addItem(pg.InfiniteLine(level, angle=0, pen=pg.mkPen(qcolor(color), width=1, style=style)))
+        levels = [(0, t.muted, style.DashLine, "mean"), (2, t.down, style.DashLine, "short entry"),
+                  (-2, t.up, style.DashLine, "long entry")]
+        levels += [(exit, t.muted, style.DotLine, "short exit"), (-exit, t.muted, style.DotLine, "long exit"),
+                   (stop, t.muted, style.DashDotLine, "short stop"), (-stop, t.muted, style.DashDotLine, "long stop")]
+        for level, color, style, name in levels:
+            self.zplot.addItem(pg.InfiniteLine(level, angle=0, name=name,
+                                               pen=pg.mkPen(qcolor(color), width=1, style=style)))
         chance_text = []
         if exit < stop:
             rev = reversion(roll.zscore, horizon, exit, stop, 2 * window).reindex(ca.index)

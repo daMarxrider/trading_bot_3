@@ -25,8 +25,10 @@ from PyQt6.QtWidgets import QApplication, QToolTip
 
 TIPS_OFF = "plotTipsOff"  #: a view property: the chart has a hover readout of its own
 
-#: graphics items that carry data the tooltip reads; the rest (lines, labels, regions) only decorate
-DATA_ITEMS = (pg.PlotDataItem, pg.BarGraphItem)
+#: graphics items the tooltip names and reads: curves, bars and reference lines (an entry level,
+#: the mid price); the rest (labels, shaded regions) only decorate
+DATA_ITEMS = (pg.PlotDataItem, pg.BarGraphItem, pg.InfiniteLine)
+NEAR = 6  #: pixels from a vertical reference line within which the tooltip names it
 
 
 def view_of(widget) -> pg.GraphicsView | None:
@@ -43,48 +45,98 @@ def covered(view: pg.GraphicsView) -> bool:
 
 def tip_text(view: pg.GraphicsView, scene_pos: QPointF) -> str:
     """The tooltip at ``scene_pos``: rich text, or "" when the cursor isn't over data."""
-    blocks = []
-    for plot in _plots_at(view, scene_pos):
-        point = plot.vb.mapSceneToView(scene_pos)
-        custom = getattr(plot, "hover_text", None)
-        text = custom(point) if custom is not None else _describe(plot, point)
-        if text:
-            blocks.append(text)
+    texts = (_box_text(view, box, scene_pos) for box in boxes_at(view, scene_pos))
+    blocks = [b for b in texts if b]
     if not blocks:
         return ""
     own = view.toolTip().removeprefix("<qt>").removesuffix("</qt>")
-    body = "<br><br>".join(blocks)
+    body = "<br><br>".join(dict.fromkeys(blocks))
     return f"<qt>{body}<br><br>{own}</qt>" if own else f"<qt>{body}</qt>"
 
 
-def _plots_at(view, scene_pos) -> list[pg.PlotItem]:
-    plots = [i for i in view.scene().items() if isinstance(i, pg.PlotItem) and i.isVisible()]
-    return [p for p in plots if p.vb.sceneBoundingRect().contains(scene_pos)]
+def boxes_at(view: pg.GraphicsView, scene_pos: QPointF) -> list[pg.ViewBox]:
+    """Every view box under ``scene_pos``: a plot's own, and any overlaid on it (e.g. volume)."""
+    return [i for i in view.scene().items() if isinstance(i, pg.ViewBox) and i.isVisible()
+            and i.sceneBoundingRect().contains(scene_pos)]
 
 
-def _describe(plot: pg.PlotItem, point: QPointF) -> str:
-    """``x`` in bold, then a ``name: value`` line per curve and bar at that x."""
-    head, rows = None, []
-    suffix = getattr(plot, "hover_suffix", "")
-    for item in plot.items:
-        if not item.isVisible():
-            continue
-        if isinstance(item, pg.PlotDataItem):
-            hit = _curve_at(item, point.x())
-        elif isinstance(item, pg.BarGraphItem):
-            hit = _bar_at(item, point.x())
-        else:
-            continue
+def plot_of(view: pg.GraphicsView, box: pg.ViewBox) -> pg.PlotItem | None:
+    """The plot whose axes label ``box``: its own, or for an overlaid box the plot beneath it."""
+    plots = [i for i in view.scene().items() if isinstance(i, pg.PlotItem)]
+    own = [p for p in plots if p.vb is box]
+    if own:
+        return own[0]
+    rect = box.sceneBoundingRect()
+    under = [p for p in plots if p.vb.sceneBoundingRect().intersects(rect)]
+    return under[0] if under else None
+
+
+def data_items(box: pg.ViewBox) -> list:
+    """The visible items in ``box`` that carry data the tooltip reads."""
+    return [i for i in box.addedItems if isinstance(i, DATA_ITEMS) and i.isVisible()]
+
+
+def _box_text(view, box: pg.ViewBox, scene_pos: QPointF) -> str:
+    """The date or category in bold, then a ``name: value`` line per curve, bar and reference
+    line at the cursor's x; "" when no curve, bar or vertical line is there."""
+    plot = plot_of(view, box)
+    point = box.mapSceneToView(scene_pos)
+    own_axes = plot is not None and plot.vb is box
+    if own_axes and getattr(plot, "hover_text", None) is not None:
+        return plot.hover_text(point)
+    suffix = getattr(plot, "hover_suffix", "") if own_axes else ""
+    head, rows, levels = None, [], []
+    for item in data_items(box):
+        hit = _hit(item, point.x(), box)
         if hit is None:
             continue
-        x, y, name = hit
-        if head is None:
-            head = _x_label(plot, x)
-        value = _y_label(plot, y) + suffix
-        rows.append(f"{escape(name)}: {value}" if name else value)
+        at, name, axis, value = hit
+        if axis == "x":
+            text = _x_label(plot, value) if plot is not None else f"{value:,.6g}"
+        else:
+            text = (_y_label(plot, value) if own_axes else f"{value:,.6g}") + suffix
+        line = f"{escape(name)}: {text}" if name else text
+        if at is None:  # a horizontal level: listed with the data, never on its own
+            levels.append(line)
+            continue
+        if head is None and plot is not None:
+            head = _x_label(plot, at)
+        rows.append(line)
     if not rows:
         return ""
+    rows += levels
     return "<br>".join([f"<b>{escape(head)}</b>", *rows]) if head else "<br>".join(rows)
+
+
+def _hit(item, x: float, box: pg.ViewBox):
+    """``(x of the hit or None, name, "x" or "y", value)`` for ``item`` at ``x``, or None."""
+    if isinstance(item, pg.InfiniteLine):
+        if _is_horizontal(item):
+            return None, name_of(item), "y", item.value()
+        near = NEAR * box.viewPixelSize()[0]
+        if _is_vertical(item) and abs(item.value() - x) <= near:
+            return item.value(), name_of(item), "x", item.value()
+        return None
+    hit = (_curve_at if isinstance(item, pg.PlotDataItem) else _bar_at)(item, x)
+    if hit is None:
+        return None
+    at, y, name = hit
+    return at, name, "y", y
+
+
+def name_of(item) -> str:
+    """What the tooltip calls a curve, a bar series or a reference line."""
+    if isinstance(item, pg.PlotDataItem | pg.InfiniteLine):
+        return item.name() or ""
+    return str(item.opts.get("name") or "")
+
+
+def _is_horizontal(line: pg.InfiniteLine) -> bool:
+    return line.angle % 180 == 0
+
+
+def _is_vertical(line: pg.InfiniteLine) -> bool:
+    return line.angle % 180 == 90
 
 
 def _curve_at(item: pg.PlotDataItem, x: float):
@@ -101,7 +153,7 @@ def _curve_at(item: pg.PlotDataItem, x: float):
     if x < xs.min() - step / 2 or x > xs.max() + step / 2:
         return None
     i = int(np.argmin(np.abs(xs - x)))
-    return float(xs[i]), float(ys[i]), item.name() or ""
+    return float(xs[i]), float(ys[i]), name_of(item)
 
 
 def _bar_at(item: pg.BarGraphItem, x: float):
@@ -127,7 +179,7 @@ def _bar_at(item: pg.BarGraphItem, x: float):
     if len(inside) == 0:
         return None
     i = int(inside[0])
-    return float((x0[i] + x1[i]) / 2), float(arr("height")[i]), str(o.get("name") or "")
+    return float((x0[i] + x1[i]) / 2), float(arr("height")[i]), name_of(item)
 
 
 def _x_label(plot: pg.PlotItem, x: float) -> str:
