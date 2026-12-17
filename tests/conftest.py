@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 import gc
+import importlib.util
 import os
+from pathlib import Path
 
 # Forced, not setdefault: a shell that exports QT_QPA_PLATFORM (a Wayland session does) would
 # make the GUI tests open real windows, and the compositor's "application not responding"
@@ -24,6 +26,10 @@ import pytest
 # be a worker's first). Import it here, on the real platform.
 import yfinance  # noqa: E402, F401
 
+from tests import chart_tips  # noqa: E402
+
+_HAS_PYQTGRAPH = all(importlib.util.find_spec(m) for m in ("PyQt6", "pyqtgraph"))
+
 
 def pytest_addoption(parser):
     parser.addoption("--slow", action="store_true", help="also run the tests marked slow (minutes long)")
@@ -33,7 +39,86 @@ def pytest_addoption(parser):
                      help="also run the contract tests of the real lookup sources (online)")
 
 
-def pytest_sessionfinish(session):
+def _chart_tips_state() -> dict:
+    """What this process saw of the chart tooltips (:mod:`tests.chart_tips`)."""
+    return {"checked": sorted(chart_tips.CHECKED), "sites": sorted(chart_tips.SITES)}
+
+
+_worker_states: list[dict] = []  #: the same from each pytest-xdist worker, on the controller
+_workers: list[str] = []  #: the pytest-xdist workers that started
+_collected: set[str] = set()  #: the test ids collected (by the workers, with pytest-xdist)
+_ran: set[str] = set()  #: the test ids that reported a result
+_skipped_files: set[str] = set()  #: test files whose collection was skipped as a whole
+
+
+def _file_of(nodeid: str) -> str:
+    return Path(nodeid.split("::")[0]).name
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodeready(node):
+    _workers.append(node.gateway.id)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    state = getattr(node, "workeroutput", {}).get("chart_tips")
+    if state:
+        _worker_states.append(state)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_node_collection_finished(node, ids):
+    _collected.update(ids)
+
+
+def pytest_runtest_logreport(report):
+    _ran.add(report.nodeid)
+
+
+def pytest_collectreport(report):
+    if report.skipped and report.nodeid:
+        _skipped_files.add(_file_of(report.nodeid))
+
+
+def _require_every_chart_checked(session, exitstatus):
+    """On a full run, every chart and every line-drawing call in the GUI source must have been
+    drawn with data by some test and passed the tooltip check (:mod:`tests.chart_tips`); a run
+    that leaves tests out (selected, stopped early, collect only) can't know, and says nothing;
+    nor can one without the GUI installed."""
+    if not _HAS_PYQTGRAPH:
+        return
+    collected = _collected if _workers else {item.nodeid for item in session.items}
+    run = chart_tips.Run(
+        option=session.config.option, exitstatus=exitstatus,
+        every_file={p.name for p in Path(__file__).parent.glob("test_*.py")},
+        collected=collected, ran=_ran, files={_file_of(i) for i in collected} | _skipped_files,
+        workers=len(_workers), states=len(_worker_states))
+    if chart_tips.partial_reason(run):
+        return
+    states = _worker_states if _workers else [_chart_tips_state()]
+    known, unnamed = chart_tips.source_charts()
+    sites = chart_tips.line_sites()
+    missing = chart_tips.verdict(states, known, sites, unnamed)
+    writer = session.config.get_terminal_writer()
+    if missing:
+        writer.line("\nChart tooltips unchecked: no test drew these with data (add a test that "
+                    "does):\n  " + "\n  ".join(missing), red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    else:
+        writer.line(f"\nChart tooltips: all {len(known)} charts and {len(sites)} line-drawing "
+                    "calls verified", green=True)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if hasattr(session.config, "workeroutput"):  # an xdist worker: the controller decides
+        session.config.workeroutput["chart_tips"] = _chart_tips_state()
+    else:
+        _require_every_chart_checked(session, exitstatus)
+    _wait_for_background_work()
+
+
+def _wait_for_background_work():
     """Let background work that GUI tests started (``run_async`` on Qt's global thread pool) finish before Python
     shuts down; a task still running then emits on a signal object that is already gone, which once printed
     "wrapped C/C++ object of type _Signals has been deleted" at the end of a pytest-xdist worker (#361)."""
@@ -124,6 +209,30 @@ def _collect_garbage_between_gui_tests(request):
         gc.enable()
         gc.collect()
         _flush_deferred_deletes(request.module)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _record_chart_sites():
+    """Tag every chart and line from the start of the session with the GUI call that made it, and
+    let :class:`tests.chart_tips.Watch` see what is drawn (:func:`tests.chart_tips.record_sites`)."""
+    if _HAS_PYQTGRAPH:
+        chart_tips.record_sites()
+
+
+@pytest.fixture(autouse=True)
+def _chart_tooltips(_record_chart_sites, _collect_garbage_between_gui_tests):
+    """Every app chart a test created or changed must give each of its lines a descriptive tooltip
+    entry, on the data the test drew (:mod:`tests.chart_tips`). It asks for the garbage fixture, so
+    it ends before that one destroys the test's widgets; a chart the test (or one of its fixtures)
+    closes or deletes is checked as that happens (:class:`tests.chart_tips.Watch`)."""
+    if not _HAS_PYQTGRAPH:
+        yield
+        return
+    watch = chart_tips.Watch().start()
+    yield
+    problems = watch.finish()
+    if problems:
+        pytest.fail("chart tooltips:\n" + "\n".join(problems), pytrace=False)
 
 
 @pytest.fixture(autouse=True, scope="session")

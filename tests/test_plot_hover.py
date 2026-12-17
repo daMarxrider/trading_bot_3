@@ -3,8 +3,6 @@
 """Hover tooltips on every chart: the values under the cursor, without code per chart."""
 
 import os
-import re
-from pathlib import Path
 
 import pytest
 
@@ -18,17 +16,12 @@ from PyQt6.QtGui import QHelpEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QToolTip
 
+from tests import chart_tips
 from tradebot.config import Settings
 from tradebot.gui import app as gui
 from tradebot.gui import plot_hover
 from tradebot.gui.chart import ChartView, PlotAutoFit
 from tradebot.gui.theme import ThemeManager
-
-GUI_SRC = Path(gui.__file__).parent
-
-#: pyqtgraph items that only decorate a chart (lines, labels, regions, handles): nothing to read
-DECORATIONS = {"InfiniteLine", "InfLineLabel", "TextItem", "LabelItem", "LinearRegionItem",
-               "LineSegmentROI", "RectROI"}
 
 
 @pytest.fixture(scope="module")
@@ -72,66 +65,591 @@ def _days(n: int) -> np.ndarray:
     return pd.date_range("2025-01-01", periods=n, freq="D").as_unit("ns").asi8 / 1e9
 
 
-# --- every chart in the app, found by walking the window --------------------------------------
+# --- every chart in the app ------------------------------------------------------------------
 
 
-def test_every_chart_in_the_app_shows_a_tooltip_on_hover(qapp, tmp_path, monkeypatch):
-    """Walks every pyqtgraph view the main window builds, so a chart added later is covered without
-    touching this test. Each one either shows the values of a curve under the cursor, or is the
-    chart page's canvas, whose crosshair readout does that job."""
+def test_the_main_window_turns_on_chart_tooltips(qapp, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(plot_hover, "install", lambda *a: calls.append(a))
     monkeypatch.setattr(ChartView, "load", lambda self: None)
     monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     win = gui.MainWindow(ThemeManager(user_dir=tmp_path / "themes"), "graphite",
                          Settings(tmp_path / "s.json"))
     try:
-        win.show()
-        qapp.processEvents()
-        canvases = {id(c.canvas) for c in win.findChildren(ChartView)}
-        views = win.findChildren(pg.GraphicsView)
-        assert len(views) >= 10  # the walk found the app's charts, not an empty window
-        checked = 0
-        for view in views:
-            if not plot_hover.covered(view):
-                assert id(view) in canvases, f"{view!r} turned its tooltips off"
-                continue
-            if view.width() < 100 or view.height() < 100:
-                view.resize(500, 300)  # a page that isn't shown yet has no size
-                qapp.processEvents()
-            plots = [i for i in view.scene().items() if isinstance(i, pg.PlotItem)]
-            for plot in plots:
-                if not plot.isVisible() or getattr(plot, "hover_text", None) is not None:
-                    continue
-                (x0, x1), (y0, y1) = plot.vb.viewRange()
-                probe = pg.PlotDataItem(np.linspace(x0, x1, 50), np.full(50, (y0 + y1) / 2),
-                                        name="probe")
-                plot.addItem(probe)
-                try:
-                    text = _hover(view, _centre(view, plot))
-                    owner = type(view.parent()).__name__ if view.parent() else "?"
-                    assert "probe" in text, f"no tooltip on a chart in {owner}"
-                    checked += 1
-                finally:
-                    plot.removeItem(probe)
-        assert checked >= 10
+        assert calls, "MainWindow never calls plot_hover.install()"
     finally:
-        QToolTip.hideText()
         win.close()
         win.deleteLater()
 
 
-def test_every_kind_of_chart_item_the_app_draws_is_read_or_only_decorates():
-    """Scans the GUI's source for every pyqtgraph item it creates. A kind the tooltip can't read
-    fails here until plot_hover learns it, it's listed as decoration, or its file gives its charts
-    a ``hover_text`` of their own (or turns tooltips off for a readout of their own)."""
-    read = {cls.__name__ for cls in plot_hover.DATA_ITEMS}
-    for path in sorted(GUI_SRC.rglob("*.py")):
-        source = path.read_text()
-        handled = "hover_text" in source or "TIPS_OFF" in source
-        for name in set(re.findall(r"\bpg\.(\w+Item|\w+ROI|InfLineLabel|InfiniteLine)\(", source)):
-            if name in read or name in DECORATIONS or "Axis" in name:
-                continue
-            assert handled, f"{path.name} draws pg.{name}, which the hover tooltip can't read"
+def test_the_source_scan_finds_every_chart_the_main_window_builds(qapp, tmp_path, monkeypatch):
+    """The full-run verdict requires each chart from the source scan (chart_tips.source_charts)
+    to be drawn and checked; this proves the scan misses none of the charts a real window has."""
+    monkeypatch.setattr(ChartView, "load", lambda self: None)
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    win = gui.MainWindow(ThemeManager(user_dir=tmp_path / "themes"), "graphite",
+                         Settings(tmp_path / "s.json"))
+    try:
+        walked = set(chart_tips.app_charts(win))
+        assert len(walked) >= 10, sorted(walked)  # found the app's charts, not an empty window
+        known, unnamed = chart_tips.source_charts()
+        assert unnamed == []
+        assert walked - chart_tips.ALLOWED_OFF <= known, sorted(walked - known)
+        for view in win.findChildren(pg.GraphicsView):
+            key = chart_tips.chart_key(view)
+            assert plot_hover.covered(view) or key in chart_tips.ALLOWED_OFF, f"{key}: tips off"
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+@pytest.fixture
+def zplot(qapp, tmp_path):
+    """An app chart (Pairs' z-score) to break on purpose; its result isn't counted as checked."""
+    from tradebot.gui.pairs import PairView
+
+    before, sites = dict(chart_tips.CHECKED), set(chart_tips.SITES)
+    view = PairView(None, ThemeManager(user_dir=tmp_path), [])
+    view.zplot.resize(600, 400)
+    days = _days(30)
+    view.zplot.setXRange(days[0], days[-1], padding=0)  # as the page's auto-fit does with data
+    yield view.zplot
+    view.zplot.clear()  # leaves nothing for the check after this test
+    view.zplot.setProperty(plot_hover.TIPS_OFF, None)
+    chart_tips.CHECKED.clear()
+    chart_tips.CHECKED.update(before)
+    chart_tips.SITES.clear()
+    chart_tips.SITES.update(sites)
+    view.deleteLater()
+
+
+def test_the_check_passes_a_chart_whose_every_line_is_named(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.addItem(pg.InfiniteLine(2, angle=0, name="short entry"))
+    zplot.addItem(pg.InfiniteLine(_days(30)[5], angle=90, name="event"))
+    assert chart_tips.check_view(zplot) == []
+    assert chart_tips.CHECKED["PairView.zplot"] == {"z-score", "short entry", "event"}
+
+
+def test_the_check_fails_an_unnamed_curve(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30))
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: a PlotDataItem is called '', which doesn't say which line a value "
+        "belongs to"]
+
+
+def test_the_check_fails_an_unnamed_reference_line(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.addItem(pg.InfiniteLine(2, angle=0))
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: a InfiniteLine is called '', which doesn't say which line a value "
+        "belongs to"]
+
+
+@pytest.mark.parametrize("name", ["x", "1", "--", "PlotDataItem"])
+def test_the_check_fails_a_name_that_doesnt_describe_the_line(zplot, name):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name=name)
+    assert chart_tips.check_view(zplot) == [
+        f"PairView.zplot: a PlotDataItem is called {name!r}, which doesn't say which line a value "
+        "belongs to"]
+
+
+def test_the_check_fails_two_lines_under_one_name(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.plot(_days(30), np.linspace(2, -2, 30), name="z-score")
+    problems = chart_tips.check_view(zplot)
+    assert "PairView.zplot: more than one line is called 'z-score'" in problems
+    assert any("shows it 2 times, not once" in p for p in problems)
+
+
+def test_the_check_fails_an_item_the_tooltip_cant_read(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.addItem(pg.ScatterPlotItem(_days(30), np.zeros(30)))
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: draws a ScatterPlotItem, which the tooltip can't read; teach "
+        "gui/plot_hover.py to read it"]
+
+
+def test_the_check_fails_a_chart_with_tooltips_off(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.setProperty(plot_hover.TIPS_OFF, True)
+    assert chart_tips.check_view(zplot) == ["PairView.zplot has its tooltips switched off"]
+
+
+def test_a_tests_own_chart_inside_an_app_widget_is_not_checked(zplot):
+    holder = zplot.parent()
+    own = pg.PlotWidget(holder)  # made here, not by the GUI: no name, no attribute, still fine
+    own.plot([0.0, 1.0], [1.0, 2.0])
+    assert chart_tips.check_view(own) == []
+    assert own not in [*chart_tips._live_views()]
+    assert zplot in chart_tips._live_views()  # the page's own chart still is
+    own.deleteLater()
+
+
+def test_an_empty_chart_is_not_counted_as_checked(zplot):
+    assert chart_tips.check_view(zplot) == []
+    assert "PairView.zplot" not in chart_tips.CHECKED
+
+
+def test_a_checked_line_records_the_source_line_that_drew_it(zplot):
+    before = set(chart_tips.SITES)
+    item = pg.PlotDataItem(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    item._tip_site = "pairs.py:1"  # as record_sites tags a line made in the GUI
+    zplot.addItem(item)
+    assert chart_tips.check_view(zplot) == []
+    assert chart_tips.SITES - before == {"pairs.py:1"}
+
+
+def test_the_check_fails_a_curve_drawn_at_a_single_x_without_hovering_it(zplot, monkeypatch):
+    calls = []
+    monkeypatch.setattr(chart_tips, "_hover", lambda *a: calls.append(a) or "")
+    day = _days(30)[10]
+    zplot.plot([day, day, day], [0.0, 1.0, 2.0], name="z-score")  # a step line's single corner
+    expected = ["PairView.zplot: 'z-score' is drawn at a single x, so it can't be hovered"]
+    assert chart_tips.check_view(zplot) == expected
+    assert calls == []  # decided without a hover, so no rounding can flip it
+    zplot.clear()
+    zplot.plot([day], [1.0], name="z-score")  # one point
+    assert chart_tips.check_view(zplot) == expected
+
+
+def test_the_check_fails_a_curve_the_chart_never_shows(zplot):
+    days = _days(90)
+    zplot.setLimits(xMax=days[29])  # the chart can't be moved past the 30th day
+    zplot.plot(days[60:], np.linspace(-2, 2, 30), name="z-score")
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: 'z-score' is not in view, so it can't be hovered"]
+
+
+def test_a_curve_zoomed_out_of_view_is_checked_on_the_fitted_chart(zplot):
+    days = _days(90)
+    zplot.plot(days[:30], np.linspace(-2, 2, 30), name="z-score")
+    zplot.plot(days[60:], np.linspace(2, -2, 30), name="spread")  # beyond the shown 30 days
+    box = zplot.getPlotItem().vb
+    chart_tips._lay_out(zplot)  # the range as the check finds it, laid out
+    shown = [list(r) for r in box.state["targetRange"]]
+    assert chart_tips.check_view(zplot) == []
+    assert chart_tips.CHECKED["PairView.zplot"] >= {"z-score", "spread"}
+    assert [list(r) for r in box.state["targetRange"]] == shown  # and back to the zoom it had
+
+
+def test_the_check_fails_a_level_with_nothing_to_list_it_with(zplot):
+    zplot.addItem(pg.InfiniteLine(2, angle=0, name="short entry"))
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: the level 'short entry' has nothing to list it with: no curve or bar of "
+        "its plot has data"]
+    zplot.plot(_days(30), np.full(30, np.nan), name="z-score")  # a curve without data: the same
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: the level 'short entry' has nothing to list it with: no curve or bar of "
+        "its plot has data"]
+    zplot.clear()
+    days = _days(90)
+    zplot.setLimits(xMax=days[29])
+    zplot.addItem(pg.InfiniteLine(2, angle=0, name="short entry"))
+    zplot.plot(days[60:], np.linspace(-2, 2, 30), name="z-score")  # data, but never in view
+    assert sorted(chart_tips.check_view(zplot)) == [
+        "PairView.zplot: 'z-score' is not in view, so it can't be hovered",
+        "PairView.zplot: the level 'short entry' has nothing to list it with: no curve or bar of "
+        "its plot is in view"]
+
+
+def test_refitting_a_linked_chart_for_the_check_leaves_it_and_its_partners_as_they_were(zplot):
+    view = zplot.parent()
+    while not hasattr(view, "prices"):
+        view = view.parent()
+    boxes = [p.getPlotItem().vb for p in (view.prices, view.zplot, view.chance)]
+    assert boxes[1].linkedView(0) is boxes[0]  # the page ties the z-score to the prices' time
+    days = _days(90)
+    zplot.plot(days[:30], np.linspace(-2, 2, 30), name="z-score")
+    zplot.plot(days[60:], np.linspace(2, -2, 30), name="spread")  # past the zoom: a refit
+    view.prices.setXRange(days[5], days[10], padding=0)  # zoomed in, as a user would
+    for plot in (view.prices, view.zplot, view.chance):
+        chart_tips._lay_out(plot)
+    shown = [b.viewRange() for b in boxes]
+    links = [(b.linkedView(0), b.linkedView(1)) for b in boxes]
+    assert chart_tips.check_view(zplot) == []
+    assert chart_tips.CHECKED["PairView.zplot"] >= {"z-score", "spread"}
+    assert [(b.linkedView(0), b.linkedView(1)) for b in boxes] == links
+    assert [b.viewRange() for b in boxes] == shown
+    view.prices.setXRange(days[1], days[3], padding=0)
+    span = days[3] - days[1]  # still follows (by pixels: the plots differ a little in width)
+    assert boxes[1].viewRange()[0] == pytest.approx(boxes[0].viewRange()[0], abs=span / 4)
+
+
+def test_a_name_that_is_also_a_pyqtgraph_function_is_descriptive(zplot):
+    assert hasattr(pg, "exit") and chart_tips.descriptive("exit")
+    assert not chart_tips.descriptive("PlotDataItem")  # a pyqtgraph class
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    zplot.addItem(pg.InfiniteLine(0.5, angle=0, name="exit"))
+    assert chart_tips.check_view(zplot) == []
+
+
+def test_the_check_fails_a_row_without_a_value(zplot, monkeypatch):
+    monkeypatch.setattr(plot_hover, "_y_label", lambda plot, y: "")
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    [problem] = chart_tips.check_view(zplot)
+    assert problem.startswith("PairView.zplot: hovering 'z-score' shows no value: ")
+
+
+def test_the_check_fails_a_tooltip_without_a_date(zplot, monkeypatch):
+    monkeypatch.setattr(plot_hover, "_x_label", lambda plot, x: "")
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    [problem] = chart_tips.check_view(zplot)
+    assert problem.startswith("PairView.zplot: the tooltip of 'z-score' has no date or category: ")
+
+
+def test_the_check_fails_a_line_outside_every_plot_area(zplot):
+    zplot.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    stray = pg.PlotDataItem(_days(30), np.zeros(30), name="spread")
+    zplot.scene().addItem(stray)
+    try:
+        assert "PairView.zplot: a PlotDataItem sits outside every plot area" in \
+            chart_tips.check_view(zplot)
+    finally:
+        zplot.scene().removeItem(stray)
+
+
+def test_the_check_fails_an_app_chart_not_held_in_an_attribute(zplot):
+    holder = zplot.parent()
+    lonely = pg.PlotWidget(holder)
+    lonely._tip_site = "pairs.py:1"  # as record_sites tags a chart made in the GUI
+    lonely.plot(_days(30), np.linspace(-2, 2, 30), name="z-score")
+    try:
+        assert chart_tips.check_view(lonely) == [
+            f"a chart in {type(holder).__name__} isn't held in an attribute, so the check can't "
+            "tell which one it is"]
+    finally:
+        lonely._tip_site = None  # no longer the app's: the check after this test leaves it
+        lonely.deleteLater()
+
+
+def test_the_check_fails_cells_whose_hover_text_says_nothing(zplot):
+    plot = zplot.getPlotItem()
+    plot.hover_text = lambda point: ""
+    zplot.addItem(pg.ImageItem(np.zeros((4, 4))))
+    try:
+        assert chart_tips.check_view(zplot) == [
+            "PairView.zplot: hovering its ImageItem gives a headed tooltip with a value on only 0 "
+            "of 81 points"]
+    finally:
+        del plot.hover_text
+
+
+def test_the_check_fails_unnamed_bars(zplot):
+    days = _days(30)
+    zplot.addItem(pg.BarGraphItem(x=days, height=np.ones(30), width=43200))
+    assert chart_tips.check_view(zplot) == [
+        "PairView.zplot: a BarGraphItem is called '', which doesn't say which line a value "
+        "belongs to"]
+
+
+def test_a_chart_class_of_the_gui_built_by_a_test_is_an_app_chart(qapp):
+    made_here = type("Received", (pg.PlotWidget,), {"__module__": "tradebot.gui.fake"})()
+    try:
+        assert chart_tips._from_app(made_here)
+        assert not chart_tips._from_app(pg.PlotWidget())  # a test's own plain chart is not
+    finally:
+        made_here.deleteLater()
+
+
+UNNAMED = ("PairView.zplot: a PlotDataItem is called '', which doesn't say which line a value "
+           "belongs to")
+
+
+def _unnamed_pairs_chart(tmp_path):
+    """A Pairs page whose z-score chart draws an unnamed curve, shown on its data's range."""
+    from tradebot.gui.pairs import PairView
+
+    view = PairView(None, ThemeManager(user_dir=tmp_path), [])
+    days = _days(30)
+    view.zplot.plot(days, np.linspace(-2, 2, 30))
+    view.zplot.setXRange(days[0], days[-1], padding=0)
+    return view
+
+
+def _flush_deletes():
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    QApplication.processEvents()
+
+
+def test_a_chart_the_test_deletes_is_still_checked(qapp, tmp_path):
+    from PyQt6 import sip
+
+    watch = chart_tips.Watch().start()  # as the after-test fixture runs one around every test
+    view = _unnamed_pairs_chart(tmp_path)
+    zplot = view.zplot
+    view.deleteLater()
+    _flush_deletes()
+    assert sip.isdeleted(zplot)  # gone before the test's end, the after-test check can't see it
+    assert watch.finish() == [UNNAMED]
+
+
+def test_a_chart_the_test_closes_is_checked_before_it_is_gone(qapp, tmp_path):
+    from PyQt6 import sip
+
+    watch = chart_tips.Watch().start()
+    view = _unnamed_pairs_chart(tmp_path)
+    zplot = view.zplot
+    view.close()
+    zplot.clear()  # as a page may tidy up after closing: the check saw the chart as closed
+    view.deleteLater()
+    _flush_deletes()
+    assert sip.isdeleted(zplot)
+    assert watch.finish() == [UNNAMED]
+
+
+def test_a_chart_the_test_drops_lives_until_it_is_checked(qapp, tmp_path):
+    import gc
+    import weakref
+
+    watch = chart_tips.Watch().start()
+    gone = weakref.ref(_unnamed_pairs_chart(tmp_path))  # no reference left after this line
+    gc.collect()
+    assert gone() is not None  # held by the watch, not destroyed with the last reference
+    assert watch.finish() == [UNNAMED]
+    gc.collect()
+    assert gone() is None  # and released after the check
+
+
+def _named_pairs_chart(tmp_path):
+    from tradebot.gui.pairs import PairView
+
+    view = PairView(None, ThemeManager(user_dir=tmp_path), [])
+    days = _days(30)
+    view.zplot.plot(days, np.linspace(-2, 2, 30), name="z-score")
+    view.zplot.setXRange(days[0], days[-1], padding=0)
+    return view
+
+
+LOST = ("PairView.zplot: destroyed during the test without a Close or DeferredDelete event (a "
+        "parent dropped, sip.delete), so its tooltips were never checked; close it, deleteLater() "
+        "it, or keep it until the test ends")
+
+
+def test_a_chart_destroyed_with_a_dropped_parent_fails_as_never_checked(qapp, tmp_path):
+    from PyQt6 import sip
+    from PyQt6.QtWidgets import QWidget
+
+    watch = chart_tips.Watch().start()
+    view = _named_pairs_chart(tmp_path)  # drawn while the page is a window of its own
+    zplot = view.zplot
+    holder = QWidget()
+    view.setParent(holder)  # the holder owns it now
+    del view, holder  # the holder goes, and the page with it, without any event
+    assert sip.isdeleted(zplot)
+    assert watch.finish() == [LOST]
+
+
+def test_a_chart_deleted_by_sip_fails_as_never_checked(qapp, tmp_path):
+    from PyQt6 import sip
+
+    watch = chart_tips.Watch().start()
+    view = _named_pairs_chart(tmp_path)
+    zplot = view.zplot
+    sip.delete(view)
+    assert sip.isdeleted(zplot)
+    assert watch.finish() == [LOST]
+
+
+def test_a_chart_redrawn_with_set_data_is_held_too(qapp, tmp_path):
+    """A chart alive before the test (a module's) that the test only redraws is held as well."""
+    view = _named_pairs_chart(tmp_path)
+    curve = view.zplot.getPlotItem().listDataItems()[0]
+    watch = chart_tips.Watch().start()
+    curve.setData(_days(30), np.linspace(2, -2, 30))
+    try:
+        assert id(view) in watch.kept and id(view.zplot) in watch.kept
+    finally:
+        assert watch.finish() == []
+
+
+def test_a_page_is_checked_when_python_asks_to_delete_it(qapp, tmp_path):
+    """deleteLater() and dropping the last reference leaves Qt holding the page without its Python
+    attributes (its charts' names) until the deletion runs, if nothing else holds it (an empty
+    chart isn't held): the check runs at deleteLater(), while the names are still there."""
+    watch = chart_tips.Watch().start()
+    view = _unnamed_pairs_chart(tmp_path)
+    view.deleteLater()
+    assert watch.problems == [UNNAMED]  # checked at the call, before any event ran
+    del view
+    _flush_deletes()  # Qt deletes it now; unchanged since that check, it isn't checked twice
+    assert watch.finish() == [UNNAMED]
+
+
+# --- the source scans ----------------------------------------------------------------------------
+
+
+def _scan(tmp_path, source: str) -> list[str]:
+    path = tmp_path / "page.py"
+    path.write_text(source, encoding="utf-8")
+    return [p.split(": ", 1)[1] for p in chart_tips.unnamed_lines(path)]
+
+
+@pytest.mark.parametrize("source, found", [
+    ("import pyqtgraph as pg\nw.plot(x, y, name='z-score')\n", []),
+    ("import pyqtgraph as pg\nw.plot(x, y)\n", ["w.plot(...) has no name="]),
+    ("import pyqtgraph as pg\nw.plot(x, y, name='')\n", ["w.plot(...) is named ''"]),
+    ("import pyqtgraph as pg\nw.plot(x, y, name=None)\n", ["w.plot(...) is named None"]),
+    ("import pyqtgraph as pg\nw.plot(x, y, **kw)\n",
+     ["w.plot(...) passes **kwargs, so its name can't be checked"]),
+    ("import pyqtgraph as pg\nw.addItem(pg.InfiniteLine(2))\n", ["pg.InfiniteLine(...) has no name="]),
+    ("import pyqtgraph as graph\nw.addItem(graph.BarGraphItem(x=x))\n",
+     ["graph.BarGraphItem(...) has no name="]),
+    ("from pyqtgraph import PlotDataItem as Line\nw.addItem(Line(x, y))\n",
+     ["Line(...) has no name="]),
+    ("import pyqtgraph as pg\nLine = pg.InfiniteLine\nw.addItem(Line(2))\n",
+     ["Line(...) has no name="]),
+    ("import pyqtgraph as pg\nplot.addLine(y=2)\n", ["plot.addLine(...) has no name="]),
+    ("import pyqtgraph as pg\ndef draw(w):\n    for label, c in (('fast', 1), ('', 2)):\n"
+     "        w.plot(x, c, name=label)\n", ["w.plot(...) is named '' in one of its loop's cases"]),
+    ("import pyqtgraph as pg\ndef draw(w):\n    for label in ('fast', 'slow'):\n"
+     "        w.plot(x, y, name=label)\n", []),
+    # the names come from the loop around the call, not another loop binding the same name
+    ("import pyqtgraph as pg\ndef draw(w):\n    for label in ('', 'x'):\n        pass\n"
+     "    for label in ('fast', 'slow'):\n        w.plot(x, y, name=label)\n", []),
+])
+def test_the_source_scan_finds_every_unnamed_line(tmp_path, source, found):
+    assert _scan(tmp_path, source) == found
+
+
+def test_a_method_call_wrapped_across_lines_is_found_where_it_runs(tmp_path):
+    """The running frame reports the ``.plot`` part of ``(w\\n .plot(...))``, the scan the
+    call's start: the frame's position is matched to the innermost drawing call around it."""
+    import sys
+
+    path = tmp_path / "page.py"
+    source = ("import pyqtgraph as pg\n"
+              "def draw(w, x, y):\n"
+              "    return (w\n"
+              "            .plot(x, pg.InfiniteLine(2, name='entry'), name='z-score'))\n")
+    path.write_text(source, encoding="utf-8")
+    frames = []
+
+    class Chart:
+        def plot(self, *args, **kwargs):
+            frames.append(sys._getframe(1))
+
+    namespace = {"__name__": "page"}
+    exec(compile(source.replace("pg.InfiniteLine(2, name='entry')", "y"), str(path), "exec"),
+         namespace)
+    namespace["draw"](Chart(), 1, 2)
+    [frame] = frames
+    sites = {where for _, where, _ in chart_tips._draw_calls(path)}
+    assert sites == {"page.py:3:12", "page.py:4:21"}
+    assert chart_tips._draw_site(path, *chart_tips._position(frame)) == "page.py:3:12"
+    assert chart_tips._draw_site(path, 4, 30) == "page.py:4:21"  # inside the inner call
+
+
+def test_every_line_the_gui_can_draw_is_given_a_name():
+    """The run-time check sees the lines tests draw; this sees every place that can draw one, so a
+    line shown only in a rare case (a validation curve, a stop level) can't go unnamed either."""
+    unnamed = [line for path in chart_tips.gui_files() if chart_tips._scanned(path)
+               for line in chart_tips.unnamed_lines(path)]
+    assert unnamed == []
+
+
+def test_the_source_scan_names_each_chart_and_fails_an_anonymous_one(tmp_path):
+    path = tmp_path / "page.py"
+    path.write_text(
+        "import pyqtgraph as pg\n"
+        "class Page:\n"
+        "    def __init__(self):\n"
+        "        self.perf = pg.PlotWidget()\n"
+        "        self.fan = make()\n"
+        "        lonely = pg.PlotWidget()\n"
+        "def make():\n"
+        "    w = pg.PlotWidget()\n"
+        "    return w\n"
+        "class Received(pg.PlotWidget):\n"
+        "    pass\n", encoding="utf-8")
+    assert chart_tips.source_charts([path]) == (
+        {"Page.perf", "Page.fan", "Received"}, ["page.py:6"])
+
+
+def test_the_source_scan_takes_methods_that_return_a_chart_and_only_those(tmp_path):
+    path = tmp_path / "page.py"
+    path.write_text(
+        "import pyqtgraph as pg\n"
+        "class Page:\n"
+        "    def __init__(self, lay):\n"
+        "        self.a = self._make()\n"
+        "        self.b = self._fill(lay)\n"
+        "    def _make(self):\n"
+        "        return pg.PlotWidget()\n"
+        "    def _fill(self, lay):\n"
+        "        lay.addWidget(pg.PlotWidget())\n"  # built here, but never returned
+        "        return\n", encoding="utf-8")
+    assert chart_tips.source_charts([path]) == ({"Page.a"}, ["page.py:9"])
+
+
+def test_the_source_scan_finds_subclasses_of_chart_subclasses_in_other_files(tmp_path):
+    (tmp_path / "base.py").write_text(
+        "import pyqtgraph as pg\nclass Base(pg.PlotWidget):\n    pass\n", encoding="utf-8")
+    (tmp_path / "child.py").write_text(
+        "from base import Base\nclass Child(Base):\n    pass\nclass Grandchild(Child):\n"
+        "    pass\n", encoding="utf-8")
+    keys, unnamed = chart_tips.source_charts(sorted(tmp_path.glob("*.py")))
+    assert keys == {"Base", "Child", "Grandchild"} and unnamed == []
+
+
+def test_only_the_chart_page_may_switch_tooltips_off(tmp_path):
+    (tmp_path / "chart.py").write_text("w.setProperty(plot_hover.TIPS_OFF, True)\n", "utf-8")
+    (tmp_path / "views.py").write_text("w.setProperty(plot_hover.TIPS_OFF, True)\n", "utf-8")
+    (tmp_path / "pairs.py").write_text("w.plot(x, y, name='z')\n", "utf-8")
+    files = sorted(tmp_path.glob("*.py"))
+    assert chart_tips.tips_off_outside_the_chart_page(files) == ["views.py: uses TIPS_OFF"]
+    assert chart_tips.tips_off_outside_the_chart_page() == []
+
+
+def test_a_full_run_lists_every_chart_and_line_no_test_verified():
+    worker1 = {"checked": ["B.plot"], "sites": ["views.py:2:4"]}
+    worker2 = {"checked": [], "sites": []}
+    known, sites = {"A.plot", "B.plot"}, {"views.py:1:4", "views.py:2:4"}
+    assert chart_tips.verdict([worker1, worker2], known, sites, ["page.py:6"]) == [
+        "page.py:6: a chart the check can't name (not self.<attr> = ..., nor returned by the "
+        "function making it)",
+        "chart A.plot: no test drew it with data", "views.py:1:4: no test drew a line here"]
+    worker2 = {"checked": ["A.plot"], "sites": ["views.py:1:4"]}
+    assert chart_tips.verdict([worker1, worker2], known, sites, []) == []
+
+
+def _run(**changes):
+    """A full run under pytest-xdist with two workers, changed by ``changes``."""
+    from types import SimpleNamespace
+
+    option = SimpleNamespace(collectonly=False, setuponly=False, setupplan=False, keyword="",
+                             markexpr="", deselect=None, lf=False, stepwise=False)
+    for name in list(changes):
+        if hasattr(option, name):
+            setattr(option, name, changes.pop(name))
+    ids = {"tests/test_a.py::t1", "tests/test_b.py::t2"}
+    run = {"option": option, "exitstatus": 0, "every_file": {"test_a.py", "test_b.py"},
+           "collected": ids, "ran": set(ids), "files": {"test_a.py", "test_b.py"}, "workers": 2,
+           "states": 2}
+    return chart_tips.Run(**{**run, **changes})
+
+
+@pytest.mark.parametrize("changes, reason", [
+    ({}, None),
+    ({"exitstatus": 1}, None),  # failed tests still give a verdict
+    ({"collectonly": True}, "nothing ran"),
+    ({"setuponly": True}, "nothing ran"),
+    ({"setupplan": True}, "nothing ran"),
+    ({"exitstatus": 2}, "the run ended with exit status 2"),  # Ctrl-C
+    ({"exitstatus": 3}, "the run ended with exit status 3"),
+    ({"keyword": "depth"}, "tests were selected"),
+    ({"markexpr": "slow"}, "tests were selected"),
+    ({"deselect": ["tests/test_a.py::t1"]}, "tests were selected"),
+    ({"lf": True}, "tests were selected"),
+    ({"files": {"test_a.py"}}, "not every test file was collected"),
+    ({"ran": {"tests/test_a.py::t1"}}, "not every collected test ran"),  # -x
+    ({"collected": set(), "ran": set()}, "not every collected test ran"),
+    ({"states": 1}, "1 pytest-xdist worker(s) sent no result"),
+])
+def test_only_a_full_run_gets_a_verdict(changes, reason):
+    assert chart_tips.partial_reason(_run(**changes)) == reason
 
 
 # --- what the tooltip says ---------------------------------------------------------------------
@@ -229,6 +747,21 @@ def test_the_tooltip_follows_the_cursor_and_hides_off_the_data(qapp):
     move(7)
     QTest.qWait(400)  # the tooltip fades out
     assert not QToolTip.isVisible()
+    w.close()
+
+
+def test_reference_lines_are_named_with_the_data_but_never_alone(qapp):
+    w = _plot(qapp)
+    w.plot([0, 1, 2], [1.0, 2.0, 3.0], name="z-score")
+    w.addItem(pg.InfiniteLine(2.5, angle=0, name="short entry"))
+    w.addItem(pg.InfiniteLine(1, angle=90, name="event"))
+    w.setXRange(0, 10, padding=0)
+    w.setYRange(0, 4, padding=0)
+    qapp.processEvents()
+    vb = w.getPlotItem().vb
+    rows = _hover(w, w.mapFromScene(vb.mapViewToScene(QPointF(1, 2)))).split("<br>")
+    assert rows[1:] == ["z-score: 2.00", "event: 1.00", "short entry: 2.50</qt>"], rows
+    assert _hover(w, w.mapFromScene(vb.mapViewToScene(QPointF(8, 2)))) == ""  # past the data
     w.close()
 
 
