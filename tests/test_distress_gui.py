@@ -12,7 +12,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QSize, Qt
 from PyQt6.QtGui import QColor, QKeyEvent
 from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QToolButton, QVBoxLayout
 
@@ -190,3 +190,62 @@ def test_a_plain_theme_gives_the_dialog_its_system_frame_back(app, tmp_path):
         assert dialog.mask().isEmpty()
     finally:
         dialog.close()
+
+
+def _press_move_release(dialog, at: QPointF, by: QPointF):
+    from PyQt6.QtGui import QMouseEvent
+
+    def send(kind, where, button, buttons):
+        QApplication.sendEvent(dialog, QMouseEvent(kind, dialog.mapFromGlobal(where), where,
+                                                   button, buttons,
+                                                   Qt.KeyboardModifier.NoModifier))
+
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    glob = QPointF(dialog.mapToGlobal(at.toPoint()))
+    send(QEvent.Type.MouseButtonPress, glob, left, left)
+    send(QEvent.Type.MouseMove, glob + by, none, left)
+    send(QEvent.Type.MouseButtonRelease, glob + by, left, none)
+
+
+def test_a_framed_dialog_resizes_from_its_sides_and_corners(app, tmp_path):
+    """Its sides grab within the torn edge's depth: the bottom right corner grows it both ways,
+    the left side moves its left edge (where the platform can't resize it itself, as
+    offscreen: the app follows the pointer); never below its minimum."""
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("extra")
+    dialog = _dialog()
+    dialog.resize(360, 220)
+    dialog.show()
+    app.processEvents()
+    try:
+        before = dialog.geometry()
+        corner = QPointF(dialog.width() - 3, dialog.height() - 3)
+        assert distress.edges_at(dialog, corner) == Qt.Edge.RightEdge | Qt.Edge.BottomEdge
+        _press_move_release(dialog, corner, QPointF(40, 30))
+        assert dialog.size() == before.size() + QSize(40, 30)
+        grown = dialog.geometry()
+        _press_move_release(dialog, QPointF(3, dialog.height() / 2), QPointF(25, 0))
+        assert dialog.geometry().left() == grown.left() + 25
+        assert dialog.geometry().right() == grown.right()
+        _press_move_release(dialog, QPointF(3, dialog.height() / 2), QPointF(2000, 0))
+        assert dialog.width() >= dialog.minimumSizeHint().width()
+        assert distress.edges_at(dialog, QPointF(dialog.width() / 2, dialog.height() / 2)) == \
+            Qt.Edge(0)
+    finally:
+        dialog.close()
+        themes.apply("graphite")
+
+
+def test_a_fixed_size_dialog_stays_fixed(app, tmp_path):
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply("gazette")
+    dialog = _dialog()
+    dialog.setFixedSize(300, 180)
+    dialog.show()
+    app.processEvents()
+    try:
+        corner = QPointF(dialog.width() - 3, dialog.height() - 3)
+        assert distress.edges_at(dialog, corner) == Qt.Edge(0)
+    finally:
+        dialog.close()
+        themes.apply("graphite")

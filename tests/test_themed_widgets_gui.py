@@ -572,6 +572,40 @@ def test_no_text_is_cut_off_at_the_smallest_window(window):
 
 
 
+def test_an_edge_themes_rail_shows_every_page_at_the_smallest_window(window):
+    """At 1024x640 a theme with distressed edges (#391) shows every navigation button without
+    scrolling the rail: their heavier rules and faces cost height the older themes' rails don't
+    have to give (those scroll a little there)."""
+    if not _theme(window).edge:
+        pytest.skip("the older themes' rails may scroll at 640 px")
+    window.resize(1024, 640)
+    QApplication.processEvents()
+    rail = next(a for a in window.findChildren(QtWidgets.QScrollArea)
+                if a.widget() is not None and a.widget().findChildren(QPushButton, "Nav"))
+    scrolls = rail.verticalScrollBar().maximum()
+    window.resize(1440, 900)
+    assert scrolls == 0, f"{_theme(window).name}: the rail scrolls by {scrolls} px"
+
+
+def test_the_current_pages_icon_shows_on_its_button(window):
+    """The icon of the current page's navigation button stands out from that button's fill
+    (Extra Edition fills it with ink, the accent, which the icon was drawn in). Checked in the
+    themes with distressed edges (#391); a glass theme's translucent fill over its lights defeats
+    this simple probe."""
+    if not _theme(window).edge:
+        pytest.skip("probed in the #391 themes")
+    current = next(b for b in _pages(window) if b.isChecked())
+    image = current.grab().toImage()
+    size = current.iconSize()
+    # the icon leads the button, inside its left padding (the text, the same colour as the
+    # fill's opposite, starts after it)
+    box = QRect(6, (image.height() - size.height()) // 2, size.width() + 6, size.height())
+    colours = _pixels(image, box, step=1)
+    ground = image.pixelColor(2, image.height() // 2)
+    best = max(_contrast(c, ground) for c in colours)
+    assert best >= 3.0, f"{_theme(window).name}: icon at {best:.1f}:1 on {ground.name()}"
+
+
 def _bot_form_at(win, width: int):
     """The Bot tab's grid, with the window ``width`` wide."""
     _open(win, "Bots")

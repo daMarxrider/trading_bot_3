@@ -82,6 +82,13 @@ class Theme:
     headline: str = ""  #: the font stack of titles, navigation and headers; empty: ``font``
     caps: bool = False  #: titles, navigation and table headers in capitals
     qss: str = ""  #: the theme's own style rules, appended last (the same tokens as :data:`QSS`)
+    #: the text and icon of the current page's navigation button; empty: ``accent``. A theme
+    #: that fills that button with its accent (Extra Edition's ink block) needs another colour
+    nav_ink: str = ""
+
+    @property
+    def nav_on(self) -> str:
+        return self.nav_ink or self.accent
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
@@ -100,9 +107,9 @@ QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-family: {headline}; font
 QLabel#Title {{ font-size: 22px; }}
 QLabel#Brand {{ font-size: 21px; }}
 QLabel#SidebarTitle {{ font-size: 17px; }}
-QLabel#NavGroup {{ color: {text}; font-weight: 700; }}
+QLabel#NavGroup {{ color: {text}; font-weight: 700; padding: 6px 8px 2px 8px; }}
 QPushButton#Nav {{ border-radius: 0; border-bottom: 2px solid {text}; color: {text};
-    font-weight: 600; padding: 3px 10px; }}
+    font-weight: 600; padding: 2px 10px; margin-bottom: 1px; }}
 QPushButton#Nav:hover {{ background: {selection}; color: {text}; }}
 QPushButton#Nav:checked {{ background: {text}; color: {menu_bg}; font-weight: 700;
     border-bottom: 2px solid {text}; }}
@@ -174,7 +181,7 @@ BUILTIN: dict[str, Theme] = {
         grid="rgba(23, 19, 12, 0.13)", input_bg="#f6edc8", selection="#d8c47e", radius=2,
         radius_sm=2, font=NARROW, num_font=TYPEWRITER, accent_ink="#f0e2aa", rail="#d9c582",
         menu="#f0e2aa", warn="#6b4500", live="#b3241a", edge="torn", edge_ink="#17130c",
-        headline=ANTON, caps=True, qss=EXTRA_QSS,
+        headline=ANTON, caps=True, qss=EXTRA_QSS, nav_ink="#f0e2aa",
         series=("#14407f", "#b3241a", "#17130c", "#8a5a00", "#2d6a3a", "#6a2c70"),
     ),
     # #391: an 1890s letterpress gazette. Aged paper, brown-black ink, green up, oxblood down, a

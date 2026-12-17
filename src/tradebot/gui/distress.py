@@ -40,7 +40,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PyQt6.QtGui import (
     QBitmap,
     QBrush,
@@ -54,7 +54,7 @@ from PyQt6.QtGui import (
     QPolygonF,
     QRegion,
 )
-from PyQt6.QtWidgets import QToolButton, QWidget
+from PyQt6.QtWidgets import QLayout, QToolButton, QWidget
 
 log = logging.getLogger(__name__)
 
@@ -323,10 +323,29 @@ class _Clip(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     def paintEvent(self, event):
+        """Keeps what lies under it by the outline's antialiased coverage: cleared outside, the
+        edge's soft pixels kept soft."""
+        parent = self.parentWidget()
         p = QPainter(self)
-        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        p.drawImage(QPointF(0, 0), _coverage(self.property("style"), self.property("kind"),
+                                             (parent.width(), parent.height()),
+                                             parent.devicePixelRatioF()))
         p.end()
+
+
+@lru_cache(maxsize=16)
+def _coverage(style: str, kind: str, size: tuple[int, int], dpr: float) -> QImage:
+    """The outline as alpha: opaque inside, clear outside, antialiased between."""
+    (w, h), fmt = size, QImage.Format.Format_ARGB32_Premultiplied
+    image = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)), fmt)
+    image.setDevicePixelRatio(dpr)
+    image.fill(Qt.GlobalColor.transparent)
+    p = QPainter(image)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.fillPath(outline(style, kind, w, h), QColor("black"))
+    p.end()
+    return image
 
 
 def shape(widget: QWidget, style: str, kind: str) -> None:
@@ -338,8 +357,14 @@ def shape(widget: QWidget, style: str, kind: str) -> None:
     clip = widget.findChild(_Clip, "DistressClip", Qt.FindChildOption.FindDirectChildrenOnly)
     if clip is None:
         clip = _Clip(widget)
+    clip.setProperty("style", style)
+    clip.setProperty("kind", kind)
     clip.setGeometry(widget.rect())
-    clip.setMask(QRegion(widget.rect()).subtracted(inside))
+    # over the outside and the outline's own edge pixels, where its coverage is partial
+    core = inside
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        core = core.intersected(inside.translated(dx, dy))
+    clip.setMask(QRegion(widget.rect()).subtracted(core))
     clip.show()
     clip.raise_()
 
@@ -491,6 +516,12 @@ def frame(widget: QWidget, style: str) -> None:
     widget.setProperty(_FRAMED, (m.left(), m.top(), m.right(), m.bottom()))
     widget.setProperty(_FRAMED + "Style", style)
     widget.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+    # a fixed size (setFixedSize, a fixed size constraint) stays fixed
+    fixed = widget.minimumSize() == widget.maximumSize() or (
+        widget.layout() is not None
+        and widget.layout().sizeConstraint() == QLayout.SizeConstraint.SetFixedSize)
+    widget.setProperty(_RESIZABLE, not fixed)
+    widget.setMouseTracking(True)  # the resize cursor over its sides
     d = math.ceil(STYLES[style].depth)
     widget.setContentsMargins(m.left() + d, m.top() + d + TITLE_H, m.right() + d, m.bottom() + d)
     if widget.testAttribute(Qt.WidgetAttribute.WA_Resized):  # sized already: grow by the margins
@@ -517,6 +548,8 @@ def unframe(widget: QWidget) -> None:
         close.setParent(None)
         close.deleteLater()
     widget.setContentsMargins(*old)
+    widget.setProperty(_RESIZABLE, None)
+    widget.unsetCursor()
     widget.setWindowFlag(Qt.WindowType.FramelessWindowHint, False)
     if visible:
         widget.show()
@@ -538,8 +571,40 @@ def place_close(widget: QWidget) -> None:
     close.raise_()
 
 
+RESIZE_GRAB = 2  #: px beyond the edge's depth that still grab a framed dialog's side
+_RESIZABLE = "distressResizable"  #: property: the dialog could be resized before it was framed
+_CURSORS = {
+    Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor, Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
+    Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor, Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
+}
+
+
+def edges_at(widget: QWidget, at: QPointF) -> Qt.Edge:
+    """The sides of a framed, resizable dialog that a press at ``at`` grabs: within the torn
+    edge's depth (plus :data:`RESIZE_GRAB`) of the window's border."""
+    if not widget.property(_RESIZABLE):
+        return Qt.Edge(0)
+    m = math.ceil(depth(_style(widget), "dialog")) + RESIZE_GRAB
+    x, y, w, h = at.x(), at.y(), widget.width(), widget.height()
+    edges = Qt.Edge(0)
+    for near, edge in ((x < m, Qt.Edge.LeftEdge), (x >= w - m, Qt.Edge.RightEdge),
+                       (y < m, Qt.Edge.TopEdge), (y >= h - m, Qt.Edge.BottomEdge)):
+        if near:
+            edges |= edge
+    return edges
+
+
+def _cursor(edges: Qt.Edge):
+    diagonal = {Qt.Edge.LeftEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeFDiagCursor,
+                Qt.Edge.RightEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeFDiagCursor,
+                Qt.Edge.RightEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor,
+                Qt.Edge.LeftEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor}
+    return diagonal.get(edges) or _CURSORS.get(edges)
+
+
 def drag(widget: QWidget, event) -> bool:
-    """Move a framed dialog by its title strip; True if ``event`` started or continued a move."""
+    """Move a framed dialog by its title strip, resize it by its sides; True if ``event``
+    started, continued or ended one."""
     if widget.property(_FRAMED) is None:
         return False
     if event.type() == QEvent.Type.MouseButtonPress:
@@ -548,25 +613,59 @@ def drag(widget: QWidget, event) -> bool:
 
 
 def _press(widget: QWidget, event) -> bool:
-    """A press on the title strip: the system moves the window (Wayland, where an app can't
-    place its windows), else the app follows the pointer itself."""
-    if (event.button() != Qt.MouseButton.LeftButton
-            or not title_rect(widget).contains(event.position().toPoint())):
+    """A press on a side or the title strip: the system resizes or moves the window (Wayland,
+    where an app can't place its windows), else the app follows the pointer itself."""
+    if event.button() != Qt.MouseButton.LeftButton:
         return False
-    handle = widget.windowHandle()
+    at, handle = event.position(), widget.windowHandle()
+    edges = edges_at(widget, at)
+    if edges:
+        if handle is None or not handle.startSystemResize(edges):
+            start = (int(edges.value), event.globalPosition().toPoint(), widget.geometry())
+            widget.setProperty("distressResize", start)
+        return True
+    if not title_rect(widget).contains(at.toPoint()):
+        return False
     if handle is None or not handle.startSystemMove():
         widget.setProperty("distressGrab", event.globalPosition().toPoint() - widget.pos())
     return True
 
 
+def _resize_to(widget: QWidget, edges: Qt.Edge, moved: QPoint, start: QRect) -> None:
+    """``start`` with the grabbed ``edges`` moved by ``moved``, no smaller than the minimum."""
+    r, low = QRect(start), widget.minimumSizeHint().expandedTo(widget.minimumSize())
+    if edges & Qt.Edge.LeftEdge:
+        r.setLeft(min(start.left() + moved.x(), start.right() - low.width() + 1))
+    if edges & Qt.Edge.RightEdge:
+        r.setRight(max(start.right() + moved.x(), start.left() + low.width() - 1))
+    if edges & Qt.Edge.TopEdge:
+        r.setTop(min(start.top() + moved.y(), start.bottom() - low.height() + 1))
+    if edges & Qt.Edge.BottomEdge:
+        r.setBottom(max(start.bottom() + moved.y(), start.top() + low.height() - 1))
+    widget.setGeometry(r)
+
+
 def _follow(widget: QWidget, event) -> bool:
     kind, grab = event.type(), widget.property("distressGrab")
+    sizing = widget.property("distressResize")
+    pointer = event.globalPosition().toPoint()
+    if kind == QEvent.Type.MouseMove and sizing is not None:
+        edges, origin, start = sizing
+        _resize_to(widget, Qt.Edge(edges), pointer - origin, start)
+        return True
     if kind == QEvent.Type.MouseMove and grab is not None:
-        widget.move(event.globalPosition().toPoint() - grab)
+        widget.move(pointer - grab)
         return True
-    if kind == QEvent.Type.MouseButtonRelease and grab is not None:
+    if kind == QEvent.Type.MouseButtonRelease and (grab is not None or sizing is not None):
         widget.setProperty("distressGrab", None)
+        widget.setProperty("distressResize", None)
         return True
+    if kind == QEvent.Type.MouseMove:  # hovering: the cursor shows what a press would grab
+        shape = _cursor(edges_at(widget, event.position()))
+        if shape is None:
+            widget.unsetCursor()
+        else:
+            widget.setCursor(shape)
     return False
 
 
