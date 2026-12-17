@@ -143,13 +143,16 @@ def test_a_card_casts_a_shadow_that_follows_it(app, tmp_path):
     window.close()
 
 
-@pytest.mark.parametrize("dpr", [1.0, 1.5, 2.0])
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5, 2.0])
 def test_a_card_paints_the_backdrop_where_it_is_at_any_scale(app, tmp_path, dpr):
-    """A card's fill is its part of the root's picture, which is in device pixels. It was scaled
-    to logical pixels a second time, on top of Qt's own scaling: at 150 % the picture covered two
-    thirds of the window and tiled past that, a hard edge across the cards (#376)."""
+    """A card's fill is its part of the root's picture, which is in device pixels. Qt lays the
+    picture out by its pixel ratio and applies the ratio to the brush's transform too: scaled or
+    moved by a transform, the cards showed it shrunk and tiled (a hard edge across them) or from
+    the wrong place on HiDPI (#376). Here the picture is red down and green across, so each card,
+    a card in a card and a card scrolled in a scroll area must show the colours of where they are."""
     from PyQt6.QtCore import QPointF
-    from PyQt6.QtGui import QLinearGradient
+    from PyQt6.QtGui import QLinearGradient, QPainter
+    from PyQt6.QtWidgets import QScrollArea
 
     from tradebot.gui.vibrancy import Shadows
 
@@ -157,15 +160,32 @@ def test_a_card_paints_the_backdrop_where_it_is_at_any_scale(app, tmp_path, dpr)
     root = GlassBackdrop(themes)
     root.resize(400, 300)
     card = QFrame(root, objectName="Card")
-    card.setGeometry(20, 10, 360, 280)
+    card.setGeometry(150, 150, 240, 140)
+    inner = QFrame(card, objectName="Card")  # depth 2
+    inner.setGeometry(40, 40, 120, 60)
+    scroll = QScrollArea(root)
+    scroll.setGeometry(10, 10, 130, 280)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    content = QWidget()
+    content.resize(110, 600)
+    scrolled = QFrame(content, objectName="Card")
+    scrolled.setGeometry(0, 300, 110, 200)
+    scroll.setWidget(content)
     shadows = Shadows(root, themes)
 
-    def ramp(t, depth):  # the root's picture: red growing with y, at ``dpr``
+    def ramp(t, depth):  # the panels' picture; the root's own (depth 0) black, so it can't stand in
         def paint(p):
-            grad = QLinearGradient(QPointF(0, 0), QPointF(0, 300))
-            grad.setColorAt(0, QColor(0, 0, 0))
-            grad.setColorAt(1, QColor(250, 0, 0))
-            p.fillRect(0, 0, 400, 300, grad)
+            p.fillRect(0, 0, 400, 300, QColor(0, 0, 0))
+            if depth:
+                down = QLinearGradient(QPointF(0, 0), QPointF(0, 300))
+                down.setColorAt(0, QColor(0, 0, 0))
+                down.setColorAt(1, QColor(255, 0, 0))
+                p.fillRect(0, 0, 400, 300, down)
+                across = QLinearGradient(QPointF(0, 0), QPointF(400, 0))
+                across.setColorAt(0, QColor(0, 0, 0))
+                across.setColorAt(1, QColor(0, 255, 0))
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                p.fillRect(0, 0, 400, 300, across)
 
         return theming.smooth_image(400, 300, dpr, paint)
 
@@ -173,10 +193,19 @@ def test_a_card_paints_the_backdrop_where_it_is_at_any_scale(app, tmp_path, dpr)
     themes.apply("rune")
     root.show()
     app.processEvents()
-    shot = card.grab().toImage()
-    for y in range(20, 270, 10):
-        red = shot.pixelColor(180, y).red()
-        assert abs(red - 250 * (10 + y) / 300) < 6, (y, red)  # the ramp at the card's place
+    scroll.verticalScrollBar().setValue(250)  # the scrolled card: at y 10 + 300 - 250 = 60
+    app.processEvents()
+    shot = root.grab().toImage()
+    for panel, points in ((card, [(20, y) for y in range(20, 130, 10)] + [(x, 120) for x in range(20, 230, 10)]),
+                          (inner, [(x, y) for x in (20, 60, 100) for y in (20, 40)]),
+                          (scrolled, [(x, y) for x in (20, 55, 90) for y in range(20, 190, 20)])):
+        at = panel.mapTo(root, panel.rect().topLeft())
+        for x, y in points:
+            rx, ry = at.x() + x, at.y() + y
+            c = shot.pixelColor(rx, ry)
+            want = (255 * (ry + 0.5) / 300, 255 * (rx + 0.5) / 400)
+            assert abs(c.red() - want[0]) <= 3 and abs(c.green() - want[1]) <= 3, (
+                panel is card, panel is inner, rx, ry, c.red(), c.green(), want)
     themes.apply("graphite")
     assert not shadows.panels
     root.close()

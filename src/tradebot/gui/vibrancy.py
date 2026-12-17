@@ -18,8 +18,8 @@ bits over the dithered lights, lost the dither and showed the fades as rings.
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QTimer
-from PyQt6.QtGui import QBrush, QPainter, QPainterPath, QTransform
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QTimer
+from PyQt6.QtGui import QBrush, QPainter, QPainterPath
 from PyQt6.QtWidgets import QWidget
 
 from tradebot.gui import liquid
@@ -121,10 +121,13 @@ class Shadows(QObject):
         image = self.root.tinted_image(t, self._depth(panel))
         at = panel.mapTo(self.root, panel.rect().topLeft())
         brush = QBrush(image)
-        # moved to the panel. No scale: Qt already lays a texture out in logical pixels by its
-        # device pixel ratio; scaling it again shrank the picture to 1/dpr of the window, and past
-        # that it tiled: a hard edge across the cards at two thirds of a 150 % window
-        brush.setTransform(QTransform().translate(-at.x(), -at.y()))
+        # Placed by the brush origin, in logical pixels: Qt lays a texture out by its device pixel
+        # ratio and applies that ratio to the brush's transform as well, so any transform here
+        # (a 1/dpr scale, or a move by -at) came out 1/dpr off on HiDPI: the cards showed the
+        # backdrop shrunk to 1/dpr² of the window, tiled past it, or from the wrong place (#376).
+        # This relies on Qt honouring the image's ratio (true in 6.11; pyproject allows >= 6.6):
+        # test_a_card_paints_the_backdrop_where_it_is_at_any_scale guards it.
+        p.setBrushOrigin(QPointF(-at.x(), -at.y()))
         p.fillPath(shape, brush)
 
     def rects(self) -> list[tuple[QRectF, float]]:

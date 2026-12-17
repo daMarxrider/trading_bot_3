@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -497,7 +498,8 @@ def smooth_image(w: float, h: float, dpr: float, paint: Callable[[QPainter], Non
     """``paint`` (a ``w`` x ``h`` picture of wide, soft gradients) without bands: drawn at 16 bits
     a channel, then cut to 8 with a little noise. At 8 bits a slow fade steps from one value to
     the next in rings, which glass bends into wavy contours (#376); browsers dither theirs."""
-    width, height = max(1, round(w * dpr)), max(1, round(h * dpr))
+    # rounded up: an image a fraction of a pixel short of the window wraps a row at its edge
+    width, height = (max(1, math.ceil(round(v * dpr, 6))) for v in (w, h))
     deep = QImage(width, height, QImage.Format.Format_RGBA64_Premultiplied)
     deep.setDevicePixelRatio(dpr)
     p = QPainter(deep)
