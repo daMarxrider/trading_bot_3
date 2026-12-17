@@ -8,18 +8,18 @@ crypto pseudo-ISINs (``XF000BTC0017``) name the coin.
 Yahoo's search alone often knows only a security's London (pence), Hong Kong or Tokyo line, whose
 dividends are in that currency; OpenFIGI lists every venue, so the euro line is found.
 
-A security's ISINs by corporate actions (an exchange of share classes, a new ISIN line; see
-:func:`tradebot.ledger.isin_relations`) count as one: the listings of all of them are candidates, so
-a delisted line takes its successor's history (#314). When no euro listing reaches back to the first
-trade, Yahoo's search, the home exchange (OpenFIGI) and Wikidata (CC0; one request per ISIN OpenFIGI
-knows, a pause after HTTP 429) join the candidates.
+A security's ISINs by corporate actions (an exchange of share classes, a new ISIN line; not
+subscription rights, #387; see :func:`tradebot.ledger.isin_relations`) count as one: the listings of
+all of them are candidates, so a delisted line takes its successor's history (#314). When no euro
+listing reaches back to the first trade, Yahoo's search, the home exchange (OpenFIGI) and Wikidata
+(CC0; one request per ISIN OpenFIGI knows, a pause after HTTP 429) join the candidates.
 
 A listing is chosen by its price history (#309), not by having a quote: thinly traded lines (some
 Munich and Paris listings of ETFs and ETPs) have a quote but a chart of one day, which values a
 position there at nothing until that day. The first listing, best venue first, whose history covers
 the first trade and is still current wins; else the longest current one.
 
-Answers are kept in ``isin_tickers_v4.json`` in the OS cache folder, so a security is looked up
+Answers are kept in ``isin_tickers_v5.json`` in the OS cache folder, so a security is looked up
 once; a failed search is not remembered, so it is tried again next time. A security bought and sold
 long ago needs this as much as a current one: its dividends count for the ex-dates while it was
 held.
@@ -256,7 +256,8 @@ def _path():
     # v2 (#283): the first file kept Yahoo-search fallbacks in pence or yen; those are found again
     # v3 (#309): picks by price history; v2's picks may be thin listings with a day of chart
     # v4 (#314): related ISINs (corporate actions), home-exchange and Wikidata listings
-    return os_cache_dir() / "isin_tickers_v4.json"
+    # v5 (#387): v4 related subscription rights to their shares: the rights took the shares' ticker
+    return os_cache_dir() / "isin_tickers_v5.json"
 
 
 def _cache() -> dict[str, str]:

@@ -21,6 +21,25 @@ class PortfolioTest {
     }
 
     @Test
+    fun theRebaseToTheFillsMatchesTheDesktop() {
+        // #309, #387: a provider-adjusted history, a lone fill far off the close between fills that agree, and both together
+        for ((name, case) in golden["rebase"].obj()) {
+            val c = case.obj()
+            fun pairs(key: String): Closes = c[key].list().map { p -> p.list().let { (it[0] as Double).toLong() to it[1] as Double } }
+            val caseFills = c["fills"].list().map { it.obj() }.map { f ->
+                Fill(0, parseIsoTime(f["time"] as String), "live", "", "", f["symbol"] as String, "buy", 1.0, f["price"] as Double, 0.0)
+            }
+            val (out, note) = rebaseToFills(pairs("close"), caseFills)
+            val want = c["note"] as String?
+            if (want == null) assertNull(note, name) else assertTrue(note != null && want.substringBefore(" scaled") == note.substringBefore(" scaled"), "$name: $note")
+            pairs("out").forEachIndexed { i, (t, v) ->
+                assertEquals(t, out[i].first, "$name time[$i]")
+                assertEquals(v, out[i].second, 1e-9, "$name out[$i]")
+            }
+        }
+    }
+
+    @Test
     fun performanceMatchesTheDesktop() {
         val p = performance(fills, closes, bench)!!
         val e = golden["perf"].obj()

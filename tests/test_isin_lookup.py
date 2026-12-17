@@ -38,15 +38,59 @@ def test_a_split_is_no_relation_but_a_new_line_with_the_same_name_is():
     split = _rows(_line("2025-03-03", "Acme", "Corporate action", A, "-2"),
                   _line("2025-03-03", "Acme", "Corporate action", B, "20"))
     assert isin_relations(split) == {}, "other numbers of shares: not the same position"
+    # a new ISIN line: the new ISIN comes in, the old one is written out by the broker a day later
     new_line = _rows(_line("2025-01-02", "Acme AG", "Buy", A, "3"),
-                     _line("2025-03-03", "ACME AG", "Corporate action", B, "3"))
-    assert isin_relations(new_line) == {A: [B], B: [A]}
+                     _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                     _line("2025-03-04", "Acme AG", "Corporate action", A, "-3"))
+    assert isin_relations(new_line) == {B: [A], A: [B]}
     legal = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
-                  _line("2025-03-03", "ACME AG", "Corporate action", B, "3"))
-    assert isin_relations(legal) == {A: [B], B: [A]}, "the legal form is not part of the name"
+                  _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                  _line("2025-03-05", "Acme", "Corporate action", A, "-3"))
+    assert isin_relations(legal) == {B: [A], A: [B]}, "the legal form is not part of the name"
     other = _rows(_line("2025-01-02", "Beta AG", "Buy", A, "3"),
-                  _line("2025-03-03", "ACME AG", "Corporate action", B, "3"))
+                  _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                  _line("2025-03-04", "Beta AG", "Corporate action", A, "-3"))
     assert isin_relations(other) == {}, "another name"
+
+
+def test_a_new_line_needs_the_old_isin_written_out_soon_with_nothing_traded_between():
+    late = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                 _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                 _line("2025-04-03", "Acme", "Corporate action", A, "-3"))
+    assert isin_relations(late) == {}, "written out a month later: another event"
+    traded = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                   _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                   _line("2025-03-04", "Acme", "Buy", A, "1"),
+                   _line("2025-03-05", "Acme", "Corporate action", A, "-4"))
+    assert isin_relations(traded) == {}, "bought in between: the old line was still trading"
+
+
+def test_subscription_rights_are_not_a_new_line_of_the_shares_they_came_with():
+    # a rights issue (#387): the rights come in alone under the company's name, as many as the
+    # shares held, and are sold for a few cents; the shares are not written out. They are not the
+    # same security, so the rights' sale must not become a fill of the shares at a nominal price
+    traded_on = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                      _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                      _line("2025-03-10", "ACME AG", "Sell", B, "3"),
+                      _line("2025-05-02", "Acme", "Sell", A, "3"))
+    assert isin_relations(traded_on) == {}
+    held = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                 _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                 _line("2025-03-10", "ACME AG", "Sell", B, "3"))
+    assert isin_relations(held) == {}, "the shares kept and never traded again"
+
+
+def test_rights_are_not_linked_when_the_shares_change_isin_within_days():
+    # the shares are exchanged 1:1 for a new ISIN three days after the rights came in: that
+    # write-out is an exchange of its own (an ISIN comes in the same day), not the rights' other
+    # half
+    c = "XX0000000003"
+    rows = _rows(_line("2025-01-02", "Acme", "Buy", A, "3"),
+                 _line("2025-03-03", "ACME AG", "Corporate action", B, "3"),
+                 _line("2025-03-04", "ACME AG", "Sell", B, "3"),
+                 _line("2025-03-06", "Acme", "Corporate action", A, "-3"),
+                 _line("2025-03-06", "Acme Holding", "Corporate action", c, "3"))
+    assert isin_relations(rows) == {A: [c], c: [A]}
 
 
 def test_a_delisted_isin_takes_its_successors_listing_and_history(tmp_path, monkeypatch):
@@ -59,8 +103,23 @@ def test_a_delisted_isin_takes_its_successors_listing_and_history(tmp_path, monk
         search=lambda i: [], priced=lambda s: False, first_trade={A: date(2021, 5, 3)},
         related={A: [B], B: [A]})
     assert got == {A: "NEWC.DE"}
-    assert isin_mod.resolve([A]) == got, "kept in the v4 cache"
-    assert (tmp_path / "isin_tickers_v4.json").exists()
+    assert isin_mod.resolve([A]) == got, "kept in the v5 cache"
+    assert (tmp_path / "isin_tickers_v5.json").exists()
+
+
+def test_a_pick_cached_before_v5_is_looked_up_again(tmp_path, monkeypatch):
+    # #387: v4 linked subscription rights to their shares, so the rights' ISIN was cached with the
+    # shares' ticker; the v5 cache starts over and the rights get no listing of the shares
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    (tmp_path / "isin_tickers_v4.json").write_text(f'{{"{A}": "SHR.DE", "{B}": "SHR.DE"}}')
+    listings = {A: [("GY", "SHR")], B: []}
+    got = isin_mod.resolve(
+        [A, B], figi=lambda ids: {i: listings.get(i, []) for i in ids},
+        span=lambda s: (date(2010, 1, 4), date(2025, 12, 1)) if s == "SHR.DE" else None,
+        search=lambda i: [], priced=lambda s: False,
+        first_trade={A: date(2021, 5, 3), B: date(2025, 3, 3)},
+        related={})
+    assert got == {A: "SHR.DE"}, "the rights are left to their trade price"
 
 
 def test_the_wider_sources_are_asked_only_when_no_euro_line_reaches_back(tmp_path, monkeypatch):
