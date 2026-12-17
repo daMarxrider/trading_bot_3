@@ -11,7 +11,7 @@ from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
-    QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -26,15 +26,17 @@ from tradebot.algorithms import algorithm_names, build_algorithm
 from tradebot.backtest import metrics as m
 from tradebot.backtest.portfolio import ALLOCATIONS, BASKET, REBALANCE, portfolio_backtest
 from tradebot.core.timeframes import TIMEFRAMES
-from tradebot.gui.common import DataFrameModel, card, run_async
+from tradebot.config import Settings
+from tradebot.gui.chart import PlotAutoFit
+from tradebot.gui.common import DataFrameModel, card, flow_row, run_async
 from tradebot.gui.symbol_cell import install_symbol_column
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 
 class PortfolioBacktestView(QWidget):
     status = pyqtSignal(str)
 
-    def __init__(self, engine, themes: ThemeManager, watchlist: list[str]):
+    def __init__(self, engine, themes: ThemeManager, watchlist: list[str], app_settings: Settings | None = None):
         super().__init__()
         self.engine, self.themes = engine, themes
         self.result = None
@@ -62,22 +64,24 @@ class PortfolioBacktestView(QWidget):
         self.capital = QDoubleSpinBox(minimum=100.0, maximum=1e9, value=10_000.0, decimals=0, singleStep=1000.0)
         run = QPushButton("Run", objectName="Primary")
         run.clicked.connect(self.run)
-        grid = QGridLayout()
-        grid.addWidget(QLabel("Symbols"), 0, 0)
-        grid.addWidget(self.symbols, 0, 1, 1, 9)
-        for col, (label, w) in enumerate((("Strategy", self.algo), ("Timeframe", self.tf), ("Candles", self.bars),
-                                          ("Max positions", self.max_positions), ("Allocation", self.allocation),
-                                          ("Rebalance", self.rebalance), ("Fee", self.fee),
-                                          ("Capital", self.capital))):
-            grid.addWidget(QLabel(label), 1 + col // 4, (col % 4) * 2)
-            grid.addWidget(w, 1 + col // 4, (col % 4) * 2 + 1)
-        grid.addWidget(run, 2, 9)
+        symbols = QHBoxLayout()
+        symbols.addWidget(QLabel("Symbols"))
+        symbols.addWidget(self.symbols, 1)
+        settings = flow_row((("Strategy", self.algo), ("Timeframe", self.tf), ("Candles", self.bars),
+                             ("Max positions", self.max_positions), ("Allocation", self.allocation),
+                             ("Rebalance", self.rebalance), ("Fee", self.fee), ("Capital", self.capital)))
+        settings.layout().addWidget(run)  # wraps with them: a narrow window must not cut it off
         box = QWidget()
-        box.setLayout(grid)
+        stack = QVBoxLayout(box)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.addLayout(symbols)
+        stack.addWidget(settings)
 
         self.plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.plot.showGrid(x=True, y=True, alpha=0.15)
         self.plot.addLegend()
+        self.plot_fit = PlotAutoFit(self.plot, app_settings, "basket.autofit", themes.touch, log_key="basket.log")
+        self.plot_fit.note.connect(self.status)
         pct = lambda v: m.fmt("exposure", v)  # noqa: E731
         self.metrics_model = DataFrameModel()
         self.symbols_model = DataFrameModel(formats={"P&L": lambda v: f"{v:+,.2f}", "time held": pct,
@@ -115,7 +119,7 @@ class PortfolioBacktestView(QWidget):
         self._style(themes.current)
 
     def _style(self, t):
-        self.plot.setBackground(None if t.glass else qcolor(t.panel))
+        plot_background(self.plot, t)
         for name in ("left", "bottom"):
             self.plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
             self.plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
@@ -161,6 +165,7 @@ class PortfolioBacktestView(QWidget):
         self.plot.clear()
         self.plot.plot(x, res.equity.to_numpy(), pen=pg.mkPen(qcolor(t.accent), width=2), name="portfolio")
         self.plot.plot(x, bench.equity.to_numpy(), pen=pg.mkPen(qcolor(t.muted), width=1.5), name=BASKET)
+        self.plot_fit.set_data(x, [res.equity.to_numpy(dtype=float), bench.equity.to_numpy(dtype=float)])
         cols = pf.columns()
         keys = list(dict.fromkeys(k for c in cols.values() for k in c))
         self.metrics_model.set_frame(pd.DataFrame(

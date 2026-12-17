@@ -282,6 +282,35 @@ def test_pair_view_draws_without_network(tmp_path):
     assert "need at least" in view.numbers.text()
 
 
+def test_too_few_candles_for_the_z_score_says_so_instead_of_drawing_its_levels(tmp_path):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PyQt6")
+    import pyqtgraph as pg
+    from PyQt6.QtWidgets import QApplication
+
+    from tradebot.gui.pairs import PairView
+    from tradebot.gui.theme import ThemeManager
+
+    app = QApplication.instance() or QApplication([])  # noqa: F841 - must stay referenced
+    a, b = synthetic_pair()
+    view = PairView(engine(KO=frame_of(a), PEP=frame_of(b)), ThemeManager(user_dir=tmp_path), ["KO", "PEP"])
+
+    def levels():
+        return [i for i in view.zplot.getPlotItem().vb.addedItems if isinstance(i, pg.InfiniteLine)]
+
+    view._show("KO", "PEP", 60, "rolling", a.iloc[:20], b.iloc[:20])  # 20 candles, a 60-candle window
+    assert levels() == [] and view.z_body.currentWidget() is view.z_message
+    text = view.z_message.text()
+    assert "20 candles" in text and "60-candle window" in text and "shorten the window" in text
+    view._show("KO", "PEP", 60, "rolling", a, b)  # enough again: the plot and its seven levels are back
+    assert view.z_body.currentWidget() is view.zplot and len(levels()) == 7
+    view._show("KO", "PEP", 60, "kalman", a.iloc[:20], b.iloc[:20])
+    assert levels() == [] and "Kalman" in view.z_message.text()
+    view.deleteLater()
+
+
 class StubData:
     def __init__(self, a, b):
         self.a, self.b, self.upto = frame_of(a), frame_of(b), len(a)

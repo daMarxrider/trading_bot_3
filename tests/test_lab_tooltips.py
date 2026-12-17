@@ -167,7 +167,6 @@ def test_tooltip_at_finds_table_cells_headers_and_labels(lab):
 
 
 def test_report_card_shows_and_exports(lab, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QFileDialog
 
     df = make_ohlc(400)
     lab._show((df, {"backtest": backtest(df, build_algorithm("sma_cross"))}))
@@ -176,6 +175,6 @@ def test_report_card_shows_and_exports(lab, tmp_path, monkeypatch):
     for w in (lab.report_title, lab.report_stats, lab.underwater, lab.heatmap, lab.export_csv, lab.export_html):
         assert w.toolTip()
     target = tmp_path / "t.csv"
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    monkeypatch.setattr("tradebot.gui.dialogs.get_save_file_name", lambda *a, **k: (str(target), ""))
     lab.export_csv.click()
     assert target.exists()

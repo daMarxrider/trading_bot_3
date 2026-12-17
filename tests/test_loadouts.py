@@ -74,10 +74,10 @@ def gui(tmp_path, monkeypatch):
 
 def answer(monkeypatch, module, name=None, confirm=None):
     if name is not None:
-        monkeypatch.setattr(module.QInputDialog, "getText", lambda *a, **k: (name, True))
+        monkeypatch.setattr("tradebot.gui.dialogs.get_text", lambda *a, **k: (name, True))
     if confirm is not None:
         yes, no = module.QMessageBox.StandardButton.Yes, module.QMessageBox.StandardButton.No
-        monkeypatch.setattr(module.QMessageBox, "question", lambda *a, **k: yes if confirm else no)
+        monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a, **k: yes if confirm else no)
 
 
 def menu_rows(chart):
@@ -123,11 +123,11 @@ def test_save_suggests_a_name_and_asks_before_replacing(gui, monkeypatch):
     chart = make()
     seen = {}
 
-    def get_text(parent, title, label, echo, text):
+    def get_text(parent, title, label, text=""):
         seen["suggestion"] = text
         return "  ", True  # blank name: nothing saved
 
-    monkeypatch.setattr(module.QInputDialog, "getText", get_text)
+    monkeypatch.setattr("tradebot.gui.dialogs.get_text", get_text)
     chart.save_current_loadout()
     assert seen["suggestion"] == "Loadout 1" and chart.loadouts.all() == {}
     chart.indicators = [RSI()]

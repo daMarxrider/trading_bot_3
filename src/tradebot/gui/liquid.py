@@ -568,6 +568,11 @@ NO_GL_NOTE = ("Liquid: no OpenGL here, so the panels are tinted instead of glass
               "(a driver, a VM or a remote desktop can be the reason)")
 
 
+def _tree(widget: QWidget) -> list[QWidget]:
+    """``widget`` and every widget in it."""
+    return [widget, *widget.findChildren(QWidget)]
+
+
 class LiquidController(QObject):
     """Turns the window's panels into glass while the Liquid theme is on, and back after.
 
@@ -667,12 +672,14 @@ class LiquidController(QObject):
             if theme.rune:
                 self._resolve_motion()
 
-    def rescan(self):
-        """Find the panels (again): another page, a settings page built on first use."""
+    def rescan(self, scope: QWidget | None = None):
+        """Find the panels (again): another page, a settings page built on first use. ``scope``:
+        only look in that widget (the page just shown), not the whole window: a walk over every
+        page cost ~4 ms a page switch."""
         if not self.active:
             return
         self._prune()
-        for widget in self.root.findChildren(QWidget):
+        for widget in _tree(scope) if scope is not None else self.root.findChildren(QWidget):
             if (widget.objectName() in LENS_NAMES and widget not in self.panels
                     and not self._nested(widget)):
                 self._adopt(widget)

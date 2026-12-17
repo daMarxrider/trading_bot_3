@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -30,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 from tradebot.config import Settings, delete_watchlist, save_watchlist, watchlists
 from tradebot.core.models import canonical_symbol
+from tradebot.gui import dialogs
 from tradebot.gui.common import SymbolCompleter, last_and_change, run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
@@ -41,6 +41,10 @@ REFRESH_MS = 60 * 1000
 SELECTED_KEY = "chart.watchlist"
 QUOTE_BARS = 5  #: daily candles per price lookup: the last close and the one before, with room for holidays
 EMPTY = "No symbols yet. Add one above or from the chart."
+#: the list that follows the holdings of every portfolio source (brokers, exchanges, wallets):
+#: never saved to the config, never edited by hand
+PORTFOLIO = "Portfolio"
+PORTFOLIO_EMPTY = "No holdings yet. Open Portfolio once and this list follows it."
 
 
 class _SymbolList(QListWidget):
@@ -72,7 +76,8 @@ class _Row(QWidget):
         if themes:
             bind_icon(self.remove, "close", themes, off="muted", size=14)
         self.remove.clicked.connect(lambda: on_remove(symbol))
-        self.remove.setVisible(touch)
+        self.removable = on_remove is not None
+        self.remove.setVisible(touch and self.removable)
         for w in (self, self.label, self.quote):
             w.setStyleSheet("background: transparent;")
         lay = QHBoxLayout(self)
@@ -84,11 +89,11 @@ class _Row(QWidget):
 
     def enterEvent(self, event):
         super().enterEvent(event)
-        self.remove.show()
+        self.remove.setVisible(self.removable)
 
     def leaveEvent(self, event):
         super().leaveEvent(event)
-        self.remove.setVisible(self.touch)
+        self.remove.setVisible(self.touch and self.removable)
 
 
 class WatchlistPanel(QWidget):
@@ -107,7 +112,8 @@ class WatchlistPanel(QWidget):
                  symbol_search: SymbolSearch | None = None, parent=None):
         super().__init__(parent)
         self.engine, self.themes, self.settings = engine, themes, settings
-        self.lists: dict[str, list[str]] = watchlists()
+        self.portfolio: list[str] = []  #: the holdings' chart symbols, from :meth:`set_portfolio`
+        self.lists: dict[str, list[str]] = self._with_portfolio(watchlists())
         self.charted = ""  # the chart's symbol: highlighted, and what "Add current symbol" adds
         self.quotes: dict[str, tuple[float, float | None, bool]] = {}  # symbol -> (last, day change, fresh)
         self._visible = False
@@ -176,6 +182,27 @@ class WatchlistPanel(QWidget):
         """Every list's symbols, de-duplicated, in order: for autocomplete and the other pages."""
         return list(dict.fromkeys(s for symbols in self.lists.values() for s in symbols))
 
+    def is_portfolio(self, name: str | None = None) -> bool:
+        return (self.current if name is None else name) == PORTFOLIO
+
+    def _with_portfolio(self, lists: dict[str, list[str]]) -> dict[str, list[str]]:
+        """``lists`` with the Portfolio list first (a hand-made list of that name gives way)."""
+        own = {n: s for n, s in lists.items() if n != PORTFOLIO}
+        return {PORTFOLIO: list(self.portfolio), **own}
+
+    def set_portfolio(self, symbols: list[str]):
+        """The holdings changed (the Portfolio page loaded or showed its kept portfolio)."""
+        symbols = list(dict.fromkeys(symbols))
+        if symbols == self.portfolio:
+            return
+        self.portfolio = symbols
+        self.lists[PORTFOLIO] = list(symbols)
+        self.changed.emit()
+        if self.is_portfolio():
+            self._render()
+            if self._visible:
+                self.refresh()
+
     def select(self, name: str):
         self.selector.setCurrentText(name)
 
@@ -188,6 +215,8 @@ class WatchlistPanel(QWidget):
 
     def rename_list(self):
         old = self.current
+        if self.is_portfolio(old):
+            return
         name = self._ask_name("Rename watchlist", f"New name for “{old}”:", old)
         if not name or name == old or not self._save(name, self.lists[old], rename=old):
             return
@@ -197,11 +226,13 @@ class WatchlistPanel(QWidget):
 
     def delete_list(self):
         name = self.current
-        if len(self.lists) <= 1:
-            QMessageBox.information(self, "Delete watchlist", "The last list can't be deleted.")
+        if self.is_portfolio(name):
+            return
+        if len(self.lists) <= 2:  # the Portfolio list and this one
+            dialogs.information(self, "Delete watchlist", "The last list can't be deleted.")
             return
         count = len(self.lists[name])
-        answer = QMessageBox.question(self, "Delete watchlist",
+        answer = dialogs.question(self, "Delete watchlist",
                                       f"Delete the list “{name}” ({count} symbol{'s' * (count != 1)})?",
                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                       QMessageBox.StandardButton.No)
@@ -215,19 +246,23 @@ class WatchlistPanel(QWidget):
         self.changed.emit()
 
     def _ask_name(self, title: str, label: str, text: str) -> str | None:
-        name, ok = QInputDialog.getText(self, title, label, text=text)
+        name, ok = dialogs.get_text(self, title, label, text=text)
         name = name.strip()
         if not ok or not name:
             return None
+        if name == PORTFOLIO:
+            dialogs.information(self, title,
+                                f"“{PORTFOLIO}” is the list of your holdings: pick another name.")
+            return None
         if name in self.lists and name != text:
-            QMessageBox.information(self, title, f"There already is a list “{name}”.")
+            dialogs.information(self, title, f"There already is a list “{name}”.")
             return None
         return name
 
     def reload(self):
         """Read the lists again (a phone sync changed them, #345); the shown list stays if it
         still exists."""
-        self.lists = watchlists()
+        self.lists = self._with_portfolio(watchlists())
         self._fill_selector(self.current)
         self.changed.emit()
 
@@ -235,14 +270,22 @@ class WatchlistPanel(QWidget):
         self.selector.blockSignals(True)
         self.selector.clear()
         self.selector.addItems(list(self.lists))
-        self.selector.setCurrentText(name if name in self.lists else next(iter(self.lists)))
+        user = [n for n in self.lists if not self.is_portfolio(n)]
+        self.selector.setCurrentText(name if name in self.lists else (user or [PORTFOLIO])[0])
         self.selector.blockSignals(False)
         self._list_chosen(self.current)
 
     def _list_chosen(self, name: str):
         if self.settings and name:
             self.settings.set(SELECTED_KEY, name)
-        self.delete_btn.setEnabled(len(self.lists) > 1)
+        held = self.is_portfolio(name)
+        self.delete_btn.setEnabled(not held and len(self.lists) > 2)
+        self.rename_btn.setEnabled(not held)
+        for widget in (self.field, self.add_btn, self.add_current_btn):
+            widget.setVisible(not held)  # its symbols come from the holdings
+        self.list.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop if held
+                                  else QAbstractItemView.DragDropMode.InternalMove)
+        self.empty.setText(PORTFOLIO_EMPTY if held else EMPTY)
         self._render()
         if self._visible:
             self.refresh()
@@ -251,7 +294,7 @@ class WatchlistPanel(QWidget):
     def add_symbol(self, symbol: str, name: str | None = None):
         """Add ``symbol`` to the list ``name`` (default: the shown one); already there: nothing changes."""
         symbol, name = canonical_symbol(symbol), name or self.current
-        if not symbol:
+        if not symbol or self.is_portfolio(name):
             return
         self.field.clear()
         if symbol in self.lists[name]:
@@ -266,6 +309,8 @@ class WatchlistPanel(QWidget):
                     self.load_quote(symbol)
 
     def remove_symbol(self, symbol: str):
+        if self.is_portfolio():
+            return
         symbols = [s for s in self.lists[self.current] if s != symbol]
         if self._save(self.current, symbols):
             self.lists[self.current] = symbols
@@ -285,6 +330,9 @@ class WatchlistPanel(QWidget):
         self._set_order([self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())])
 
     def _set_order(self, symbols: list[str]):
+        if self.is_portfolio():
+            self._render()
+            return
         if symbols != self.lists[self.current] and self._save(self.current, symbols):
             self.lists[self.current] = symbols
             self.changed.emit()
@@ -304,6 +352,10 @@ class WatchlistPanel(QWidget):
         symbol = item.data(Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
         menu.addAction(f"Chart {symbol}", lambda: self.open_symbol.emit(symbol))
+        if self.is_portfolio():
+            menu.popup(global_pos)
+            self._menu = menu
+            return
         menu.addAction("Move up", lambda: self.move_symbol(symbol, -1))
         menu.addAction("Move down", lambda: self.move_symbol(symbol, 1))
         menu.addSeparator()
@@ -370,7 +422,9 @@ class WatchlistPanel(QWidget):
         for symbol in self.symbols():
             item = QListWidgetItem()
             item.setData(Qt.ItemDataRole.UserRole, symbol)
-            row = _Row(symbol, self.remove_symbol, self.themes.touch, self.themes)
+            # a held symbol isn't listed by hand: nothing to remove
+            on_remove = None if self.is_portfolio() else self.remove_symbol
+            row = _Row(symbol, on_remove, self.themes.touch, self.themes)
             self.list.addItem(item)
             self.list.setItemWidget(item, row)
             self._update_row(symbol)

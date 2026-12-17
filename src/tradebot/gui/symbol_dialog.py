@@ -232,24 +232,58 @@ class Palette:
     it opens is lost (#230). A modal dialog blocks the main window at once, but until the window manager gives the new
     window the keyboard, keys still go to the main window, and Qt drops input to a blocked window before any widget
     sees it. Non-modal, those keys reach the field or chart the picker was opened from, which hands them over with
-    :func:`forward_key`. Clicking the main window closes it, as clicking off a menu does."""
+    :func:`forward_key`. Clicking the main window closes it, as clicking off a menu does.
+
+    Only a click closes it, not the main window becoming active: with focus following the
+    mouse (Hyprland's default, an option in KDE and others), moving the pointer off the picker
+    activates the main window, and the picker closed under the user's hand. While it is open,
+    keys the main window gets go to its search instead."""
 
     def show_palette(self):
         self.setWindowModality(Qt.WindowModality.NonModal)
+        if getattr(self, "_outside", None) is None:
+            self._outside = _OutsideWatcher(self)
         self.show()
+        # after show(): it removes itself on the first event that finds the picker hidden.
+        # Installed again on every show; a second install only moves it to the front
+        QApplication.instance().installEventFilter(self._outside)
         self.raise_()
         self.activateWindow()
 
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isVisible() and not self.isActiveWindow():
-            QTimer.singleShot(0, self._dismiss_if_left)
+    def owner_window(self) -> QWidget | None:
+        parent = self.parentWidget()
+        return parent.window() if parent is not None else None
 
-    def _dismiss_if_left(self):
-        """Close when the main window took over; not for a dialog opened from here (parameters, colours)."""
-        owner = self.parentWidget().window() if self.parentWidget() is not None else None
-        if self.isVisible() and owner is not None and QApplication.activeWindow() is owner:
-            self.reject()
+
+class _OutsideWatcher(QObject):
+    """While its picker is open: a press or touch in the main window closes the picker, and a
+    key the main window gets is handed to the picker's search (:func:`forward_key`). Windows
+    opened from the picker (parameters, colours) and other applications are left alone. Removes
+    itself once the picker is hidden."""
+
+    PRESSES = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+               QEvent.Type.TouchBegin, QEvent.Type.TabletPress)
+
+    def __init__(self, dialog: QDialog):
+        super().__init__(dialog)
+        self.dialog = dialog
+
+    def eventFilter(self, obj, event):
+        dialog = self.dialog
+        if not dialog.isVisible():
+            QApplication.instance().removeEventFilter(self)
+            return False
+        kind = event.type()
+        watched = kind in self.PRESSES or kind == QEvent.Type.KeyPress
+        if not watched or not isinstance(obj, QWidget):
+            return False
+        owner = dialog.owner_window()
+        if owner is None or obj.window() is not owner:
+            return False
+        if kind == QEvent.Type.KeyPress:
+            return forward_key(dialog, event)
+        dialog.reject()  # the click still reaches the main window (one that closes a menu doesn't)
+        return False
 
 
 def forward_key(dialog: QDialog | None, event) -> bool:

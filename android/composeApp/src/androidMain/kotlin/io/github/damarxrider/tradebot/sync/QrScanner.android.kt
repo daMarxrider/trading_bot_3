@@ -2,6 +2,8 @@
 package io.github.damarxrider.tradebot.sync
 
 import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -41,6 +43,17 @@ actual fun deviceName(): String {
     return (if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model").trim().ifEmpty { "Android phone" }
 }
 
+/**
+ * The activity's lifecycle behind [this] context. Inside a dialog or a bottom sheet (where the
+ * scanner opens) the context is a wrapper of the activity, not the activity: casting it failed,
+ * and the camera said it can't be opened here right after the permission was given.
+ */
+internal tailrec fun Context.lifecycleOwner(): LifecycleOwner? = when (this) {
+    is LifecycleOwner -> this
+    is ContextWrapper -> baseContext.lifecycleOwner()
+    else -> null
+}
+
 @Composable
 actual fun QrScanner(onCode: (String) -> Unit, onUnavailable: (String) -> Unit, modifier: Modifier) {
     val context = LocalContext.current
@@ -53,7 +66,7 @@ actual fun QrScanner(onCode: (String) -> Unit, onUnavailable: (String) -> Unit, 
     }
     LaunchedEffect(Unit) { if (!granted) ask.launch(Manifest.permission.CAMERA) }
     if (!granted) return
-    val owner = context as? LifecycleOwner ?: run {
+    val owner = context.lifecycleOwner() ?: run {
         LaunchedEffect(Unit) { onUnavailable("The camera can't be opened here.") }
         return
     }

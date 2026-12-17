@@ -161,7 +161,7 @@ def panel(themes, config_file, tmp_path):
 
 
 def test_lists_and_the_remembered_selection(panel, tmp_path, themes):
-    assert [panel.selector.itemText(i) for i in range(panel.selector.count())] == ["Main", "Crypto"]
+    assert [panel.selector.itemText(i) for i in range(panel.selector.count())] == ["Portfolio", "Main", "Crypto"]
     assert symbols_shown(panel) == ["AAPL", "MSFT"]
     panel.select("Crypto")
     assert symbols_shown(panel) == ["BTC/USDT"]
@@ -199,8 +199,8 @@ def test_delete_key_removes_the_current_row(panel):
 
 def test_new_rename_delete(panel, monkeypatch):
     answers = iter([("Long term", True), ("Stocks", True), ("Crypto", True)])
-    monkeypatch.setattr(wl.QInputDialog, "getText", lambda *a, **k: next(answers))
-    monkeypatch.setattr(wl.QMessageBox, "information", lambda *a: None)
+    monkeypatch.setattr("tradebot.gui.dialogs.get_text", lambda *a, **k: next(answers))
+    monkeypatch.setattr("tradebot.gui.dialogs.information", lambda *a: None)
     panel.new_list()
     assert panel.current == "Long term" and panel.list.count() == 0 and panel.body.currentWidget() is panel.empty
     panel.select("Main")
@@ -208,10 +208,10 @@ def test_new_rename_delete(panel, monkeypatch):
     assert list(watchlists()) == ["Stocks", "Crypto", "Long term"] and panel.current == "Stocks"
     panel.rename_list()  # "Crypto" is taken
     assert list(watchlists()) == ["Stocks", "Crypto", "Long term"]
-    monkeypatch.setattr(wl.QMessageBox, "question", lambda *a: wl.QMessageBox.StandardButton.No)
+    monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a: wl.QMessageBox.StandardButton.No)
     panel.delete_list()
     assert "Stocks" in watchlists()
-    monkeypatch.setattr(wl.QMessageBox, "question", lambda *a: wl.QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a: wl.QMessageBox.StandardButton.Yes)
     panel.delete_list()
     panel.delete_list()
     assert list(watchlists()) == ["Long term"] and not panel.delete_btn.isEnabled()
@@ -345,3 +345,32 @@ def test_a_ratio_is_stored_canonically_once_and_shown_with_a_division_sign(panel
 
     label = panel.list.itemWidget(panel.list.item(panel.list.count() - 1)).label
     assert ticker_text(label.symbol) == "BTC/USD ÷ ETH/USD"
+
+
+def test_the_portfolio_list_follows_the_holdings_and_is_not_edited_by_hand(panel, monkeypatch):
+    assert panel.current == "Main"  # an empty Portfolio list isn't where it starts
+    changed = []
+    panel.changed.connect(lambda: changed.append(1))
+    panel.set_portfolio(["SAP.DE", "BTC/USDT", "SAP.DE"])
+    assert panel.lists["Portfolio"] == ["SAP.DE", "BTC/USDT"] and changed == [1]
+    assert "SAP.DE" in panel.all_symbols()  # autocomplete and the other pages see the holdings
+    panel.select("Portfolio")
+    assert symbols_shown(panel) == ["SAP.DE", "BTC/USDT"]
+    assert panel.field.isHidden() and panel.add_current_btn.isHidden()
+    assert not panel.rename_btn.isEnabled() and not panel.delete_btn.isEnabled()
+    row = panel.list.itemWidget(panel.list.item(0))
+    row.enterEvent(None)
+    assert not row.remove.isVisibleTo(row)  # no remove button on a held symbol
+    panel.add_symbol("NVDA")
+    panel.remove_symbol("SAP.DE")
+    panel.move_symbol("BTC/USDT", -1)
+    assert symbols_shown(panel) == ["SAP.DE", "BTC/USDT"] and "Portfolio" not in watchlists()
+    panel.set_portfolio(["ETH/USDT"])  # the next load replaces it
+    assert symbols_shown(panel) == ["ETH/USDT"]
+    panel.reload()  # a sync re-reads the config: the holdings stay
+    assert panel.lists["Portfolio"] == ["ETH/USDT"] and panel.current == "Portfolio"
+    monkeypatch.setattr("tradebot.gui.dialogs.get_text", lambda *a, **k: ("Portfolio", True))
+    monkeypatch.setattr("tradebot.gui.dialogs.information", lambda *a: None)
+    panel.select("Main")
+    panel.new_list()  # the name is taken by the holdings
+    assert "Portfolio" not in watchlists()

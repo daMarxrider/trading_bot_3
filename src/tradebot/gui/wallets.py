@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from tradebot.gui import dialogs
 from tradebot.gui.common import DataFrameModel, TableWithEmpty, run_async
 from tradebot.gui.theme import ThemeManager
 from tradebot.wallets.core import DECOY_MAX, DECOY_MIN, Chain, WalletError
@@ -365,7 +366,7 @@ class WalletsView(QWidget):
 
     def add(self) -> None:
         dialog = AddWalletDialog(self.service, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if dialogs.exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
         chain, address, label = dialog.result_values()
         self.status.emit("adding the wallet" + (" and choosing decoys …"
@@ -391,7 +392,7 @@ class WalletsView(QWidget):
 
     def edit_settings(self) -> None:
         dialog = WalletSettingsDialog(self.service, self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        if dialogs.exec_dialog(dialog) != QDialog.DialogCode.Accepted:
             return
         dialog.save()
         started = time.monotonic()

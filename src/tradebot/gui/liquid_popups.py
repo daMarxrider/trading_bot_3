@@ -13,7 +13,8 @@ A popup is its own window, so no lens of the main window can reach under it. Ins
   image offscreen, with the same shader as the lenses. The popup paints it below its own content.
 * Without OpenGL the popup gets a tinted, rounded panel.
 
-Nothing happens while another theme is on: the popups paint as the stylesheet says.
+In the other themes the popups paint as the stylesheet says; only a dropdown's list is widened
+to its items (:func:`widen_list`).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from PyQt6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
+    QComboBox,
     QGroupBox,
     QMainWindow,
     QProxyStyle,
@@ -343,13 +345,49 @@ class PopupGlass(QObject):
         p.end()
 
 
+def widen_list(popup: QWidget) -> None:
+    """The open list ``popup`` of a dropdown at least as wide as its widest item, on its screen.
+    The list starts at its box's width (``combobox-popup: 0``), and a box narrower than its
+    items cut them off with an ellipsis."""
+    box = popup.parentWidget()
+    if not isinstance(box, QComboBox):
+        return
+    view = box.view()
+    need = view.sizeHintForColumn(box.modelColumn()) + 2 * view.frameWidth()
+    need += popup.width() - view.width()  # the frame around the list
+    if box.count() > box.maxVisibleItems():  # its scroll bar takes from the items' width
+        need += view.verticalScrollBar().sizeHint().width()
+    if need <= popup.width():
+        return
+    screen = popup.screen().availableGeometry()
+    rect = QRect(popup.geometry())
+    rect.setWidth(min(need, screen.width()))
+    if rect.right() > screen.right():
+        rect.moveRight(screen.right())
+    popup.setGeometry(rect)
+
+
+class ListWidth(QObject):
+    """Widens the open lists of dropdowns as they're shown (:func:`widen_list`), in every theme."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Show and isinstance(obj, QWidget):
+            try:  # an exception here would abort the app
+                widen_list(obj)
+            except Exception:
+                log.exception("dropdown list width")
+        return False
+
+
 class LiquidStyle(QProxyStyle):
     """The app's own style, plus: every popup window that Qt polishes goes to ``glass`` (Liquid),
-    and checkboxes are switches (Rune Vibrancy, #376)."""
+    checkboxes are switches (Rune Vibrancy, #376), and a dropdown's list gets as wide as its
+    items (every theme)."""
 
     def __init__(self, key: str, glass: PopupGlass):
         super().__init__(key)
         self.glass = glass
+        self.lists = ListWidth(glass)
 
     def polish(self, target):
         """Qt polishes every widget again when the stylesheet changes: a theme switch puts the
@@ -362,6 +400,9 @@ class LiquidStyle(QProxyStyle):
                     self.glass.adopt(target)
                 else:
                     self.glass.release(target)
+                if popup_kind(target) == "menu" and isinstance(target.parentWidget(), QComboBox):
+                    target.removeEventFilter(self.lists)  # polished again on a theme switch
+                    target.installEventFilter(self.lists)
             except Exception:
                 log.exception("popup glass: %s", type(target).__name__)
         return result

@@ -143,6 +143,74 @@ def test_a_card_casts_a_shadow_that_follows_it(app, tmp_path):
     window.close()
 
 
+@pytest.mark.parametrize("dpr", [1.0, 1.25, 1.5, 2.0])
+def test_a_card_paints_the_backdrop_where_it_is_at_any_scale(app, tmp_path, dpr):
+    """A card's fill is its part of the root's picture, which is in device pixels. Qt lays the
+    picture out by its pixel ratio and applies the ratio to the brush's transform too: scaled or
+    moved by a transform, the cards showed it shrunk and tiled (a hard edge across them) or from
+    the wrong place on HiDPI (#376). Here the picture is red down and green across, so each card,
+    a card in a card and a card scrolled in a scroll area must show the colours of where they are."""
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QLinearGradient, QPainter
+    from PyQt6.QtWidgets import QScrollArea
+
+    from tradebot.gui.vibrancy import Shadows
+
+    themes = ThemeManager(user_dir=tmp_path)
+    root = GlassBackdrop(themes)
+    root.resize(400, 300)
+    card = QFrame(root, objectName="Card")
+    card.setGeometry(150, 150, 240, 140)
+    inner = QFrame(card, objectName="Card")  # depth 2
+    inner.setGeometry(40, 40, 120, 60)
+    scroll = QScrollArea(root)
+    scroll.setGeometry(10, 10, 130, 280)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    content = QWidget()
+    content.resize(110, 600)
+    scrolled = QFrame(content, objectName="Card")
+    scrolled.setGeometry(0, 300, 110, 200)
+    scroll.setWidget(content)
+    shadows = Shadows(root, themes)
+
+    def ramp(t, depth):  # the panels' picture; the root's own (depth 0) black, so it can't stand in
+        def paint(p):
+            p.fillRect(0, 0, 400, 300, QColor(0, 0, 0))
+            if depth:
+                down = QLinearGradient(QPointF(0, 0), QPointF(0, 300))
+                down.setColorAt(0, QColor(0, 0, 0))
+                down.setColorAt(1, QColor(255, 0, 0))
+                p.fillRect(0, 0, 400, 300, down)
+                across = QLinearGradient(QPointF(0, 0), QPointF(400, 0))
+                across.setColorAt(0, QColor(0, 0, 0))
+                across.setColorAt(1, QColor(0, 255, 0))
+                p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                p.fillRect(0, 0, 400, 300, across)
+
+        return theming.smooth_image(400, 300, dpr, paint)
+
+    root.tinted_image = ramp
+    themes.apply("rune")
+    root.show()
+    app.processEvents()
+    scroll.verticalScrollBar().setValue(250)  # the scrolled card: at y 10 + 300 - 250 = 60
+    app.processEvents()
+    shot = root.grab().toImage()
+    for panel, points in ((card, [(20, y) for y in range(20, 130, 10)] + [(x, 120) for x in range(20, 230, 10)]),
+                          (inner, [(x, y) for x in (20, 60, 100) for y in (20, 40)]),
+                          (scrolled, [(x, y) for x in (20, 55, 90) for y in range(20, 190, 20)])):
+        at = panel.mapTo(root, panel.rect().topLeft())
+        for x, y in points:
+            rx, ry = at.x() + x, at.y() + y
+            c = shot.pixelColor(rx, ry)
+            want = (255 * (ry + 0.5) / 300, 255 * (rx + 0.5) / 400)
+            assert abs(c.red() - want[0]) <= 3 and abs(c.green() - want[1]) <= 3, (
+                panel is card, panel is inner, rx, ry, c.red(), c.green(), want)
+    themes.apply("graphite")
+    assert not shadows.panels
+    root.close()
+
+
 def test_soft_gradients_have_no_bands(app):
     """A slow fade at 8 bits is flat runs of one value with steps between: rings that glass bends
     into wavy contours (#376). Drawn deep and cut with noise, no run is long and the mean still
@@ -272,3 +340,28 @@ def test_a_card_s_fill_keeps_the_dither(app, tmp_path):
     assert card.property("tinted") is False
     root.close()
     del shadows
+
+
+def test_a_page_rescan_finds_the_new_cards_on_that_page(app, tmp_path):
+    """A page switch looks only at the page shown, not at every page of the window."""
+    from tradebot.gui.vibrancy import Shadows
+
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QWidget()
+    window.resize(600, 400)
+    root = GlassBackdrop(themes, window)
+    root.setGeometry(window.rect())
+    page, other = QWidget(root), QWidget(root)
+    page.setGeometry(0, 0, 600, 400)
+    shadows = Shadows(root, themes)
+    window.show()
+    themes.apply("rune")
+    card = QFrame(page, objectName="Card")
+    card.setGeometry(100, 100, 200, 100)
+    elsewhere = QFrame(other, objectName="Card")
+    shadows.rescan(page)
+    app.processEvents()
+    assert shadows.panels == [card] and elsewhere not in shadows.tinted
+    shadows.rescan()  # the whole window, as a theme change does
+    assert elsewhere in shadows.panels
+    window.close()

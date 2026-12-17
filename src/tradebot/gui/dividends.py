@@ -30,7 +30,7 @@ from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_m
 from tradebot.gui.dividend_history import GrowthPage, HistoryPage
 from tradebot.gui.springs import SegmentKnob
 from tradebot.gui.symbol_cell import SymbolLabel, install_symbol_column
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 DASH, TIMES = chr(0x2013), chr(0xD7)  #: en dash for a missing figure; the "x" of "0.51 USD x 25"
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -131,7 +131,7 @@ class ReceivedChart(pg.PlotWidget):
 
     def redraw(self):
         t = self.themes.current
-        self.setBackground(None if t.glass else qcolor(t.panel))
+        plot_background(self, t)
         for name in ("right", "bottom"):
             self.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
             self.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
@@ -146,12 +146,12 @@ class ReceivedChart(pg.PlotWidget):
         xs = list(range(len(values)))
         if two:
             self.addItem(pg.BarGraphItem(x=[x - off for x in xs], height=[v[0] for v in values],
-                                         width=width, brush=last, pen=pg.mkPen(None)))
+                                         width=width, brush=last, name="Last year", pen=pg.mkPen(None)))
         net = [v[1] for v in values]
-        self.addItem(pg.BarGraphItem(x=[x + off for x in xs], height=net, width=width,
+        self.addItem(pg.BarGraphItem(x=[x + off for x in xs], height=net, width=width, name="Net",
                                      brush=qcolor(t.accent), pen=pg.mkPen(None)))
         self.addItem(pg.BarGraphItem(x=[x + off for x in xs], y0=net, height=[v[2] for v in values],
-                                     width=width, brush=tax, pen=pg.mkPen(None)))
+                                     width=width, brush=tax, name="Tax", pen=pg.mkPen(None)))
         self.getAxis("bottom").setTicks([list(enumerate(labels))])
         top = max([v[0] for v in values] + [v[1] + v[2] for v in values] + [1.0])
         self.setXRange(-0.6, len(values) - 0.4, padding=0)

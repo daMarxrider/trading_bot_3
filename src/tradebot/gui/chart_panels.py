@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
     QFrame,
@@ -194,7 +194,12 @@ class ChartPanels(QWidget):
         self.bar_dock = QFrame(objectName="ToolBarDock")
         self.bar_dock.setLayout(self.bars)
 
+        self._drag: ChartView | None = None  # the panel whose grip is being dragged
+        self._drop: ChartView | None = None  # the panel it would swap places with
         first = self._new_panel()
+        #: the first panel: its sidebar serves every panel, and it is never closed, wherever it
+        #: was dragged to
+        self.owner = first
         self.active = first
         lay = QVBoxLayout(self)
         lay.setContentsMargins(*PAGE_MARGINS)
@@ -224,7 +229,7 @@ class ChartPanels(QWidget):
         if on == self.floating:
             return
         self.floating = on
-        lay, body, sidebar = self.layout(), self._body, self.panels[0].sidebar
+        lay, body, sidebar = self.layout(), self._body, self.owner.sidebar
         if on:
             lay.removeWidget(self.bar_dock)
             body.removeWidget(self.rail_frame)
@@ -253,7 +258,7 @@ class ChartPanels(QWidget):
     def _raise_overlays(self):
         """The floating glass above the charts, also above panels and previews made later."""
         if self.floating:
-            for widget in (self.bar_dock, self.rail_frame, self.panels[0].sidebar, self.ticker):
+            for widget in (self.bar_dock, self.rail_frame, self.owner.sidebar, self.ticker):
                 widget.raise_()
 
     def resizeEvent(self, event):
@@ -268,9 +273,14 @@ class ChartPanels(QWidget):
         if not self.floating:
             return
         g, w, h = FLOAT_GAP, self.width(), self.height()
-        sidebar = self.panels[0].sidebar
-        bar_h = self.bar_dock.sizeHint().height()
-        self.bar_dock.setGeometry(g, g, max(0, w - 2 * g), bar_h)
+        sidebar = self.owner.sidebar
+        bar_w = max(0, w - 2 * g)
+        # the height at this width: the size hint is the wrapping toolbar's at its narrowest,
+        # two rows even where one fits (an empty band under the tools on a wide window)
+        bar_h = self.bar_dock.heightForWidth(bar_w)
+        if bar_h < 0:
+            bar_h = self.bar_dock.sizeHint().height()
+        self.bar_dock.setGeometry(g, g, bar_w, bar_h)
         top = 2 * g + bar_h
         side_w = sidebar.sizeHint().width()
         sidebar.setGeometry(w - g - side_w, top, side_w, max(0, h - top - g))
@@ -327,7 +337,7 @@ class ChartPanels(QWidget):
 
     @property
     def opengl_note(self) -> str:
-        return self.panels[0].opengl_note
+        return self.owner.opengl_note
 
     def load(self):
         for panel in self.visible_panels():
@@ -351,12 +361,13 @@ class ChartPanels(QWidget):
         return btn
 
     def _new_panel(self) -> ChartView:
-        panel = self._factory(host=self, shared=self.panels[0] if self.panels else None)
+        panel = self._factory(host=self, shared=self.owner if self.panels else None)
         panel.status.connect(self.status)
         panel.loading.connect(lambda symbol, tf, p=panel: self._followed(p, symbol, tf))
         panel.hovered.connect(lambda t, y, h, p=panel: self._hovered(p, t, y, h))
         panel.pressed.connect(lambda p=panel: self.activate(p))
         panel.price.vb.sigXRangeChanged.connect(lambda *_, p=panel: self._time_moved(p))
+        panel.grip.installEventFilter(self)
         first = not self.panels
         panel.toolbar.setVisible(first)
         panel.tool_rail.setVisible(first)
@@ -372,7 +383,7 @@ class ChartPanels(QWidget):
         cols, rows = max(1, min(cols, MAX_COLS)), max(1, min(rows, MAX_ROWS))
         n = cols * rows
         while len(self.panels) > n:
-            self._close_panel(self.panels[-1])
+            self._close_panel(next(p for p in reversed(self.panels) if p is not self.owner))
         fresh = []
         while len(self.panels) < n:
             panel = self._new_panel()
@@ -477,6 +488,8 @@ class ChartPanels(QWidget):
 
     def _mark_active(self):
         several = len(self.visible_panels()) > 1
+        for panel in self.panels:
+            panel.grip.setVisible(several)
         for i, panel in enumerate(self.panels):
             active = several and panel is self.active
             _repolish(panel.frame, "state", ("active" if active else "idle") if several else "")
@@ -487,6 +500,54 @@ class ChartPanels(QWidget):
         self.menu.close()
         n = cols * rows
         self.status.emit(f"{grid_label(cols, rows)} panels" if n > 1 else "one chart")
+
+    # -- moving a panel by its grip ---------------------------------------------------------------
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        panel = next((p for p in self.panels if p.grip is obj), None)
+        if panel is None or kind not in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                                         QEvent.Type.MouseButtonRelease):
+            return super().eventFilter(obj, event)
+        if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._drag = panel
+            obj.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.activate(panel)
+        elif kind == QEvent.Type.MouseMove and self._drag is not None:
+            self._mark_drop(self.panel_at(event.globalPosition().toPoint()))
+        elif kind == QEvent.Type.MouseButtonRelease and self._drag is not None:
+            target, dragged = self._drop, self._drag
+            self._mark_drop(None)
+            self._drag = None
+            obj.setCursor(Qt.CursorShape.OpenHandCursor)
+            if target is not None:
+                self.swap(dragged, target)
+        return True
+
+    def panel_at(self, global_pos) -> ChartView | None:
+        """The shown panel under ``global_pos``, other than the one being dragged."""
+        for panel in self.visible_panels():
+            inside = panel.rect().contains(panel.mapFromGlobal(global_pos))
+            if panel is not self._drag and panel.isVisible() and inside:
+                return panel
+        return None
+
+    def _mark_drop(self, target: ChartView | None):
+        if target is self._drop:
+            return
+        for panel in (self._drop, target):
+            if panel is not None:
+                _repolish(panel.frame, "drop", panel is target)
+        self._drop = target
+
+    def swap(self, a: ChartView, b: ChartView):
+        """``a`` and ``b`` change places in the grid."""
+        i, j = self.panels.index(a), self.panels.index(b)
+        self.panels[i], self.panels[j] = b, a
+        self._place(self.visible_panels(), *self.grid)
+        self._mark_active()
+        self._place_overlays()  # the first column is under the floating rail (Liquid)
+        self.remember()
+        self.status.emit(f"chart moved to place {j + 1}")
 
     # -- links -----------------------------------------------------------------------------------
     def link(self, key: str) -> bool:
@@ -594,7 +655,7 @@ class ChartPanels(QWidget):
         settings = self.settings
         self._restoring = True
         try:
-            self.panels[0].restore_state(settings.get(ChartView.SESSION_KEY) if settings else None)
+            self.owner.restore_state(settings.get(ChartView.SESSION_KEY) if settings else None)
             saved = settings.get(LAYOUT_KEY) if settings else None
             if saved:
                 self._apply_layout(saved, load=False)

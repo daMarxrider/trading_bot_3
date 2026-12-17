@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
 
 from tradebot.config import Settings
 from tradebot.core.timeframes import TIMEFRAMES
+from tradebot.gui import dialogs
 from tradebot.gui.common import DataFrameModel, Kpi, Panes, SymbolCompleter, TableWithEmpty, kpi_strip, up_down_mark
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.symbol_cell import install_symbol_column
@@ -71,6 +72,39 @@ def parse_params(text: str) -> dict[str, float | str]:
 
 def _money(v: float) -> str:
     return f"{v:,.2f}"
+
+
+class _FormPage(QWidget):
+    """The bot's fields as label/field pairs: two pairs per row when the editor is wide, so the
+    whole bot fits without scrolling; one when it is narrow, so no dropdown cuts its choice off
+    (a strategy's name at the 1024 px window)."""
+
+    TWO_PER_ROW_FROM = 580  #: px: two pairs whose fields show "bollinger_reversion" whole
+
+    def __init__(self, pairs: list[tuple[QWidget, QWidget]], tail: QWidget):
+        super().__init__()
+        self.pairs, self.tail = pairs, tail
+        self.form = QGridLayout()
+        self.form.setHorizontalSpacing(10)
+        self.form.setVerticalSpacing(8)
+        self.per_row = 0
+        self._place(2)
+
+    def _place(self, per_row: int):
+        self.per_row = per_row
+        for i, (label, field) in enumerate(self.pairs):
+            row, col = divmod(i, per_row)
+            self.form.addWidget(label, row, col * 2)
+            self.form.addWidget(field, row, col * 2 + 1)
+        self.form.addWidget(self.tail, -(-len(self.pairs) // per_row), 1, 1, per_row * 2 - 1)
+        self.form.setColumnStretch(1, 1)
+        self.form.setColumnStretch(3, 1 if per_row == 2 else 0)
+
+    def resizeEvent(self, event):
+        per_row = 2 if event.size().width() >= self.TWO_PER_ROW_FROM else 1
+        if per_row != self.per_row:
+            self._place(per_row)
+        super().resizeEvent(event)
 
 
 class BotsView(QWidget):
@@ -237,28 +271,18 @@ class BotsView(QWidget):
         self.delete_btn = QPushButton("Delete")
         bind_icon(self.delete_btn, "trash", self.themes, off="text")
         self.delete_btn.clicked.connect(self.delete_bot)
-        form = QGridLayout()  # two label/field pairs per row: the whole bot fits without scrolling
-        form.setHorizontalSpacing(10)
-        form.setVerticalSpacing(8)
         pairs = (("Name", self.f_name), ("Symbol", self.f_symbol), ("Strategy", self.f_algo),
                  ("Parameters", self.f_params), ("Timeframe", self.f_tf), ("Stake", self.f_stake),
                  ("Data / broker", self.f_broker), ("Mode", self.f_mode), ("Max daily loss", self.f_daily),
                  ("Max drawdown", self.f_drawdown))
-        for i, (label, w) in enumerate(pairs):
-            row, col = divmod(i, 2)
-            form.addWidget(QLabel(label, objectName="Muted"), row, col * 2)
-            form.addWidget(w, row, col * 2 + 1)
-        form.setColumnStretch(1, 1)
-        form.setColumnStretch(3, 1)
-        form.addWidget(self.f_enabled, len(pairs) // 2, 1, 1, 3)
         buttons = QHBoxLayout()
         buttons.addWidget(self.delete_btn)
         buttons.addStretch()
         buttons.addWidget(self.save_btn)
-        page = QWidget()
+        page = _FormPage([(QLabel(label, objectName="Muted"), w) for label, w in pairs], self.f_enabled)
         lay = QVBoxLayout(page)
         lay.setContentsMargins(4, 8, 4, 4)
-        lay.addLayout(form)
+        lay.addLayout(page.form)
         lay.addLayout(buttons)
         lay.addStretch()
         return page
@@ -272,8 +296,11 @@ class BotsView(QWidget):
         self.l_daily = QDoubleSpinBox(maximum=1e12, decimals=2, specialValueText="off",
                                       toolTip="Every bot halts for the rest of the UTC day when all of them together "
                                               "lost this much, realised plus open")
-        self.l_close = QCheckBox("Sell the open positions when the daily limit halts the bots")
-        self.l_autostart = QCheckBox("Start the enabled bots when the app opens",
+        # short: the editor is 360 px wide in a 1024 px window; the tooltips say it whole
+        self.l_close = QCheckBox("Sell open positions on a daily halt",
+                                 toolTip="Sell the open positions when the daily limit halts the bots")
+        self.l_autostart = QCheckBox("Start enabled bots with the app",
+                                     toolTip="Start the enabled bots when the app opens",
                                      checked=bool(self.settings.get(AUTOSTART_KEY, False)) if self.settings else False)
         self.l_autostart.toggled.connect(self._autostart_toggled)
         save = QPushButton("Save limits", objectName="Primary")
@@ -317,7 +344,7 @@ class BotsView(QWidget):
 
     def _store(self, bots: BotSet) -> bool:
         if self._load_error:  # never overwrite a file the user has to fix by hand
-            QMessageBox.warning(self, "Bots", f"bots.toml could not be read, so it is not overwritten:\n\n"
+            dialogs.warning(self, "Bots", f"bots.toml could not be read, so it is not overwritten:\n\n"
                                               f"{self._load_error}")
             return False
         try:
@@ -396,7 +423,7 @@ class BotsView(QWidget):
         except (KeyError, ValueError, TypeError) as exc:
             msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else str(exc)
             self.status.emit(f"bots: {msg}")
-            QMessageBox.warning(self, "Bots", str(msg))
+            dialogs.warning(self, "Bots", str(msg))
             return False
         if not self._store(bots):
             return False
@@ -409,7 +436,7 @@ class BotsView(QWidget):
         name = self._editing
         if name is None:
             return
-        if QMessageBox.question(self, "Delete bot", f"Delete {name} from bots.toml? A running bot is stopped first."
+        if dialogs.question(self, "Delete bot", f"Delete {name} from bots.toml? A running bot is stopped first."
                                 ) != QMessageBox.StandardButton.Yes:
             return
         bots = BotSet([b for b in self.bots.bots if b.name != name], self.bots.limits)

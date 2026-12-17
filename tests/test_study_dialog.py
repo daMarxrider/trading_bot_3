@@ -12,7 +12,7 @@ pytest.importorskip("pyqtgraph")
 
 from PyQt6.QtCore import QEvent, Qt  # noqa: E402
 from PyQt6.QtGui import QKeyEvent  # noqa: E402
-from PyQt6.QtWidgets import QApplication  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QDialog  # noqa: E402
 
 import tradebot.gui.chart as chart_mod  # noqa: E402
 from tradebot.algorithms import algorithm_names  # noqa: E402
@@ -239,14 +239,52 @@ def test_keys_typed_while_a_picker_opens_reach_its_search(chart, monkeypatch):
                                                   "x"))  # once it has the keyboard, keys go to it directly
 
 
-def test_a_picker_closes_when_the_main_window_is_clicked_but_not_for_its_own_dialogs(chart, monkeypatch):
-    d = chart.open_studies()
+def _press(widget):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    pos = QPointF(5, 5)
+    QApplication.sendEvent(widget, QMouseEvent(QEvent.Type.MouseButtonPress, pos, widget.mapToGlobal(pos),
+                                               Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                                               Qt.KeyboardModifier.NoModifier))
+
+
+def _open_symbols(chart):
+    from tradebot.symbols import SymbolSearch
+
+    chart.symbols.search = SymbolSearch(lambda: ["AAPL", "MSFT"], remote=[])  # offline
+    return chart.symbols.open_dialog("")
+
+
+#: both pickers share the Palette behaviour (#230): the indicator dialog and the symbol dialog
+PICKERS = {"indicators": lambda chart: chart.open_studies(), "symbols": _open_symbols}
+
+
+@pytest.mark.parametrize("picker", PICKERS)
+def test_a_picker_stays_open_when_focus_follows_the_mouse_back_to_the_main_window(chart, monkeypatch,
+                                                                                  picker):
+    d = PICKERS[picker](chart)
     owner = chart.window()
-    monkeypatch.setattr(QApplication, "activeWindow", staticmethod(lambda: d))  # e.g. a parameter dialog of its own
-    d._dismiss_if_left()
+    monkeypatch.setattr(QApplication, "activeWindow", staticmethod(lambda: owner))  # the pointer moved off it
+    monkeypatch.setattr(d, "isActiveWindow", lambda: False)
+    QApplication.sendEvent(d, QEvent(QEvent.Type.ActivationChange))
+    QApplication.processEvents()
     assert d.isVisible()
-    monkeypatch.setattr(QApplication, "activeWindow", staticmethod(lambda: owner))
-    d._dismiss_if_left()
+    d.query.clear()
+    QApplication.sendEvent(owner, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_R, Qt.KeyboardModifier.NoModifier, "r"))
+    assert d.query.text() == "r"  # what the main window got goes to the search
+    d.reject()
+
+
+@pytest.mark.parametrize("picker", PICKERS)
+def test_a_picker_closes_when_the_main_window_is_clicked_but_not_for_its_own_dialogs(chart, picker):
+    d = PICKERS[picker](chart)
+    own = QDialog(d)  # e.g. a parameter dialog opened from the picker
+    own.show()
+    _press(own)
+    assert d.isVisible()
+    own.close()
+    _press(chart.canvas)
     assert not d.isVisible()
 
 

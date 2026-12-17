@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QStackedWidget, QToo
 
 from tradebot.data.market import OrderBook, is_crypto
 from tradebot.gui.common import run_async
-from tradebot.gui.theme import ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 REFRESH_MS = 15_000
 RANGES = {"±1 %": 0.01, "±2 %": 0.02, "±5 %": 0.05, "±10 %": 0.10}  #: how far from the mid price the chart reaches
@@ -97,6 +97,8 @@ class DepthPanel(QWidget):
         lay.addLayout(head)
         lay.addWidget(self.body, 1)
         self.timer = QTimer(self, interval=REFRESH_MS, timeout=self.refresh)
+        plot_background(self.plot, themes.current)  # also before the first book: no light default fill
+        themes.changed.connect(lambda t: plot_background(self.plot, t))
         themes.changed.connect(lambda _: self._render())
         self._show_message("Load a crypto chart to see its order book.")
 
@@ -169,7 +171,7 @@ class DepthPanel(QWidget):
         self.body.setCurrentWidget(self._page)
         plot = self.plot
         plot.clear()
-        plot.setBackground(None)
+        plot_background(plot, t)
         item = plot.getPlotItem()
         for axis in ("bottom", "left"):
             ax = item.getAxis(axis)
@@ -177,14 +179,14 @@ class DepthPanel(QWidget):
             ax.setTextPen(pg.mkPen(qcolor(t.muted)))
         # step areas that start at the best price and end at the edge of the range
         top = float(max(bc.max(), ac.max()))
-        for (x, y), color in ((outward(bp, bc, mid * (1 - within)), t.up),
-                              (outward(ap, ac, mid * (1 + within)), t.down)):
+        for (x, y), color, name in ((outward(bp, bc, mid * (1 - within)), t.up, "bids, total size"),
+                                    (outward(ap, ac, mid * (1 + within)), t.down, "asks, total size")):
             fill = qcolor(color)
             fill.setAlpha(70)
             curve = pg.PlotDataItem(x, y, pen=pg.mkPen(qcolor(color), width=1.6), fillLevel=0,
-                                    brush=pg.mkBrush(fill))
+                                    brush=pg.mkBrush(fill), name=name)
             plot.addItem(curve)
-        plot.addItem(pg.InfiniteLine(mid, angle=90, pen=pg.mkPen(qcolor(t.muted), width=1,
+        plot.addItem(pg.InfiniteLine(mid, angle=90, name="mid price", pen=pg.mkPen(qcolor(t.muted), width=1,
                                                                   style=Qt.PenStyle.DotLine)))
         for text, x, anchor, color in (("bids", mid * (1 - within * 0.97), (0, 0), t.up),
                                        ("asks", mid * (1 + within * 0.97), (1, 0), t.down)):

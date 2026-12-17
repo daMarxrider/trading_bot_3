@@ -23,12 +23,13 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -123,11 +124,12 @@ BUILTIN: dict[str, Theme] = {
         text="#eef1ff", muted="#9aa3c7", accent="#7c9cff", up="#2ee6a6", down="#ff5c8a",
         grid="rgba(255, 255, 255, 0.07)", input_bg="rgba(255, 255, 255, 0.08)", selection="rgba(124, 156, 255, 0.35)",
         radius=16, glass=True,
+        accent_ink="#0b1030",  # white on the light accent is 2.6:1, too faint on a checked button
     ),
     "dark": Theme(
         name="Modern Dark", bg="#0f1115", panel="#171a21", panel_border="#262b36", text="#e6e8ee", muted="#8b93a7",
         accent="#3d8bfd", up="#26a69a", down="#ef5350", grid="#232733", input_bg="#1d212a", selection="#2b4a7d",
-        radius=8,
+        radius=8, accent_ink="#0b1020",  # white on this blue is 3.3:1, faint on a checked button
     ),
     "light": Theme(
         name="Light", bg="#f3f5f9", panel="#ffffff", panel_border="#dde2ec", text="#1b2130", muted="#667089",
@@ -189,6 +191,12 @@ QToolButton::menu-indicator {{ image: none; }}
    rules, and touch mode's size and padding, pushed them out of the text's row (#226) */
 QLineEdit QToolButton {{ background: transparent; border: none; padding: 0; min-height: 0; }}
 QToolButton#ChartCorner {{ padding: 0; min-height: 0; }}
+/* the chart's corner buttons sit on its time axis: always an opaque fill (a see-through one shows
+   the dates under it), so they read in every theme checked or not, enabled or not */
+QToolButton#ChartCorner:!checked {{ background: {corner_bg}; }}
+QToolButton#ChartCorner:!checked:hover {{ border-color: {accent}; }}
+QToolButton#ChartCorner:disabled {{ background: {corner_bg}; color: {muted}; border-color: {panel_border}; }}
+QToolButton#ChartCorner:checked:disabled {{ border-color: {accent}; }}
 QTabWidget::pane {{ border: none; }}
 QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent; padding: 7px 12px; margin-right: 2px; }}
 QTabBar::tab:hover {{ color: {text}; }}
@@ -198,6 +206,7 @@ QFrame#Chip QToolButton {{ background: transparent; border: none; padding: 3px 6
 QFrame#ChartFrame {{ background: {panel}; border: none; }}
 QFrame#ChartFrame[state="idle"] {{ border: 1px solid {panel_border}; }}
 QFrame#ChartFrame[state="active"] {{ border: 2px solid {accent}; }}
+QFrame#ChartFrame[drop="true"] {{ border: 2px dashed {accent}; background: {selection}; }}
 QToolButton#GridCell {{ background: {input_bg}; border: 1px solid {panel_border};
     border-radius: {radius_sm}px; padding: 0; min-height: 0; }}
 QToolButton#GridCell:hover {{ border-color: {accent}; }}
@@ -250,8 +259,29 @@ QCalendarWidget QToolButton:hover {{ background: {selection}; }}
 QCalendarWidget QToolButton#qt_calendar_prevmonth, QCalendarWidget QToolButton#qt_calendar_nextmonth {{ font-size: 18px; }}
 QCalendarWidget QAbstractItemView {{ selection-background-color: {accent}; selection-color: {accent_ink}; outline: 0; }}
 QCalendarWidget QAbstractItemView:disabled {{ color: {muted}; }}
+/* a dropdown's list drops below its box. In the style's default (combobox-popup: 1) Qt pads the
+   list with a margin above and below that the style paints from the system palette: a white band
+   at both ends of every list, in every theme. The list's own rule never reaches that margin */
+QComboBox {{ combobox-popup: 0; }}
 QComboBox QAbstractItemView, QMenu, QAbstractItemView#SymbolPopup {{ background: {menu_bg}; border: 1px solid {panel_border}; selection-background-color: {selection}; }}
+/* the hovered item: the theme's selection fill under the theme's text (the system's highlighted
+   text is white, unreadable on a light theme's selection), no focus frame around it; the items
+   as roomy as a menu's, their text in line with the box's */
+QComboBox QAbstractItemView {{ selection-color: {text}; outline: 0; }}
+QComboBox QAbstractItemView::item {{ padding: 4px 8px; }}
 QMenu::item {{ padding: 5px 22px; }}
+QFrame#PaneDropLine {{ background: {accent}; border: none; }}
+QFrame#Popover {{ background: {menu_bg}; border: 1px solid {border_strong}; }}
+QFrame#Popover QScrollArea, QWidget#PopoverBody {{ background: transparent; }}
+QLabel#GroupHead {{ color: {muted}; font-size: 11px; font-weight: 600; padding: 4px 0 2px 0; }}
+QFrame#Popover QCheckBox, QLabel#Names {{ font-family: 'IBM Plex Mono'; font-size: 12px; }}
+QLabel#Names {{ color: {muted}; background: transparent; }}
+QLabel#Names[none="true"] {{ color: {warn}; }}
+QLabel#LinkText {{ color: {accent}; background: transparent; }}
+QLabel#Count {{ color: {muted}; font-family: 'IBM Plex Mono'; font-size: 12px; }}
+QPushButton#IndicatorSummary {{ text-align: left; padding: 0; }}
+QToolButton#Link {{ background: transparent; border: none; color: {accent}; padding: 2px 4px; }}
+QToolButton#Link:hover {{ color: {accent_hover}; }}
 QMenu QPushButton#LoadoutName {{ background: transparent; border: none; border-radius: 0; text-align: left; padding: 5px 22px; }}
 QMenu QPushButton#LoadoutName:hover {{ background: {selection}; }}
 QMenu QToolButton#LoadoutDelete {{ background: transparent; border: none; color: {muted}; padding: 2px 8px; }}
@@ -306,9 +336,6 @@ QFrame#ToolBarDock, QFrame#ToolDock {{ background: {panel}; border: 1px solid {p
     border-radius: {radius}px; }}
 QFrame#ChartFrame {{ background: transparent; }}
 QFrame#ToolDock QFrame#ToolRail {{ border: none; }}
-/* the chart's corner buttons sit on its time axis: a see-through fill would show the years
-   under it */
-QToolButton#ChartCorner:!checked {{ background: {menu_bg}; }}
 QFrame#TickerLens {{ background: {panel}; border: 1px solid {panel_border};
     border-radius: {radius}px; }}
 QFrame#TickerLens[lensed="true"] {{ background: transparent; border-color: transparent; }}
@@ -319,7 +346,6 @@ QLabel#TickerPrice, QLabel#TickerChange {{ font-family: 'IBM Plex Mono'; font-si
 QMenu {{ background: transparent; border: none; padding: 6px; }}
 QMenu::item {{ border-radius: 8px; padding: 5px 22px; }}
 QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}
-QComboBox {{ combobox-popup: 0; }}
 QComboBox QAbstractItemView, QAbstractItemView#SymbolPopup {{ background: transparent; border: none;
     padding: 4px; outline: 0; }}
 QComboBox QAbstractItemView::item, QAbstractItemView#SymbolPopup::item {{ border-radius: 8px;
@@ -408,6 +434,7 @@ def _opaque(color: str, fallback: str) -> str:
 def stylesheet(t: Theme, touch: bool = False) -> str:
     extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
     touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
+    menu_bg = t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36")
     return (QSS + extra + (touch_qss if touch else "")).format(
         **{**asdict(t), "radius_sm": t.radius_sm or max(4, t.radius // 2)},
         root_bg="transparent" if t.glass else t.bg,
@@ -423,7 +450,8 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
         rail_bg=t.rail or (t.bg if t.glass else t.panel),
         nav_hover=t.selection if t.glass else t.input_bg,
         status_bg=t.bg if t.glass else (t.rail or t.panel),  # the status bar sits outside the glass backdrop
-        menu_bg=t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36"),
+        menu_bg=menu_bg,
+        corner_bg=_opaque(t.input_bg, menu_bg),  # a glass theme's input fill is see-through
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
     )
 
@@ -432,6 +460,25 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
 #: view: a rule with no selector would also clear the buttons in it (the corner buttons' fill,
 #: #376)
 GLASS_VIEW = "QGraphicsView { background: transparent; }"
+
+
+def plot_background(plot, t: Theme) -> None:
+    """A plot's background in theme ``t``: the panel's fill, or in a glass theme see-through
+    over the card it sits in. Both halves are needed: with no background of its own and no
+    :data:`GLASS_VIEW`, the view paints the palette's light grey (the Pairs page, #376)."""
+    plot.setBackground(None if t.glass else qcolor(t.panel))
+    plot.setStyleSheet(GLASS_VIEW if t.glass else "")
+
+
+def style_plot(plot, t: Theme, axes: tuple[str, ...] = ("left", "bottom")) -> None:
+    """:func:`plot_background` and the theme's colours on ``axes``: the labels muted, the lines
+    the panel's border."""
+    import pyqtgraph as pg
+
+    plot_background(plot, t)
+    for name in axes:
+        plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
+        plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
 
 THEME_COLORS = ("up", "down", "accent", "muted", "text", "grid", "panel_border", "selection")
 
@@ -459,7 +506,8 @@ def smooth_image(w: float, h: float, dpr: float, paint: Callable[[QPainter], Non
     """``paint`` (a ``w`` x ``h`` picture of wide, soft gradients) without bands: drawn at 16 bits
     a channel, then cut to 8 with a little noise. At 8 bits a slow fade steps from one value to
     the next in rings, which glass bends into wavy contours (#376); browsers dither theirs."""
-    width, height = max(1, round(w * dpr)), max(1, round(h * dpr))
+    # rounded up: an image a fraction of a pixel short of the window wraps a row at its edge
+    width, height = (max(1, math.ceil(round(v * dpr, 6))) for v in (w, h))
     deep = QImage(width, height, QImage.Format.Format_RGBA64_Premultiplied)
     deep.setDevicePixelRatio(dpr)
     p = QPainter(deep)
@@ -583,10 +631,11 @@ class ThemeManager(QObject):
         ThemeManager.active = self
         app = QApplication.instance()
         load_fonts()
-        if theme.liquid or theme.rune:  # glass popups (#373), switches (#376): from now on
-            from tradebot.gui import liquid_popups
+        # glass popups (#373), switches (#376), dropdown lists as wide as their items: from the
+        # first theme on, it does nothing else in the other themes
+        from tradebot.gui import liquid_popups
 
-            liquid_popups.install(_active_theme)
+        liquid_popups.install(_active_theme)
         app.setStyleSheet(stylesheet(theme, self.touch))
         set_fonts(theme)
         self.changed.emit(theme)
@@ -661,16 +710,35 @@ class GlassBackdrop(QWidget):
 
                 _paint_shadows(p, self.width(), self.height(), self.panel_rects())
         elif t.glass:
-            w, h = self.width(), self.height()
-            for fx, fy, fr, color in self.BLOBS:
-                grad = QRadialGradient(QPointF(fx * w, fy * h), fr * max(w, h))
-                c = QColor(color)
-                c.setAlpha(self.BLUR_BLOB_ALPHA if blurred else 110)
-                grad.setColorAt(0.0, c)
-                c.setAlpha(0)
-                grad.setColorAt(1.0, c)
-                p.fillRect(self.rect(), grad)
+            p.drawImage(QPointF(0, 0), self._blobs_image(blurred))
         p.end()
+
+    def _blobs_image(self, blurred: bool) -> QImage:
+        """The Glass theme's colour blobs on transparent, drawn again only for another size: four
+        window-sized gradients on every paint cost ~7 ms, a page switch included."""
+        dpr = self.devicePixelRatioF()
+        w, h = self.width(), self.height()
+        key = (w, h, dpr, blurred)
+        cached = getattr(self, "_blobs", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        image = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(Qt.GlobalColor.transparent)
+        p = QPainter(image)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for fx, fy, fr, color in self.BLOBS:
+            grad = QRadialGradient(QPointF(fx * w, fy * h), fr * max(w, h))
+            c = QColor(color)
+            c.setAlpha(self.BLUR_BLOB_ALPHA if blurred else 110)
+            grad.setColorAt(0.0, c)
+            c.setAlpha(0)
+            grad.setColorAt(1.0, c)
+            p.fillRect(QRectF(0, 0, w, h), grad)
+        p.end()
+        self._blobs = (key, image)
+        return image
 
     def _lights_image(self, t: Theme) -> QImage:
         """The base and the lights, without bands; drawn again only for another size or theme."""

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from tradebot.gui import dialogs
 from tradebot.gui.theme import ThemeManager
 from tradebot.journal import Journal
 from tradebot.sync import DesktopSide, SyncState
@@ -227,14 +228,14 @@ class SyncPage(QWidget):
         box.setTextFormat(Qt.TextFormat.RichText)
         accept = box.addButton(yes, QMessageBox.ButtonRole.AcceptRole)
         box.addButton(no, QMessageBox.ButtonRole.RejectRole)
-        box.exec()
+        dialogs.exec_dialog(box)
         return box.clickedButton() is accept
 
     def _done(self, name: str, errors: list):
         self._list_devices()
         self.synced.emit()
         if errors:
-            QMessageBox.warning(self, "Sync", f"Synced with {name}, but not everything could be "
+            dialogs.warning(self, "Sync", f"Synced with {name}, but not everything could be "
                                 "written:\n\n" + "\n".join(errors))
         else:
             self.message.emit(f"Synced with {name}")

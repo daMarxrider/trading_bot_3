@@ -18,8 +18,8 @@ bits over the dithered lights, lost the dither and showed the fades as rings.
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QRect, QRectF, QTimer
-from PyQt6.QtGui import QBrush, QPainter, QPainterPath, QTransform
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QTimer
+from PyQt6.QtGui import QBrush, QPainter, QPainterPath
 from PyQt6.QtWidgets import QWidget
 
 from tradebot.gui import liquid
@@ -65,12 +65,14 @@ class Shadows(QObject):
             self._drawn = []
             self.root.panel_rects = None
 
-    def rescan(self):
-        """Find the panels (again): another page, a page built on first use, new chart panels."""
+    def rescan(self, scope: QWidget | None = None):
+        """Find the panels (again): another page, a page built on first use, new chart panels.
+        ``scope``: only look in that widget (the page just shown), not the whole window."""
         if not self.active:
             return
         self._prune()
-        for widget in self.root.findChildren(QWidget):
+        found = [scope, *scope.findChildren(QWidget)] if scope is not None else self.root.findChildren(QWidget)
+        for widget in found:
             if widget.objectName() not in PANEL_NAMES or widget in self.tinted:
                 continue
             self.tinted.append(widget)
@@ -117,11 +119,15 @@ class Shadows(QObject):
             p.fillPath(shape, qcolor(t.panel))
             return
         image = self.root.tinted_image(t, self._depth(panel))
-        dpr = image.devicePixelRatio()
         at = panel.mapTo(self.root, panel.rect().topLeft())
         brush = QBrush(image)
-        # the brush is in the image's device pixels: scaled to logical, moved to the panel
-        brush.setTransform(QTransform().translate(-at.x(), -at.y()).scale(1 / dpr, 1 / dpr))
+        # Placed by the brush origin, in logical pixels: Qt lays a texture out by its device pixel
+        # ratio and applies that ratio to the brush's transform as well, so any transform here
+        # (a 1/dpr scale, or a move by -at) came out 1/dpr off on HiDPI: the cards showed the
+        # backdrop shrunk to 1/dpr² of the window, tiled past it, or from the wrong place (#376).
+        # This relies on Qt honouring the image's ratio (true in 6.11; pyproject allows >= 6.6):
+        # test_a_card_paints_the_backdrop_where_it_is_at_any_scale guards it.
+        p.setBrushOrigin(QPointF(-at.x(), -at.y()))
         p.fillPath(shape, brush)
 
     def rects(self) -> list[tuple[QRectF, float]]:

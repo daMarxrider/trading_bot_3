@@ -111,6 +111,13 @@ def signed_html(value: float, t, suffix: str = "") -> str:
     return f"<span style='color:{colour}'>{mark}{value:+,.2f}{suffix}</span>"
 
 
+#: the roles :class:`DataFrameModel` answers; a paint asks every cell for more (decoration,
+#: background, check state), and those return at once
+_MODEL_ROLES = frozenset(int(r) for r in (
+    Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.ForegroundRole, Qt.ItemDataRole.TextAlignmentRole,
+    Qt.ItemDataRole.FontRole, Qt.ItemDataRole.UserRole, Qt.ItemDataRole.ToolTipRole))
+
+
 class DataFrameModel(QAbstractTableModel):
     """Read-only, sortable view of a DataFrame with per-column formatters.
 
@@ -122,9 +129,23 @@ class DataFrameModel(QAbstractTableModel):
                  row_tips: Callable[[pd.Series], str | None] | None = None,
                  header_tips: Callable[[str], str | None] | None = None):
         super().__init__()
-        self.df = df if df is not None else pd.DataFrame()
         self.formats, self.colors = formats or {}, colors
         self.row_tips, self.header_tips = row_tips, header_tips
+        self.df = df if df is not None else pd.DataFrame()
+
+    @property
+    def df(self) -> pd.DataFrame:
+        return self._df
+
+    @df.setter
+    def df(self, df: pd.DataFrame):
+        """The frame, and its cells as plain Python lists: a paint asks for every visible cell a few
+        times, and a pandas lookup per call made a 40-row table cost ~20 ms a frame."""
+        self._df = df
+        self._columns = [df[c].tolist() for c in df.columns] if len(df.columns) and df.columns.is_unique \
+            else [df.iloc[:, i].tolist() for i in range(len(df.columns))]
+        self._names = list(df.columns)
+        self._text: dict[tuple[int, int], str] = {}
 
     def set_frame(self, df: pd.DataFrame):
         self.beginResetModel()
@@ -138,15 +159,15 @@ class DataFrameModel(QAbstractTableModel):
         return len(self.df.columns)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        col = self.df.columns[index.column()]
-        value = self.df.iat[index.row(), index.column()]
+        if role not in _MODEL_ROLES:
+            return None
+        r, c = index.row(), index.column()
+        col = self._names[c]
+        value = self._columns[c][r]
         if role == Qt.ItemDataRole.DisplayRole:
-            if value is None or (isinstance(value, float) and np.isnan(value)):
-                return "–"
-            fmt = self.formats.get(col)
-            text = fmt(value) if fmt else (f"{value:,.4g}" if isinstance(value, (float, np.floating)) else str(value))
-            if col in getattr(self.colors, "marked", ()) and isinstance(value, (int, float, np.number)) and value != 0:
-                text = f"{up_down_mark(value)} {text}"  # colour never carries up/down alone (#191)
+            text = self._text.get((r, c))
+            if text is None:
+                text = self._text[r, c] = self._display(col, value)
             return text
         if role == Qt.ItemDataRole.ForegroundRole and self.colors:
             return self.colors(col, value)
@@ -159,6 +180,15 @@ class DataFrameModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole and self.row_tips:
             return self.row_tips(self.df.iloc[index.row()]) or None
         return None
+
+    def _display(self, col, value) -> str:
+        if value is None or (isinstance(value, float) and np.isnan(value)):
+            return "–"
+        fmt = self.formats.get(col)
+        text = fmt(value) if fmt else (f"{value:,.4g}" if isinstance(value, (float, np.floating)) else str(value))
+        if col in getattr(self.colors, "marked", ()) and isinstance(value, (int, float, np.number)) and value != 0:
+            text = f"{up_down_mark(value)} {text}"  # colour never carries up/down alone (#191)
+        return text
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation != Qt.Orientation.Horizontal:
@@ -378,6 +408,20 @@ class FlowLayout(QLayout):
             x += hint.width() + gap
             row_height = max(row_height, hint.height())
         return y + row_height - rect.y()
+
+
+def flow_row(pairs) -> QWidget:
+    """Label/field pairs in a row that wraps when the window is narrow; a label stays with its field."""
+    row = QWidget()
+    flow = FlowLayout(row, spacing=12)
+    for label, field in pairs:
+        pair = QWidget()
+        lay = QHBoxLayout(pair)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(QLabel(label))
+        lay.addWidget(field)
+        flow.addWidget(pair)
+    return row
 
 
 def toolbar_group(*widgets) -> QWidget:

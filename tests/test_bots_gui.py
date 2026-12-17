@@ -32,8 +32,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.platform", "linux")
     monkeypatch.setattr("tradebot.notify.notify", lambda *a, **k: None)
     monkeypatch.setattr("tradebot.notify.bot_event", lambda *a, **k: None)
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("tradebot.gui.dialogs.warning", lambda *a, **k: None)
+    monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(BotManager, "start_loop", lambda self: None)  # the tests tick by hand, no thread
     algos = {}
     monkeypatch.setattr(BotSpec, "build_algorithm", lambda spec: algos.setdefault(spec.name, Scripted()))

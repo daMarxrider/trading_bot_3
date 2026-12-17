@@ -151,12 +151,11 @@ def test_dialog_saves_an_edited_path(dialog, executable, config_file):
 
 
 def test_dialog_browse_picks_a_file(dialog, executable, monkeypatch):
-    from PyQt6.QtWidgets import QFileDialog
 
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(executable), ""))
+    monkeypatch.setattr("tradebot.gui.dialogs.get_open_file_name", lambda *a, **k: (str(executable), ""))
     dialog._browse("sc")
     assert tools.configured_path("sc") == str(executable)
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: ("", ""))  # cancelled: unchanged
+    monkeypatch.setattr("tradebot.gui.dialogs.get_open_file_name", lambda *a, **k: ("", ""))  # cancelled: unchanged
     dialog._browse("sc")
     assert tools.configured_path("sc") == str(executable)
 

@@ -104,6 +104,29 @@ def test_signed_columns_get_an_up_or_down_triangle(qapp, tmp_path):
     assert model.data(model.index(0, 2), Qt.ItemDataRole.DisplayRole) == "10"  # unmarked columns stay plain
 
 
+def test_a_frame_assigned_to_the_model_is_what_it_shows(qapp):
+    """The model keeps the cells as lists for painting; a frame set either way replaces them."""
+    import numpy as np
+    import pandas as pd
+    from PyQt6.QtCore import Qt
+
+    from tradebot.gui.common import DataFrameModel
+
+    model = DataFrameModel(pd.DataFrame({"sym": ["A"], "price": [1.5]}), {"price": lambda v: f"{v:.2f}"})
+
+    def show(r, c):
+        return model.data(model.index(r, c), Qt.ItemDataRole.DisplayRole)
+
+    assert show(0, 1) == "1.50"
+    model.set_frame(pd.DataFrame({"sym": ["B", "C"], "price": [2.0, np.nan]}, index=[7, 9]))
+    assert (show(0, 0), show(0, 1), show(1, 1)) == ("B", "2.00", "–")
+    model.df = pd.DataFrame({"sym": ["D", "E"], "price": [3.0, 4.0]})
+    assert show(0, 1) == "3.00"
+    assert model.data(model.index(0, 1), Qt.ItemDataRole.UserRole) == 3.0
+    model.sort(1, Qt.SortOrder.DescendingOrder)
+    assert (show(0, 0), show(0, 1)) == ("E", "4.00")
+
+
 def test_empty_states_swap_for_the_table_once_there_are_rows(qapp, tmp_path):
     import pandas as pd
     from PyQt6.QtWidgets import QTableView

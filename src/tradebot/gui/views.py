@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import math
+from functools import partial
 import re
 
 import numpy as np
@@ -15,7 +16,6 @@ from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QFileDialog,
     QAbstractSpinBox,
     QCheckBox,
     QComboBox,
@@ -61,6 +61,7 @@ from tradebot.config import Settings, load_config, save_config_value, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.names import NAMES
 from tradebot.portfolio import KINDS
+from tradebot.gui import dialogs
 from tradebot.gui.wallets import WalletsView
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
@@ -68,6 +69,7 @@ from tradebot.gui.common import (
     DataFrameModel,
     DateRange,
     EmptyState,
+    FlowLayout,
     Kpi,
     TableWithEmpty,
     kpi_strip,
@@ -82,7 +84,7 @@ from tradebot.gui.common import (
     signed_html,
     up_down_mark,
 )
-from tradebot.gui.chart import PriceAxis, visible_y_range
+from tradebot.gui.chart import PlotAutoFit, PriceAxis, on_common_x, visible_y_range
 from tradebot.gui.dividends import DASH, DividendsView
 from tradebot.gui.news import fill_news_list, open_link
 from tradebot.gui.params import ParamForm
@@ -94,7 +96,7 @@ from tradebot.gui.symbol_cell import (
     request_names,
     symbol_tip,
 )
-from tradebot.gui.theme import GLASS_VIEW, ThemeManager, qcolor
+from tradebot.gui.theme import ThemeManager, qcolor, style_plot
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
 from tradebot.symbols import SymbolSearch
 
@@ -594,7 +596,7 @@ class DonutChart(QWidget):
         super().__init__()
         self.themes, self.names, self.top = themes, names, 7
         self.weights = pd.Series(dtype=float)
-        self.setMinimumSize(280, 200)
+        self.setMinimumSize(280, 150)  # the legend folds into "other": a 640 px window has room
         themes.changed.connect(lambda _: self.update())
         name_feed().changed.connect(self.update)
 
@@ -747,23 +749,28 @@ class PortfolioView(QWidget):
     status = pyqtSignal(str)
     loaded = pyqtSignal(list)
 
-    def __init__(self, engine, themes: ThemeManager, journal_factory=None):
+    def __init__(self, engine, themes: ThemeManager, journal_factory=None, settings: Settings | None = None):
         super().__init__()
         self.engine, self.themes = engine, themes
+        self._settings = settings  # where the performance plot keeps its auto-fit and log toggles
         self._journal_factory = journal_factory
         self._pf = None  # the last loaded PortfolioSummary, input of the analytics (#169)
+        self._total = None  # its total return since purchase, kept with it
+        self._kept = None  # the portfolio kept from the last run, shown until it's loaded again
         self._inputs: dict = {}  # what the last analysis read, kept for a period change (#324)
         self.checks = {name: QCheckBox(name) for name in BROKERS.names()}
         self.checks.get("scalable", next(iter(self.checks.values()))).setChecked(True)
         load = QPushButton("Load portfolio")
         load.setObjectName("Primary")
         load.clicked.connect(self.load)
-        brokers = QHBoxLayout()
-        brokers.addWidget(QLabel("Brokers:"))
+        checks = QWidget()  # wraps: Rune's switches are wider than check boxes, and brokers get added
+        flow = FlowLayout(checks, spacing=12)
+        flow.addWidget(QLabel("Brokers:"))
         for cb in self.checks.values():
-            brokers.addWidget(cb)
-        brokers.addStretch()
-        brokers.addWidget(load)
+            flow.addWidget(cb)
+        brokers = QHBoxLayout()
+        brokers.addWidget(checks, 1)
+        brokers.addWidget(load, 0, Qt.AlignmentFlag.AlignTop)
 
         self.dividends = DividendsView(themes)
         self.dividends.open_symbol.connect(self.open_symbol)
@@ -786,6 +793,41 @@ class PortfolioView(QWidget):
         self.pages.addTab(self._analytics_page(), "Analytics")
         self.pages.addTab(self.wallets, "Wallets")
         lay.addWidget(self.pages, 1)
+        # the last run's portfolio, there before the page is first opened; after the window has
+        # connected ``loaded``, so the symbol search and the news get its symbols too
+        QTimer.singleShot(0, self._restore)
+
+    def _restore(self):
+        """Show the portfolio kept from the last run, with the brokers it came from ticked."""
+        from tradebot import portfolio_snapshot
+
+        if self._pf is not None:  # loaded already
+            return
+        kept = portfolio_snapshot.load()
+        if kept is None or not any(b in self.checks for b in kept.brokers):
+            return
+        for name, cb in self.checks.items():
+            cb.setChecked(name in kept.brokers)
+        self.wallet_check.setChecked(kept.wallets and bool(self.wallets.service.store.wallets()))
+        self._kept = kept
+        self._show_holdings(kept.pf)
+        if kept.total is not None:  # else the dash it starts with, until the load has the transactions
+            self._set_total(kept.total)
+
+    def prewarm(self, size):
+        """Style, lay out and draw the hidden page once, so the first click on Portfolio doesn't
+        pay for it (and in Liquid for its lenses' GL setup): that first paint took 65-75 ms there,
+        twice a later one. Not a show: nothing loads."""
+        if self.isVisible():
+            return
+        self.resize(size)
+        self.grab()
+
+    def showEvent(self, event):
+        """The first time the page opens it shows the kept portfolio and loads it again behind."""
+        super().showEvent(event)
+        if self._kept is not None and self._pf is self._kept.pf:
+            QTimer.singleShot(0, self.load)  # after this paint: the click shows data first
 
     def _holdings_page(self) -> QWidget:
         # the dividend figures moved to the Dividends tab (#270); Holdings keeps value and gain
@@ -860,6 +902,11 @@ class PortfolioView(QWidget):
         self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.setMinimumHeight(180)
+        self.perf_fit = PlotAutoFit(self.perf_plot, self._settings, "portfolio.autofit", self.themes.touch,
+                                    log_key="portfolio.log")
+        self.perf_fit.note.connect(self.status)
+        style_plot(self.perf_plot, self.themes.current)
+        self.themes.changed.connect(lambda t: style_plot(self.perf_plot, t))
         self.perf_legend = _Legend(self.themes)  # a row per line: the ticker, the name beneath (#310)
         self.corr_model, self.risk_model, self.reb_model = DataFrameModel(), DataFrameModel(formats={
             "weight": pct, "volatility": pct, "risk_share": pct}), DataFrameModel(formats={
@@ -970,17 +1017,21 @@ class PortfolioView(QWidget):
         s = perf["summary"] if perf else {}
         if s:
             bench_name = self.benchmark.text() or "Benchmark"
-            if self.perf_view.currentText() == "Value":
+            value_view = self.perf_view.currentText() == "Value"
+            self.perf_plot.getPlotItem().hover_suffix = "" if value_view else " %"  # what the hover shows
+            if value_view:
                 lines = (("Portfolio", perf["value"]["total"], 1),
                          (f"Same money in {bench_name}", perf["shadow"], 1))
             else:
                 lines = (("Portfolio (TWR)", perf["twr"], 100), (bench_name, perf["bench"], 100))
-            entries = []
+            entries, drawn = [], []
             for (name, ser, scale), color in zip(lines, t.series):
                 if len(ser):
                     self.perf_plot.plot(epoch_seconds(ser.index), ser.to_numpy(dtype=float) * scale,
                                         pen=pg.mkPen(qcolor(color), width=2), name=name)
                     entries.append((name, color))
+                    drawn.append(ser.astype(float) * scale)
+            self.perf_fit.set_data(*on_common_x(drawn))
             self.perf_legend.set_entries(entries, self.benchmark.text().strip())
             text = (f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, "
                     f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
@@ -1029,7 +1080,9 @@ class PortfolioView(QWidget):
 
     def load(self):
         names = [n for n, cb in self.checks.items() if cb.isChecked()]
-        self.status.emit(f"loading portfolio from {', '.join(names)} …")
+        kept, self._kept = self._kept, None  # loaded once a run; Load and a sync load again
+        since = f"portfolio from {kept.saved:%d %b %H:%M} shown; " if kept is not None else ""
+        self.status.emit(f"{since}loading portfolio from {', '.join(names)} …")
 
         def work():
             from tradebot.portfolio_account import cash_of, price_rules, value_holdings
@@ -1061,6 +1114,24 @@ class PortfolioView(QWidget):
         return pf
 
     def _loaded(self, pf):
+        self._kept = None
+        self._show_holdings(pf)
+        self.kpis["total"].set(DASH, "reading the transactions …")
+        self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
+        brokers = [n for n, cb in self.checks.items() if cb.isChecked()]
+        self._total = None
+        self._keep()
+        self._load_dividends(pf, brokers)
+
+    def _keep(self):
+        """Keep the loaded portfolio for the next run (the total return once it's known)."""
+        from tradebot import portfolio_snapshot
+
+        portfolio_snapshot.save(self._pf, [n for n, cb in self.checks.items() if cb.isChecked()],
+                                self.wallet_check.isChecked(), self._total)
+
+    def _show_holdings(self, pf):
+        """The Holdings tab's figures, charts and table for ``pf``."""
         self._pf = pf
         t = self.themes.current
         cur = pf.currency  # every figure here is in it (#347)
@@ -1073,26 +1144,28 @@ class PortfolioView(QWidget):
         gain = sum(h.value for h in with_cost) - cost
         pct_of = f" ({gain / cost * 100:+.1f} %)" if cost else ""
         self.kpis["gain"].set(signed_html(gain, t, pct_of) if cost else DASH)
-        self.kpis["total"].set(DASH, "reading the transactions …")
         self.donut.set_weights(pf.allocation())
         self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
-        self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
-        self._load_dividends(pf, [n for n, cb in self.checks.items() if cb.isChecked()])
 
     def _show_total_return(self, pf, sales, dists):
         """Total return since purchase (#282): unrealised + realised + dividends after tax; a dash
         without the dated transactions (``sales`` None), which realised gains need."""
         from tradebot.ledger import total_return
 
-        if sales is None:
+        held = [(h.value, h.cost) for h in pf.holdings if h.cost]
+        self._set_total(None if sales is None else total_return(held, sales, sum(d.net for d in dists)))
+        if pf is self._pf:
+            self._keep()
+
+    def _set_total(self, r):
+        """The total return KPI from a :class:`~tradebot.ledger.TotalReturn`; None: a dash."""
+        self._total = r
+        if r is None:
             self.kpis["total"].set(DASH, "needs the transactions CSV")
             return
-        held = [(h.value, h.cost) for h in pf.holdings if h.cost]
-        r = total_return(held, sales, sum(d.net for d in dists))
-        t = self.themes.current
-        self.kpis["total"].set(signed_html(r.total, t),
+        self.kpis["total"].set(signed_html(r.total, self.themes.current),
                                f"{r.unrealised:+,.0f} open · {r.realised:+,.0f} sold · "
                                f"{r.dividends:+,.0f} dividends")
 
@@ -1162,7 +1235,20 @@ class PortfolioView(QWidget):
 
 # -- backtest lab -----------------------------------------------------------------------------------------
 #: the analytics' period choice (#276): key for ``portfolio_analytics.period_start``, label
+SIMULATED = "simulated run"  #: the Monte Carlo fan's faint runs: "simulated run 1" … "simulated run 60"
 PERF_PERIODS = {"1m": "1M", "3m": "3M", "ytd": "YTD", "1y": "1Y", "all": "All"}
+
+
+def _heat_cell(table: pd.DataFrame, point) -> str:
+    """The monthly-returns heatmap's tooltip: the hovered month and its return."""
+    i, j = math.floor(point.y()), math.floor(point.x())
+    if not (0 <= i < table.shape[0] and 0 <= j < table.shape[1]):
+        return ""
+    v = float(table.iat[i, j])
+    if not math.isfinite(v):
+        return ""
+    when = html.escape(f"{table.columns[j]} {table.index[i]}")
+    return f"<b>{when}</b><br>{up_down_mark(v)} {v * 100:+.1f} %"
 
 
 def _shadow_line(s: dict, bench: str, t) -> str:
@@ -1343,7 +1429,7 @@ class BacktestView(QWidget):
         self.wf_folds.valueChanged.connect(self._walk_forward_changed)
         self.wf_folds.setValue(5)  # on by default: the honest check; holdout off, since it's a fixed candle count
         self.method = QComboBox()
-        for label, key in (("Genetic algorithm (GA)", "ga"), ("Particle swarm (PSO)", "pso"),
+        for label, key in (("Genetic (GA)", "ga"), ("Particle swarm (PSO)", "pso"),
                            ("Both + compare", "both")):
             self.method.addItem(label, key)
         _explain_choices(self.method, explain("method"), METHODS)
@@ -1521,6 +1607,8 @@ class BacktestView(QWidget):
         self.underwater.setMinimumHeight(110)
         self.underwater.showGrid(x=True, y=True, alpha=0.15)
         self.underwater.setToolTip(tooltip(explain("underwater")))
+        self.underwater_fit = PlotAutoFit(self.underwater, settings, "backtest.underwater_autofit", themes.touch,
+                                          "Auto-fit drawdown axis to the visible time")
         self.heatmap = pg.PlotWidget()
         self.heatmap.setMinimumHeight(110)
         self.heatmap.setMouseEnabled(False, False)
@@ -1608,11 +1696,8 @@ class BacktestView(QWidget):
         self._style(themes.current)
 
     def _style(self, t):
-        self.plot.setBackground(None if t.glass else qcolor(t.panel))
-        self.plot.setStyleSheet(GLASS_VIEW if t.glass else "")
-        for name in ("left", "bottom"):
-            self.plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
-            self.plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
+        for plot in (self.plot, self.underwater, self.heatmap):
+            style_plot(plot, t)
 
     def _algo_changed(self, name):
         self.members_card.setVisible(ALGORITHMS.get(name) is VotingEnsemble)
@@ -1801,7 +1886,9 @@ class BacktestView(QWidget):
         fan = mc.fan()
         faint = QColor(qcolor(t.muted))
         faint.setAlpha(60)
-        self._curves = [("", x, c, pg.mkPen(faint, width=1)) for c in mc.curves[:60]]
+        # a sample of the runs, faint behind the band: the tooltip lists the one nearest the cursor
+        self._curves = [(f"{SIMULATED} {i}", x, c, pg.mkPen(faint, width=1))
+                        for i, c in enumerate(mc.curves[:60], 1)]
         self._curves += [(f"{lbl} band", x, fan[k], pg.mkPen(qcolor(t.series[0]), width=2, style=style))
                          for lbl, k, style in (("5%", "low", Qt.PenStyle.DashLine), ("median", "median", Qt.PenStyle.SolidLine),
                                                ("95%", "high", Qt.PenStyle.DashLine))]
@@ -2271,9 +2358,11 @@ class BacktestView(QWidget):
         self.underwater.clear()
         x = epoch_seconds(dd.index)
         y = dd.to_numpy(dtype=float) * 100
-        self.underwater.plot(x, y, pen=pg.mkPen(qcolor(t.series[0]), width=1), fillLevel=0,
+        self.underwater.plot(x, y, pen=pg.mkPen(qcolor(t.series[0]), width=1), fillLevel=0, name="drawdown",
                              brush=pg.mkBrush(QColor(214, 69, 65, 110)))
         self.underwater.setLabel("left", "drawdown %")
+        self.underwater.getPlotItem().hover_suffix = " %"
+        self.underwater_fit.set_data(x, [y])
         table = rep.monthly_returns(res.returns)
         values = table.to_numpy(dtype=float)
         scale = float(np.nanpercentile(np.abs(values[:, :12]), 90)) if np.isfinite(values[:, :12]).any() else 1.0
@@ -2295,6 +2384,7 @@ class BacktestView(QWidget):
         plot.getAxis("bottom").setTicks([[(j + 0.5, c) for j, c in enumerate(table.columns)]])
         plot.getAxis("left").setTicks([[(i + 0.5, str(y)) for i, y in enumerate(table.index)]])
         plot.setRange(xRange=(0, values.shape[1]), yRange=(0, values.shape[0]), padding=0.02)
+        plot.hover_text = partial(_heat_cell, table)
         self.heatmap.setMinimumHeight(max(110, 30 + 24 * len(table)))
 
     def _export(self, kind: str):
@@ -2302,7 +2392,7 @@ class BacktestView(QWidget):
         if res is None:
             return
         name = f"{res.algorithm}-{'trades.csv' if kind == 'csv' else 'report.html'}"
-        path, _ = QFileDialog.getSaveFileName(self, "Export", name, "CSV (*.csv)" if kind == "csv" else "HTML (*.html)")
+        path, _ = dialogs.get_save_file_name(self, "Export", name, "CSV (*.csv)" if kind == "csv" else "HTML (*.html)")
         if not path:
             return
         out = rep.export_trades_csv(res, path) if kind == "csv" else rep.export_html(res, path, res.algorithm, self._report_regimes)
@@ -2326,7 +2416,10 @@ class BacktestView(QWidget):
             pg.InfLineLabel(region.lines[0], text=label, position=0.95, anchors=[(0, 0), (0, 0)], color=muted)
             self.plot.addItem(region, ignoreBounds=True)
         for name, x, y, pen in self._curves:
-            self.plot.plot(x, self._ty(y), pen=pen, name=name)
+            curve = self.plot.plot(x, self._ty(y), pen=pen, name=name)
+            if name.startswith(f"{SIMULATED} "):
+                curve.hover_group = SIMULATED
+                self.plot.getPlotItem().legend.removeItem(curve)  # the band and backtest stand for them
 
     def _ty(self, values):
         """Value -> the plot's view y: log10(value) on the log scale."""

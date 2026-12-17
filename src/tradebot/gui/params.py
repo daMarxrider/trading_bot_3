@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialo
                              QFormLayout, QFrame, QGridLayout, QLabel, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from tradebot.core.registry import Param
+from tradebot.gui import dialogs
 from tradebot.gui.common import tooltip
 
 
@@ -196,4 +197,4 @@ class ParamDialog(QDialog):
         if not space and not timeframe:
             return {}
         dlg = cls(title, space, values, parent, timeframe, tf)
-        return dlg.values() if dlg.exec() == QDialog.DialogCode.Accepted else None
+        return dlg.values() if dialogs.exec_dialog(dlg) == QDialog.DialogCode.Accepted else None

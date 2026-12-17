@@ -20,7 +20,6 @@ from PyQt6.QtWidgets import (
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMenu,
@@ -46,7 +45,8 @@ from tradebot.core.timeframes import TIMEFRAMES
 
 HIGHER_TIMEFRAMES = ("4h", "1d", "1w", "1mo")  #: offered as higher timeframes for indicators (#161)
 from tradebot.glossary import AGGREGATES, OBJECTIVES, explain
-from tradebot.gui.chart import PlotAutoFit
+from tradebot.gui import dialogs
+from tradebot.gui.chart import PlotAutoFit, on_common_x
 from tradebot.gui.common import (
     DataFrameModel,
     DateRange,
@@ -58,9 +58,10 @@ from tradebot.gui.common import (
     shortfall,
     tooltip,
 )
-from tradebot.gui.theme import GLASS_VIEW, ThemeManager, qcolor
+from tradebot.gui.indicator_chooser import IndicatorChooser
+from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
-from tradebot.gui.views import MemberPicker, _explain_choices, _explained_row, _signed_color, _table, _title
+from tradebot.gui.views import _explain_choices, _explained_row, _signed_color, _table, _title
 from tradebot.symbols import SymbolSearch
 
 PARTS = ("train", "validation", "test")
@@ -71,32 +72,22 @@ class Stopped(Exception):
     """Raised from the progress callback to end a run early."""
 
 
-def indicator_picker() -> MemberPicker:
-    """Every indicator the rules can use (those with at least one usable output), all checked."""
+def indicator_picker() -> IndicatorChooser:
+    """Every indicator the rules can use (those with at least one usable output), all ticked, listed
+    under their categories."""
     from tradebot.evolve.primitives import indicator_outputs
+    from tradebot.indicators.base import CATEGORIES, category_of
 
     usable = list(dict.fromkeys(cls for cls, _, _ in indicator_outputs()))
-    return MemberPicker({cls.name: (cls.name, cls.description) for cls in usable}, [cls.name for cls in usable],
-                        all_tip="Let the rules use every indicator, plugins included.")
+    order = list(CATEGORIES)
+    usable.sort(key=lambda cls: (order.index(category_of(cls)), cls.name))
+    return IndicatorChooser({cls.name: (CATEGORIES[category_of(cls)], cls.description) for cls in usable})
 
 
 def plugin_path(name: str) -> Path:
     from tradebot.core.registry import default_plugin_dirs
 
     return default_plugin_dirs()[0] / f"{name}.py"
-
-
-def on_common_x(curves) -> tuple[np.ndarray, list[np.ndarray]]:
-    """The sorted times of all ``curves`` (series on a DatetimeIndex) and each curve's values on them, NaN where
-    it has none: what the equity plot's auto-fit covers (train, validation and test cover different times)."""
-    xs = [epoch_seconds(c.index) for c in curves]
-    x = np.unique(np.concatenate(xs)) if xs else np.empty(0)
-    out = []
-    for cx, c in zip(xs, curves):
-        values = np.full(len(x), np.nan)
-        values[np.searchsorted(x, cx)] = c.to_numpy(dtype=float)
-        out.append(values)
-    return x, out
 
 
 class EvolveView(QWidget):
@@ -251,7 +242,12 @@ class EvolveView(QWidget):
             left.addWidget(box)
         ind_title = QLabel("Indicators")
         ind_title.setToolTip(tooltip(explain("evo_indicators")))
-        self.indicators_card = card(ind_title, self.indicators, self.higher_row)
+        ind_head = QHBoxLayout()
+        ind_head.addWidget(ind_title)
+        ind_head.addStretch(1)
+        ind_head.addWidget(self.indicators.count)
+        self.indicators_card = card(self.indicators, self.higher_row)
+        self.indicators_card.layout().insertLayout(0, ind_head)
         left.addWidget(self.indicators_card)
         buttons, more = QHBoxLayout(), QHBoxLayout()
         for b in (self.run_btn, self.stop_btn):
@@ -298,13 +294,14 @@ class EvolveView(QWidget):
         self.equity.setMinimumHeight(140)
         equity_title = QLabel("Equity: train, then validation and test (shaded), vs. buy & hold and monthly investing")
         equity_title.setToolTip(tooltip(explain("equity")))
+        equity_title.setWordWrap(True)  # one line wide, two at 1024: it must not set the window's width
         equity_head = QHBoxLayout()
         equity_head.addWidget(equity_title, 1)
         equity_head.addWidget(self.log_btn)
         equity_card = card()
         equity_card.layout().addLayout(equity_head)
         equity_card.layout().addWidget(self.equity)
-        history_title = QLabel("Best score per generation")
+        history_title = QLabel("Best score per generation", wordWrap=True)
         history_title.setToolTip(tooltip(explain("evo_history")))
         plots.add(equity_card, 3)
         plots.add(card(history_title, self.history), 1)
@@ -356,8 +353,7 @@ class EvolveView(QWidget):
 
     def _style(self, t):
         for plot in (self.equity, self.history):
-            plot.setBackground(None if t.glass else qcolor(t.panel))
-            plot.setStyleSheet(GLASS_VIEW if t.glass else "")
+            plot_background(plot, t)
             for name in ("left", "bottom"):
                 plot.getAxis(name).setTextPen(pg.mkPen(qcolor(t.muted)))
                 plot.getAxis(name).setPen(pg.mkPen(qcolor(t.panel_border)))
@@ -400,9 +396,18 @@ class EvolveView(QWidget):
                                          level=level))
         self.status.emit(f"{level} settings filled in: every field can still be changed")
 
+    def _no_indicators(self) -> bool:
+        """True, with a line in the status bar, while the rules would have no indicator to use."""
+        if self.from_scratch.isChecked() or self.indicators.selected() or self.market_data.isChecked():
+            return False
+        self.status.emit("tick at least one indicator for the rules to use")
+        return True
+
     def auto_configure(self, level: str = "best"):
         """Let a search pick the settings for this data (#101): runs in the background, fills the form, and
         reports every candidate. The newest test part is kept out of it; press Evolve afterwards."""
+        if self._no_indicators():
+            return
         from tradebot.evolve import auto_configure
 
         scratch = self.from_scratch.isChecked()
@@ -556,6 +561,8 @@ class EvolveView(QWidget):
     def run(self):
         from tradebot.evolve import evolve
 
+        if self._no_indicators():
+            return
         kwargs = self.settings_kwargs()
         permutations, folds, gens = self.permutations.value(), self.folds.value(), kwargs["generations"]
         self._stop = False
@@ -758,18 +765,18 @@ class EvolveView(QWidget):
     # -- keeping the result -----------------------------------------------------------------------
     def _ask_save(self):
         base = re.sub(r"[^a-z0-9_]", "_", (self._shown or "x").lower()).strip("_") or "x"
-        name, ok = QInputDialog.getText(self, "Save as plugin", "Name of the new strategy (lower-case letters, "
+        name, ok = dialogs.get_text(self, "Save as plugin", "Name of the new strategy (lower-case letters, "
                                         "digits and _):", text=f"evolved_{base}")
         if not ok or not name:
             return
         path = plugin_path(name)
-        if path.exists() and QMessageBox.question(self, "Save as plugin", f"{path} exists. Replace it?") \
+        if path.exists() and dialogs.question(self, "Save as plugin", f"{path} exists. Replace it?") \
                 != QMessageBox.StandardButton.Yes:
             return
         try:
             self.save_plugin(name, overwrite=True)
         except ValueError as e:
-            QMessageBox.warning(self, "Save as plugin", str(e))
+            dialogs.warning(self, "Save as plugin", str(e))
 
     def save_plugin(self, name: str, overwrite: bool = False) -> Path:
         """Write the result as a plugin, register it at once and announce it (``saved``)."""
