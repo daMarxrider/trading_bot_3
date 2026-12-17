@@ -10,14 +10,16 @@ from html import escape
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox,
+from PyQt6.QtWidgets import (QComboBox, QDoubleSpinBox, QLabel, QLineEdit, QPushButton, QSpinBox,
                              QVBoxLayout, QWidget)
 
 from tradebot.analysis.pairs import cointegration, pair_health, kalman_pair, pair_stats, rolling_pair
 from tradebot.analysis.reversion import reversion
 from tradebot.core.models import split_pair
 from tradebot.core.timeframes import TIMEFRAMES
-from tradebot.gui.common import SymbolCompleter, card, run_async
+from tradebot.config import Settings
+from tradebot.gui.chart import PlotAutoFit
+from tradebot.gui.common import SymbolCompleter, card, flow_row, run_async
 from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 from tradebot.symbols import SymbolSearch
 
@@ -25,7 +27,8 @@ from tradebot.symbols import SymbolSearch
 class PairView(QWidget):
     status = pyqtSignal(str)
 
-    def __init__(self, engine, themes: ThemeManager, watchlist: list[str], symbol_search: SymbolSearch | None = None):
+    def __init__(self, engine, themes: ThemeManager, watchlist: list[str], symbol_search: SymbolSearch | None = None,
+                 settings: Settings | None = None):
         super().__init__()
         self.engine, self.themes = engine, themes
         self.symbol_a = QLineEdit(watchlist[0] if watchlist else "KO", placeholderText="first, e.g. KO")
@@ -49,12 +52,9 @@ class PairView(QWidget):
         run.clicked.connect(self.run)
         for field in (self.symbol_a, self.symbol_b):
             field.setMinimumWidth(150)  # a long symbol (BTC/USDT:USDT) next to the search icon
-        # what to load on the first row, how to read it on the second: each fits a narrow window
-        row = QHBoxLayout()
-        for label, w in (("A", self.symbol_a), ("B", self.symbol_b), ("Timeframe", self.tf), ("Candles", self.bars)):
-            row.addWidget(QLabel(label))
-            row.addWidget(w, 1 if w in (self.symbol_a, self.symbol_b) else 0)
-        row.addWidget(run)
+        # what to load on the first row, how to read it on the second: each wraps in a narrow window
+        row = flow_row((("A", self.symbol_a), ("B", self.symbol_b), ("Timeframe", self.tf), ("Candles", self.bars)))
+        row.layout().addWidget(run)
         # the trade the chance is about: closed inside ±exit, given up beyond ±stop, within the horizon (#223)
         self.exit = QDoubleSpinBox(minimum=0.0, maximum=10.0, singleStep=0.1, value=0.5, suffix=" σ",
                                    toolTip="The trade closes when the gap is back inside this many σ")
@@ -64,18 +64,20 @@ class PairView(QWidget):
                                 toolTip="How long the gap has to close in. The lowest chart shows the chance that a "
                                         "trade opened at each candle closes to the exit before the stop within this "
                                         "time, from how fast the gap reverted over the last 2 × window candles")
-        trade = QHBoxLayout()
-        for label, w in (("Window", self.window_box), ("Hedge ratio", self.method), ("Exit", self.exit),
-                         ("Stop", self.stop), ("Within", self.horizon)):
-            trade.addWidget(QLabel(label))
-            trade.addWidget(w)
-        trade.addStretch(1)
+        trade = flow_row((("Window", self.window_box), ("Hedge ratio", self.method), ("Exit", self.exit),
+                       ("Stop", self.stop), ("Within", self.horizon)))
         self.prices = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.zplot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.chance = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         for plot in (self.prices, self.zplot, self.chance):
             plot.showGrid(x=True, y=True, alpha=0.15)
         self.prices.addLegend()
+        # the chart's corner toggles: auto-fit on both curves' plots, a log scale for the prices
+        self.prices_fit = PlotAutoFit(self.prices, settings, "pairs.autofit", themes.touch,
+                                      log_key="pairs.log")
+        self.prices_fit.note.connect(self.status)
+        self.z_fit = PlotAutoFit(self.zplot, settings, "pairs.z_autofit", themes.touch,
+                                 "Auto-fit gap axis to visible candles")
         self.zplot.setXLink(self.prices)
         self.chance.setXLink(self.prices)
         # always the whole 0-100 %, with room for the 0 and 100 labels: labels that don't fit inside are not drawn
@@ -97,7 +99,7 @@ class PairView(QWidget):
         title = QLabel("Pairs")
         title.setObjectName("Title")
         lay.addWidget(title)
-        lay.addWidget(card(_row(row), _row(trade)))
+        lay.addWidget(card(row, trade))
         lay.addWidget(self.numbers)
         # the three linked plots on one card: in a glass theme they are see-through over it (#376)
         plots = card()
@@ -144,11 +146,14 @@ class PairView(QWidget):
         self.prices.clear()
         self.zplot.clear()
         self.chance.clear()
-        for series, name, color in ((ca, a, t.series[0]), (cb, b, t.series[1])):
-            self.prices.plot(x, (series / series.iloc[0] * 100).to_numpy(), pen=pg.mkPen(color, width=2), name=name)
+        indexed = [(series / series.iloc[0] * 100).to_numpy(dtype=float) for series in (ca, cb)]
+        for values, name, color in zip(indexed, (a, b), t.series):
+            self.prices.plot(x, values, pen=pg.mkPen(color, width=2), name=name)
+        self.prices_fit.set_data(x, indexed)
         roll = kalman_pair(ca, cb) if method == "kalman" else rolling_pair(ca, cb, window)
-        z = roll.zscore.reindex(ca.index).to_numpy()
+        z = roll.zscore.reindex(ca.index).to_numpy(dtype=float)
         self.zplot.plot(x, z, pen=pg.mkPen(qcolor(t.accent), width=2))
+        self.z_fit.set_data(x, [z])
         exit, stop, horizon = self.exit.value(), self.stop.value(), self.horizon.value()
         style = pg.QtCore.Qt.PenStyle
         levels = [(0, t.muted, style.DashLine), (2, t.down, style.DashLine), (-2, t.up, style.DashLine)]  # the entries
@@ -191,8 +196,3 @@ class PairView(QWidget):
         self.numbers.setText("<br>".join(text + chance_text))
         self.status.emit(f"pairs: {a} vs {b}, {len(ca)} common candles. The chart symbol {a}:{b} shows the gap as candles")
 
-
-def _row(layout) -> QWidget:
-    w = QWidget()
-    w.setLayout(layout)
-    return w

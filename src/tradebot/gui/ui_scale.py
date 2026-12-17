@@ -99,7 +99,7 @@ def apply(config: dict, environ: MutableMapping[str, str] = os.environ,
         if factor == 1.0:
             return None
         environ["QT_SCALE_FACTOR"] = f"{factor:g}"
-        return f"QT_SCALE_FACTOR={environ['QT_SCALE_FACTOR']}"
+        return f"QT_SCALE_FACTOR={environ['QT_SCALE_FACTOR']}" + _via_xwayland(environ, platform)
     headless = environ.get("QT_QPA_PLATFORM", "") in ("offscreen", "minimal")
     if not platform.startswith("linux") or headless:
         return None
@@ -107,4 +107,19 @@ def apply(config: dict, environ: MutableMapping[str, str] = os.environ,
     if all(f == 1.0 for f in factors.values()):
         return None
     environ["QT_SCREEN_SCALE_FACTORS"] = ";".join(f"{name}={f:g}" for name, f in factors.items())
-    return f"QT_SCREEN_SCALE_FACTORS={environ['QT_SCREEN_SCALE_FACTORS']}"
+    return (f"QT_SCREEN_SCALE_FACTORS={environ['QT_SCREEN_SCALE_FACTORS']}"
+            + _via_xwayland(environ, platform))
+
+
+def _via_xwayland(environ: MutableMapping[str, str], platform: str) -> str:
+    """Scaled by Qt on native Wayland, every combo box's list opens at the wrong place: Qt 6
+    hands the compositor the box's position unscaled, so at 150% the list lands at 2/3 of the
+    way from the window's corner (QComboBox's ``setParentControlGeometry``; menus are fine).
+    XWayland places it right, so a scaled app runs there when the session has it."""
+    qpa = environ.get("QT_QPA_PLATFORM", "")
+    native_wayland = qpa == "" or qpa.startswith("wayland")
+    if not (platform.startswith("linux") and native_wayland
+            and environ.get("WAYLAND_DISPLAY") and environ.get("DISPLAY")):
+        return ""
+    environ["QT_QPA_PLATFORM"] = "xcb"
+    return ", QT_QPA_PLATFORM=xcb"

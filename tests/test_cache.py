@@ -348,10 +348,10 @@ def test_clearing_asks_first(dialog, disk, monkeypatch):
     from PyQt6.QtWidgets import QMessageBox
 
     disk.save("A", "1d", daily(10))
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a, **k: QMessageBox.StandardButton.No)
     dialog.clear_cache("all")
     assert disk.info().series == 1  # No keeps it
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("tradebot.gui.dialogs.question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     dialog.clear_cache("all")
     assert disk.info().series == 0
 

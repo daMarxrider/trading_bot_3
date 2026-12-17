@@ -637,3 +637,20 @@ def test_opengl_surfaces_ask_for_8_bit_colour():
         assert (fmt.redBufferSize(), fmt.greenBufferSize(), fmt.blueBufferSize()) == (8, 8, 8)
     finally:
         QSurfaceFormat.setDefaultFormat(before)
+
+
+def test_a_page_rescan_adopts_the_new_panels_on_that_page(app, tmp_path, monkeypatch):
+    """A page switch looks only at the page shown, not at every page of the window."""
+    monkeypatch.setattr(liquid, "gl_available", lambda: False)
+    themes, window, root, outer, _inner, controller = _window(tmp_path)
+    window.show()
+    themes.apply("liquid")
+    app.processEvents()
+    page, other = QWidget(root), QWidget(root)
+    card = QFrame(page, objectName="Card")
+    elsewhere = QFrame(other, objectName="Card")
+    controller.rescan(page)
+    assert controller.panels == [outer, card]
+    controller.rescan()
+    assert elsewhere in controller.panels
+    window.close()

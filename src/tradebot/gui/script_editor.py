@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot import scripts
+from tradebot.gui import dialogs
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import Theme, ThemeManager, qcolor
 
@@ -419,7 +420,7 @@ class ScriptEditor(QWidget):
         box = QMessageBox(QMessageBox.Icon.Question, "Unsaved changes", f"Save changes to {self.path.name}?",
                           QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
                           | QMessageBox.StandardButton.Cancel, self)
-        choice = box.exec()
+        choice = dialogs.ask(box)
         if choice == QMessageBox.StandardButton.Save:
             return self.save()
         return choice == QMessageBox.StandardButton.Discard

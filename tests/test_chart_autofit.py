@@ -237,7 +237,9 @@ def accept_next_dialog():
     from PyQt6.QtCore import QTimer
 
     def accept():
-        dialog = QApplication.activeModalWidget()
+        from tradebot.gui import dialogs
+
+        dialog = dialogs.active()
         if dialog is None:
             QTimer.singleShot(10, accept)
         else:

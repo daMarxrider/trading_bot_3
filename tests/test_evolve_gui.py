@@ -248,3 +248,55 @@ def test_market_data_box_adds_the_crypto_indicators_and_data(view):
     view.symbol.setText("BTC/USDT")
     frames = view._data()
     assert "fear_greed" in frames["BTC/USDT"].columns
+
+
+def test_none_clears_the_indicators_and_a_run_needs_one(view):
+    picker = view.indicators
+    picker.popover.none_btn.click()
+    assert picker.selected() == [] and picker.count.text() == f"0 of {len(picker.boxes)}"
+    statuses = []
+    view.status.connect(statuses.append)
+    view.run_btn.setEnabled(True)
+    view.progress.hide()
+    view.run()
+    assert statuses[-1] == "tick at least one indicator for the rules to use"
+    assert view.run_btn.isEnabled() and not view.progress.isVisible()  # nothing started
+    view.auto_configure()
+    assert statuses[-1] == "tick at least one indicator for the rules to use"
+    name = next(iter(picker.boxes))
+    picker.boxes[name].setChecked(True)
+    picker.boxes[name].setChecked(False)  # the last one can go too
+    assert picker.selected() == []
+    picker.boxes[name].setChecked(True)
+    assert view.settings_kwargs()["indicators"] == [name]
+    picker.popover.all_btn.click()
+    assert picker.selected() == list(picker.boxes)
+
+
+def test_the_indicator_summary_names_the_pick_and_the_popover_groups_and_filters(view):
+    picker = view.indicators
+    picker.resize(380, 40)
+    assert picker._text == "All, plugins included"
+    picker.set_selected(["rsi", "ema"])
+    assert picker._text == "ema, rsi" and picker.count.text() == f"2 of {len(picker.boxes)}"
+    heads = list(picker.popover.heads)
+    assert heads[0] == "Trend" and "Oscillators" in heads  # the indicator dialog's categories, in its order
+    picker.open()
+    assert picker.popover.isVisible() and picker.popover.filter.text() == ""
+    picker.popover.filter.setText("rsi")
+    assert picker.boxes["rsi"].isVisibleTo(picker.popover) and not picker.boxes["ema"].isVisibleTo(picker.popover)
+    picker.popover.filter.setText("zzz")
+    assert picker.popover.empty.isVisibleTo(picker.popover) and "zzz" in picker.popover.empty.text()
+    picker.popover.hide()
+
+
+def test_the_vote_members_still_go_back_to_the_default_and_keep_one():
+    from tradebot.gui.views import MemberPicker
+
+    picker = MemberPicker({"a": ("a", ""), "b": ("b", ""), "c": ("c", "")}, default=["a"])
+    picker.all.click()
+    assert picker.selected() == ["a", "b", "c"]
+    picker.all.click()
+    assert picker.selected() == ["a"]
+    picker.boxes["a"].setChecked(False)
+    assert picker.selected() == ["a"]  # at least one stays

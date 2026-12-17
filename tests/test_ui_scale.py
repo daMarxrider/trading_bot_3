@@ -60,6 +60,21 @@ def test_the_users_own_qt_scale_setting_wins():
     assert _apply({}, {"QT_ENABLE_HIGHDPI_SCALING": "0"})[1] == {"QT_ENABLE_HIGHDPI_SCALING": "0"}
 
 
+WAYLAND = {"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":1"}  #: a Wayland session with XWayland
+
+
+def test_a_scaled_app_on_wayland_runs_on_xwayland_where_combo_lists_open_in_place():
+    assert _apply({}, dict(WAYLAND))[1]["QT_QPA_PLATFORM"] == "xcb"
+    assert _apply({CONFIG_KEY: "150"}, {**WAYLAND, "QT_QPA_PLATFORM": "wayland;xcb"})[1][
+        "QT_QPA_PLATFORM"] == "xcb"
+
+
+def test_an_unscaled_app_or_one_without_xwayland_keeps_its_platform():
+    assert _apply({CONFIG_KEY: "100"}, dict(WAYLAND)) == (None, WAYLAND)
+    assert "QT_QPA_PLATFORM" not in _apply({}, {"WAYLAND_DISPLAY": "wayland-1"})[1]
+    assert "QT_QPA_PLATFORM" not in _apply({}, {"DISPLAY": ":1"})[1]  # X11: already right
+
+
 def test_an_unknown_value_is_logged_and_treated_as_auto(caplog):
     with caplog.at_level(logging.WARNING, logger="tradebot.gui.ui_scale"):
         _, env = _apply({CONFIG_KEY: "huge"})

@@ -193,9 +193,9 @@ def test_the_allocation_legend_names_the_rows_and_folds_rows_before_dropping_a_n
     assert chart.legend_name("AAA.DE") == "Alpha Example ETF 1C" and chart.legend_name("TMP.DE") == ""
     many = pd.Series({f"S{i}.DE": 0.1 for i in range(10)})
     chart.set_weights(many)
-    chart.resize(500, 100)  # the widget's minimum height: six rows, the tail summed into the last
+    chart.resize(500, 100)  # the widget's minimum height, 150 px: four rows, the tail summed into the last
     shown = chart.shown()
-    assert len(shown) == 6 and shown.index[-1] == "other" and shown.sum() == pytest.approx(1)
+    assert len(shown) == 4 and shown.index[-1] == "other" and shown.sum() == pytest.approx(1)
     assert chart.legend_name("other") == ""
     chart.show()
     QApplication.processEvents()

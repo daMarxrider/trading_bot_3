@@ -272,3 +272,28 @@ def test_a_card_s_fill_keeps_the_dither(app, tmp_path):
     assert card.property("tinted") is False
     root.close()
     del shadows
+
+
+def test_a_page_rescan_finds_the_new_cards_on_that_page(app, tmp_path):
+    """A page switch looks only at the page shown, not at every page of the window."""
+    from tradebot.gui.vibrancy import Shadows
+
+    themes = ThemeManager(user_dir=tmp_path)
+    window = QWidget()
+    window.resize(600, 400)
+    root = GlassBackdrop(themes, window)
+    root.setGeometry(window.rect())
+    page, other = QWidget(root), QWidget(root)
+    page.setGeometry(0, 0, 600, 400)
+    shadows = Shadows(root, themes)
+    window.show()
+    themes.apply("rune")
+    card = QFrame(page, objectName="Card")
+    card.setGeometry(100, 100, 200, 100)
+    elsewhere = QFrame(other, objectName="Card")
+    shadows.rescan(page)
+    app.processEvents()
+    assert shadows.panels == [card] and elsewhere not in shadows.tinted
+    shadows.rescan()  # the whole window, as a theme change does
+    assert elsewhere in shadows.panels
+    window.close()

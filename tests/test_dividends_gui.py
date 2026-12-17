@@ -321,3 +321,68 @@ def test_in_a_dollar_portfolio_the_booked_euro_dividends_are_shown_in_dollars(
         assert "(USD)" in v.kpis["value"].label.text()
     finally:
         v.deleteLater()
+
+
+def test_a_new_page_shows_the_last_loaded_portfolio_before_it_loads(app, tmp_path, monkeypatch):
+    """The Holdings tab is filled from the kept portfolio as soon as the window runs, and opening
+    the page loads the brokers again behind it, once."""
+    first = make_view(tmp_path, monkeypatch)
+    first.deleteLater()
+    themes = ThemeManager(user_dir=tmp_path / "themes")
+    v = PortfolioView(object(), themes)
+    try:
+        for cb in v.checks.values():
+            cb.setChecked(False)
+        loads, statuses = [], []
+        monkeypatch.setattr(v, "load", lambda: loads.append(1) or PortfolioView.load(v))
+        monkeypatch.setattr(PortfolioView, "_loaded", lambda self, pf: None)  # the refresh's result
+        v.status.connect(statuses.append)
+        symbols = []
+        v.loaded.connect(symbols.append)
+        assert v.kpis["value"].value.text() == "–"
+        app.processEvents()  # the restore runs once the event loop does
+        assert v.kpis["value"].value.text() == "9,500.00"
+        assert v.model.rowCount() == 2
+        assert symbols == [["ACME", "BTC/USDT"]]
+        assert [n for n, cb in v.checks.items() if cb.isChecked()] == ["scalable"]
+        assert "open" in v.kpis["total"].note.text()  # the kept total return
+        assert loads == []  # nothing loads before the page is opened
+        v.show()
+        app.processEvents()
+        v.hide()
+        v.show()
+        app.processEvents()
+        assert loads == [1]
+        assert any(s.startswith("portfolio from ") and "loading portfolio from scalable" in s
+                   for s in statuses)
+    finally:
+        v.deleteLater()
+
+
+def test_a_page_already_loaded_keeps_its_own_portfolio(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    try:
+        pf = v._pf
+        app.processEvents()  # the restore finds a portfolio and leaves it
+        assert v._pf is pf and v._kept is None
+    finally:
+        v.deleteLater()
+
+
+def test_prewarming_the_hidden_page_draws_it_without_loading(app, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSize
+
+    first = make_view(tmp_path, monkeypatch)
+    first.deleteLater()
+    v = PortfolioView(object(), ThemeManager(user_dir=tmp_path / "themes"))
+    try:
+        loads = []
+        monkeypatch.setattr(v, "load", lambda: loads.append(1))
+        app.processEvents()  # the kept portfolio is restored: a show would load it again
+        assert v._kept is not None
+        v.prewarm(QSize(1024, 640))
+        app.processEvents()
+        assert v.size() == QSize(1024, 640) and not v.isVisible()
+        assert loads == []
+    finally:
+        v.deleteLater()

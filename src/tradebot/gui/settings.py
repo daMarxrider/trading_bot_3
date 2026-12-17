@@ -19,7 +19,6 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -47,6 +46,7 @@ from tradebot.config import (
     save_config_value,
 )
 from tradebot.data.cache import DEFAULT_MAX_MB, DiskCache, human_size
+from tradebot.gui import dialogs
 from tradebot.gui.common import run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
@@ -656,7 +656,7 @@ class SettingsDialog(QDialog):
         """``what``: "ohlc", "symbols" or "all"."""
         names = {"ohlc": "the cached chart data", "symbols": "the cached symbol lists", "all": "all cached data"}
         if confirm:
-            answer = QMessageBox.question(self, "Clear cache", f"Delete {names[what]}? It is downloaded again when "
+            answer = dialogs.question(self, "Clear cache", f"Delete {names[what]}? It is downloaded again when "
                                           "needed.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                           QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -689,7 +689,7 @@ class SettingsDialog(QDialog):
 
     def _browse_file(self, broker: str, key: str):
         edit = self.credentials[broker, key]
-        path, _ = QFileDialog.getOpenFileName(self, KEY_LABELS.get(key, key), edit.text(),
+        path, _ = dialogs.get_open_file_name(self, KEY_LABELS.get(key, key), edit.text(),
                                               "CSV files (*.csv);;All files (*)")
         if path:
             edit.setText(path)
@@ -700,7 +700,7 @@ class SettingsDialog(QDialog):
             self._show_status(key)
 
     def _browse(self, key: str):
-        path, _ = QFileDialog.getOpenFileName(self, f"Find {tools.tool(key).name}", self.paths[key].text())
+        path, _ = dialogs.get_open_file_name(self, f"Find {tools.tool(key).name}", self.paths[key].text())
         if path:
             self.paths[key].setText(path)
             self._save_path(key)

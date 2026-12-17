@@ -65,12 +65,14 @@ class Shadows(QObject):
             self._drawn = []
             self.root.panel_rects = None
 
-    def rescan(self):
-        """Find the panels (again): another page, a page built on first use, new chart panels."""
+    def rescan(self, scope: QWidget | None = None):
+        """Find the panels (again): another page, a page built on first use, new chart panels.
+        ``scope``: only look in that widget (the page just shown), not the whole window."""
         if not self.active:
             return
         self._prune()
-        for widget in self.root.findChildren(QWidget):
+        found = [scope, *scope.findChildren(QWidget)] if scope is not None else self.root.findChildren(QWidget)
+        for widget in found:
             if widget.objectName() not in PANEL_NAMES or widget in self.tinted:
                 continue
             self.tinted.append(widget)

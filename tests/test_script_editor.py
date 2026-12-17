@@ -168,7 +168,7 @@ def test_unsaved_changes_are_asked_about_on_switching_and_closing(themes, plugin
     ed.save()
     ed.edit.setPlainText(source + "\n# more")
     answers = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Discard, QMessageBox.StandardButton.Save])
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: next(answers))
+    monkeypatch.setattr("tradebot.gui.dialogs.ask", lambda box: next(answers))
     other = plugins / "other.py"
     assert not ed.open_script(other, "x = 1\n") and ed.path == path  # cancelled: stays
     assert ed.open_script(other, "x = 1\n") and ed.path == other and not other.exists()  # discarded

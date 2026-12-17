@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QGridLayout, QLabel,
+from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QGridLayout, QLabel,
                              QPushButton, QVBoxLayout)
+
+from tradebot.gui import dialogs
 
 DASH_CHOICES = (("Solid", None), ("Dashed", "dash"), ("Dotted", "dot"))
 
@@ -56,7 +58,7 @@ class StyleDialog(QDialog):
         self.buttons[out].setStyleSheet(f"background: {color}; color: {text};")
 
     def _pick(self, out):
-        c = QColorDialog.getColor(QColor(self._colors[out]), self, "Line colour")
+        c = dialogs.get_color(QColor(self._colors[out]), self, "Line colour")
         if c.isValid():
             self._colors[out] = c.name()
             self._paint(out)

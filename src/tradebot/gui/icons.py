@@ -66,6 +66,13 @@ PATHS: dict[str, str] = {
     "save": "M5 3h12l4 4v14H5zM8 3v6h8V3M8 21v-7h8v7",
     "filter": "M4 6h16M7 12h10M10 18h4",
     "grid": "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+    "grip": (
+        "M9 6m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"
+        "M15 6m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"
+        "M9 12m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"
+        "M15 12m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"
+        "M9 18m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"
+        "M15 18m-1.2 0a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0-2.4 0"),
     "clock": "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 7v5l3 2",
     "stream": "M12 12h.01M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8",
     "bolt": "M13 3L5 14h6l-1 7 8-11h-6z",
@@ -123,6 +130,11 @@ class _Binder(QObject):
         ic.addPixmap(pixmap(self.name, getattr(t, self.off), self.size), QIcon.Mode.Normal, QIcon.State.Off)
         if self.on:
             ic.addPixmap(pixmap(self.name, getattr(t, self.on), self.size), QIcon.Mode.Normal, QIcon.State.On)
+        # disabled: the theme's muted colour, as disabled text is; Qt's own fading leaves a thin
+        # icon too faint to read on a light theme
+        off = pixmap(self.name, t.muted, self.size)
+        for state in (QIcon.State.Off, QIcon.State.On):
+            ic.addPixmap(off, QIcon.Mode.Disabled, state)
         self.button.setIcon(ic)
 
 

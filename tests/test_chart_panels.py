@@ -300,7 +300,7 @@ def test_a_loadout_keeps_the_panels(env):
 
 def test_save_current_loadout_adds_the_panels_only_with_several(env, monkeypatch):
     page = env.make(env.settings())
-    ask = "tradebot.gui.chart.QInputDialog.getText"
+    ask = "tradebot.gui.dialogs.get_text"
     monkeypatch.setattr(ask, lambda *a, **k: ("mine", True))
     page.active.save_current_loadout()
     assert "panels" not in page.active.loadouts.all()["mine"]
@@ -482,3 +482,33 @@ def test_the_first_candle_limit_follows_the_charts_width(env):
     narrow = chart.price.vb.state["limits"]["xLimits"][0]
     assert narrow != pytest.approx(wide)  # the inset is the same px, a larger share of the time
     env.themes.apply("graphite")
+
+
+def test_a_panel_dragged_by_its_grip_swaps_places_and_the_first_keeps_the_sidebar(env):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    page = env.make()
+    page.set_grid(2, 1)
+    QApplication.processEvents()
+    first, second = page.panels
+    assert first.grip.isVisibleTo(page) and second.grip.isVisibleTo(page)
+
+    def send(kind, panel, target):
+        local = QPointF(target.mapTo(panel.grip, target.rect().center()))
+        released = kind == QEvent.Type.MouseButtonRelease
+        buttons = Qt.MouseButton.NoButton if released else Qt.MouseButton.LeftButton
+        event = QMouseEvent(kind, local, QPointF(target.mapToGlobal(target.rect().center())),
+                            Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        return page.eventFilter(panel.grip, event)
+
+    send(QEvent.Type.MouseButtonPress, first, first.grip)
+    send(QEvent.Type.MouseMove, first, second)
+    assert second.frame.property("drop") is True
+    send(QEvent.Type.MouseButtonRelease, first, second)
+    assert page.panels == [second, first] and not second.frame.property("drop")
+    assert page.grid_layout.itemAtPosition(0, 0).widget() is second
+    assert page.layout_state()["panels"][0] == second.session_state()
+    page.set_grid(1, 1)  # the first panel stays, wherever it was dragged
+    assert page.panels == [first] and page.owner is first
+    assert not first.grip.isVisibleTo(page)  # one chart: nothing to move

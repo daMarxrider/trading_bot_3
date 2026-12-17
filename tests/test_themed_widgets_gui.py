@@ -252,3 +252,202 @@ def test_the_chart_toolbar_fits_its_tools_without_an_empty_band(window, width):
     if width == 3000:
         row = max(r.height() for r in rects)
         assert bottom - top < 2 * row, "one row fits, but the tools wrapped"
+
+
+# -- dropdowns -----------------------------------------------------------------------------------
+
+
+def _dropdowns(win) -> list:
+    return [b for b in win.findChildren(QComboBox) if b.isVisible() and b.count()]
+
+
+def _bring_near_the_corner(box):
+    """Moves the window so ``box`` sits near the screen's top left: the test screen is 800 px
+    square, and Qt rightly keeps a list that would leave it on it, away from its box."""
+    win = box.window()
+    win.move(win.pos() - box.mapToGlobal(QPoint(0, 0)) + QPoint(40, 40))
+    QApplication.processEvents()
+
+
+def _list_rect(box) -> QRect:
+    """Where the open list of ``box`` is, in global coordinates."""
+    box.showPopup()
+    QApplication.processEvents()
+    popup = box.view().window()
+    rect = QRect(popup.mapToGlobal(QPoint(0, 0)), popup.size())
+    box.hidePopup()
+    return rect
+
+
+def _dropdowns_on_every_page(win):
+    """(page, box) for every dropdown narrower than the test screen (a wider one's list is the
+    screen's width, wherever it starts)."""
+    for nav in _pages(win):
+        nav.click()
+        QApplication.processEvents()
+        for box in _dropdowns(win):
+            if box.width() < box.screen().availableGeometry().width() - 80:
+                yield nav.text(), box
+
+
+def test_every_dropdown_opens_its_list_at_its_box(window):
+    """The list starts at the box's left edge and touches or covers the box: under Qt's scaling on
+    Wayland it opened two thirds of the way from the window's corner instead."""
+    wrong, checked = [], 0
+    for page, box in _dropdowns_on_every_page(window):
+        _bring_near_the_corner(box)
+        at = QRect(box.mapToGlobal(QPoint(0, 0)), box.size())
+        listed = _list_rect(box)
+        checked += 1
+        touches = listed.top() <= at.bottom() + 2 and listed.bottom() >= at.top() - 2
+        if abs(listed.left() - at.left()) > 2 or not touches:
+            wrong.append(f"{page} {_name(box)}: box {at.getRect()}, list {listed.getRect()}")
+    assert checked >= 15  # chart, pairs, calendar, backtest, evolve, bots ...
+    assert not wrong, "; ".join(wrong)
+
+
+# -- text at the smallest window ------------------------------------------------------------------
+
+
+def _text_field(box) -> QRect:
+    """Where a dropdown draws its current text: its width minus padding and arrow."""
+    QStyle, QStyleOptionComboBox = QtWidgets.QStyle, QtWidgets.QStyleOptionComboBox
+    opt = QStyleOptionComboBox()
+    box.initStyleOption(opt)
+    return box.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, opt,
+                                      QStyle.SubControl.SC_ComboBoxEditField, box)
+
+
+def _button_chrome(button) -> int:
+    """What a button needs beside its text: a check box's box, an icon, a little air (a push
+    button may give up some of its padding: its text is centred and still whole)."""
+    E = QtWidgets.QStyle.SubElement
+    kinds = ((QtWidgets.QCheckBox, QtWidgets.QStyleOptionButton, E.SE_CheckBoxContents),
+             (QtWidgets.QRadioButton, QtWidgets.QStyleOptionButton, E.SE_RadioButtonContents))
+    for kind, option, element in kinds:
+        if isinstance(button, kind):
+            opt = option()
+            button.initStyleOption(opt)
+            inside = button.style().subElementRect(element, opt, button).width()
+            icon = 0 if button.icon().isNull() else button.iconSize().width() + 4
+            return button.width() - inside + icon
+    icon = 0 if button.icon().isNull() else button.iconSize().width() + 4
+    return 8 + icon  # a push or tool button: its text clear of the border
+
+
+def _icon_only(button) -> bool:
+    """A button that shows its icon and keeps its text for the tooltip (the drawing tools)."""
+    return (isinstance(button, QtWidgets.QToolButton)
+            and button.toolButtonStyle() == QtCore.Qt.ToolButtonStyle.ToolButtonIconOnly
+            and not button.icon().isNull())
+
+
+def _cut_text(win) -> list[str]:
+    """Visible buttons, dropdowns and one-line labels narrower than their text needs."""
+    QLabel = QtWidgets.QLabel
+    cut = []
+    for w in win.findChildren(QWidget):
+        if not w.isVisible() or w.window() is not win:
+            continue
+        if isinstance(w, QLabel) and not w.wordWrap() and w.text() and not w.pixmap():
+            need, text = w.minimumSizeHint().width(), w.text()
+        elif isinstance(w, QComboBox):
+            text = w.currentText()
+            need = w.fontMetrics().horizontalAdvance(text) + w.width() - _text_field(w).width()
+        elif isinstance(w, QAbstractButton) and not _icon_only(w):
+            text = w.text().replace("&&", "&")
+            need = w.fontMetrics().horizontalAdvance(text) + _button_chrome(w)
+        else:
+            continue
+        if text and w.width() + 1 < need:
+            cut.append(f"{_name(w)} {text[:30]!r}: {w.width()} < {need}")
+    return cut
+
+
+def test_no_text_is_cut_off_at_the_smallest_window(window):
+    """1024x640, the smallest the window gets: every button, dropdown and one-line label on every
+    page has the width its text needs."""
+    window.resize(1024, 640)
+    wrong = []
+    for nav in _pages(window):
+        nav.click()
+        QApplication.processEvents()
+        wrong += [f"{nav.text()}: {c}" for c in _cut_text(window)]
+    window.resize(1440, 900)
+    assert not wrong, "; ".join(wrong)
+
+
+
+def _bot_form_at(win, width: int):
+    """The Bot tab's grid, with the window ``width`` wide."""
+    _open(win, "Bots")
+    page = next(w for w in win.findChildren(QWidget) if type(w).__name__ == "_FormPage")
+    win.resize(width, 900)
+    QApplication.processEvents()
+    return page.form
+
+
+def _used_columns(grid) -> int:
+    return len({grid.getItemPosition(i)[1] for i in range(grid.count())})
+
+
+def test_the_bot_editor_puts_one_pair_per_row_when_narrow_and_two_when_wide(window):
+    narrow = _used_columns(_bot_form_at(window, 1024))  # label + field
+    wide = _used_columns(_bot_form_at(window, 3000))  # two of each
+    window.resize(1440, 900)
+    assert (narrow, wide) == (2, 4)
+
+
+
+# -- the themes' own colours ---------------------------------------------------------------------
+
+
+def _over(colour: str, under: QColor) -> QColor:
+    """``colour`` (maybe translucent, as the glass themes' fills are) as drawn over ``under``."""
+    c = qcolor(colour)
+    a = c.alphaF()
+    return QColor(*(round(f * a + b * (1 - a)) for f, b in
+                    ((c.red(), under.red()), (c.green(), under.green()), (c.blue(), under.blue()))))
+
+
+def _pairs(t) -> dict[str, tuple[QColor, QColor, float]]:
+    """name: (ink, ground, the contrast it needs): 4.5 for text, 3 for figures that also carry a
+    triangle and for the accent as a control's colour."""
+    card = _card(t)
+    return {"text on a card": (_over(t.text, card), card, 4.5),
+            "muted text on a card": (_over(t.muted, card), card, 4.5),
+            "text in a field": (_over(t.text, card), _over(t.input_bg, card), 4.5),
+            "text on a selected row": (_over(t.text, card), _over(t.selection, card), 4.5),
+            "text on an accent button": (QColor(t.accent_ink), QColor(t.accent), 4.5),
+            "accent on a card": (QColor(t.accent), card, 3.0),
+            "up figures": (QColor(t.up), card, 3.0),
+            "down figures": (QColor(t.down), card, 3.0)}
+
+
+@pytest.mark.parametrize("key", THEMES)
+def test_every_theme_keeps_its_colour_pairs_readable(key):
+    t = BUILTIN[key]
+    weak = [f"{name} {_contrast(ink, ground):.1f}:1 < {need}"
+            for name, (ink, ground, need) in _pairs(t).items() if _contrast(ink, ground) < need]
+    assert not weak, f"{t.name}: " + "; ".join(weak)
+
+
+# -- the smallest window -------------------------------------------------------------------------
+
+
+def test_the_window_still_shrinks_to_1024x640_with_every_page_opened(window):
+    """No page may need more: a long one-line title or a row of fields that doesn't wrap made
+    the window's minimum 1400x703, so a 1024x640 window got no smaller than that."""
+    hint = window.minimumSizeHint()
+    assert hint.width() <= 1024 and hint.height() <= 640, hint
+
+
+def test_the_bot_editor_fits_its_pane_at_the_smallest_window(window):
+    """Every tab of the editor fits the pane's width, so it never scrolls sideways (a long
+    check box on Shared limits made all of it 505 px wide in a 360 px pane)."""
+    _bot_form_at(window, 1024)
+    tabs = next(w for w in window.findChildren(QtWidgets.QTabWidget)
+                if w.tabText(0) == "Bot" and w.isVisible())
+    widest = max(tabs.widget(i).minimumSizeHint().width() for i in range(tabs.count()))
+    window.resize(1440, 900)
+    assert widest <= tabs.width() - 8, f"{widest} px in a {tabs.width()} px editor"

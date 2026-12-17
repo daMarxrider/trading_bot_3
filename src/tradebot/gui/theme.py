@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -128,7 +128,7 @@ BUILTIN: dict[str, Theme] = {
     "dark": Theme(
         name="Modern Dark", bg="#0f1115", panel="#171a21", panel_border="#262b36", text="#e6e8ee", muted="#8b93a7",
         accent="#3d8bfd", up="#26a69a", down="#ef5350", grid="#232733", input_bg="#1d212a", selection="#2b4a7d",
-        radius=8,
+        radius=8, accent_ink="#0b1020",  # white on this blue is 3.3:1, faint on a checked button
     ),
     "light": Theme(
         name="Light", bg="#f3f5f9", panel="#ffffff", panel_border="#dde2ec", text="#1b2130", muted="#667089",
@@ -205,6 +205,7 @@ QFrame#Chip QToolButton {{ background: transparent; border: none; padding: 3px 6
 QFrame#ChartFrame {{ background: {panel}; border: none; }}
 QFrame#ChartFrame[state="idle"] {{ border: 1px solid {panel_border}; }}
 QFrame#ChartFrame[state="active"] {{ border: 2px solid {accent}; }}
+QFrame#ChartFrame[drop="true"] {{ border: 2px dashed {accent}; background: {selection}; }}
 QToolButton#GridCell {{ background: {input_bg}; border: 1px solid {panel_border};
     border-radius: {radius_sm}px; padding: 0; min-height: 0; }}
 QToolButton#GridCell:hover {{ border-color: {accent}; }}
@@ -259,6 +260,18 @@ QCalendarWidget QAbstractItemView {{ selection-background-color: {accent}; selec
 QCalendarWidget QAbstractItemView:disabled {{ color: {muted}; }}
 QComboBox QAbstractItemView, QMenu, QAbstractItemView#SymbolPopup {{ background: {menu_bg}; border: 1px solid {panel_border}; selection-background-color: {selection}; }}
 QMenu::item {{ padding: 5px 22px; }}
+QFrame#PaneDropLine {{ background: {accent}; border: none; }}
+QFrame#Popover {{ background: {menu_bg}; border: 1px solid {border_strong}; }}
+QFrame#Popover QScrollArea, QWidget#PopoverBody {{ background: transparent; }}
+QLabel#GroupHead {{ color: {muted}; font-size: 11px; font-weight: 600; padding: 4px 0 2px 0; }}
+QFrame#Popover QCheckBox, QLabel#Names {{ font-family: 'IBM Plex Mono'; font-size: 12px; }}
+QLabel#Names {{ color: {muted}; background: transparent; }}
+QLabel#Names[none="true"] {{ color: {warn}; }}
+QLabel#LinkText {{ color: {accent}; background: transparent; }}
+QLabel#Count {{ color: {muted}; font-family: 'IBM Plex Mono'; font-size: 12px; }}
+QPushButton#IndicatorSummary {{ text-align: left; padding: 0; }}
+QToolButton#Link {{ background: transparent; border: none; color: {accent}; padding: 2px 4px; }}
+QToolButton#Link:hover {{ color: {accent_hover}; }}
 QMenu QPushButton#LoadoutName {{ background: transparent; border: none; border-radius: 0; text-align: left; padding: 5px 22px; }}
 QMenu QPushButton#LoadoutName:hover {{ background: {selection}; }}
 QMenu QToolButton#LoadoutDelete {{ background: transparent; border: none; color: {muted}; padding: 2px 8px; }}
@@ -686,16 +699,35 @@ class GlassBackdrop(QWidget):
 
                 _paint_shadows(p, self.width(), self.height(), self.panel_rects())
         elif t.glass:
-            w, h = self.width(), self.height()
-            for fx, fy, fr, color in self.BLOBS:
-                grad = QRadialGradient(QPointF(fx * w, fy * h), fr * max(w, h))
-                c = QColor(color)
-                c.setAlpha(self.BLUR_BLOB_ALPHA if blurred else 110)
-                grad.setColorAt(0.0, c)
-                c.setAlpha(0)
-                grad.setColorAt(1.0, c)
-                p.fillRect(self.rect(), grad)
+            p.drawImage(QPointF(0, 0), self._blobs_image(blurred))
         p.end()
+
+    def _blobs_image(self, blurred: bool) -> QImage:
+        """The Glass theme's colour blobs on transparent, drawn again only for another size: four
+        window-sized gradients on every paint cost ~7 ms, a page switch included."""
+        dpr = self.devicePixelRatioF()
+        w, h = self.width(), self.height()
+        key = (w, h, dpr, blurred)
+        cached = getattr(self, "_blobs", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        image = QImage(max(1, round(w * dpr)), max(1, round(h * dpr)),
+                       QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(dpr)
+        image.fill(Qt.GlobalColor.transparent)
+        p = QPainter(image)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for fx, fy, fr, color in self.BLOBS:
+            grad = QRadialGradient(QPointF(fx * w, fy * h), fr * max(w, h))
+            c = QColor(color)
+            c.setAlpha(self.BLUR_BLOB_ALPHA if blurred else 110)
+            grad.setColorAt(0.0, c)
+            c.setAlpha(0)
+            grad.setColorAt(1.0, c)
+            p.fillRect(QRectF(0, 0, w, h), grad)
+        p.end()
+        self._blobs = (key, image)
+        return image
 
     def _lights_image(self, t: Theme) -> QImage:
         """The base and the lights, without bands; drawn again only for another size or theme."""

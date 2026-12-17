@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMainWindow,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -32,6 +33,7 @@ from tradebot.core.registry import load_plugins
 from tradebot.data import MarketDataEngine
 from tradebot.data.cache import DiskCache
 from tradebot.data.providers import quiet_yfinance
+from tradebot.gui import dialogs
 from tradebot.gui.about import AboutDialog
 from tradebot.gui.alerts import AlertsDialog, AlertWatcher
 from tradebot.gui.bots import BotsView
@@ -101,9 +103,10 @@ class MainWindow(QMainWindow):
                                                                 + self.portfolio_symbols)))
         self.calendar = CalendarView(engine, themes, lambda: self.chart.symbol.text().strip(),
                                      settings=settings)  # #266, #330
-        self.pairs = PairView(engine, themes, symbols, search)
-        self.basket = PortfolioBacktestView(engine, themes, symbols)  # #148
-        self.portfolio = PortfolioView(engine, themes)
+        self.pairs = PairView(engine, themes, symbols, search, settings)
+        self.basket = PortfolioBacktestView(engine, themes, symbols, settings)  # #148
+        self.portfolio = PortfolioView(engine, themes, settings=settings)
+        QTimer.singleShot(2500, self._prewarm_portfolio)  # its first click shows data at once
         self.lab = BacktestView(engine, themes, symbols, search, settings, lambda: self.chart.watchlists.lists)
         self.evolve = EvolveView(engine, themes, symbols, search, settings, lambda: self.chart.watchlists.lists)
         self.journal = JournalView(engine, themes)
@@ -140,13 +143,18 @@ class MainWindow(QMainWindow):
         head.addWidget(version)
         head.addStretch()
         side.addLayout(head)
+        # the pages scroll under the brand in a window too short for all of them (1024x640)
+        nav_list = QWidget()
+        nav = QVBoxLayout(nav_list)
+        nav.setContentsMargins(0, 0, 0, 0)
+        nav.setSpacing(2)
         group = QButtonGroup(self)
         self._nav_icons: list[tuple[QPushButton, str]] = []
         index = 0
         for title, items in groups:
             heading = QLabel(title)
             heading.setObjectName("NavGroup")
-            side.addWidget(heading)
+            nav.addWidget(heading)
             for name, glyph, page in items:
                 n = index
                 index += 1
@@ -155,31 +163,37 @@ class MainWindow(QMainWindow):
                 btn.setIconSize(QSize(16, 16))
                 btn.clicked.connect(lambda _, n=n: self.stack.setCurrentIndex(n))
                 group.addButton(btn)
-                side.addWidget(btn)
+                nav.addWidget(btn)
                 self._nav_icons.append((btn, glyph))
                 if n == 0:
                     btn.setChecked(True)
-        side.addStretch()
+        nav.addStretch()
         self.alerts_btn = QPushButton("Alerts", objectName="Nav", toolTip="Price/indicator alerts and scheduled scans")
         self.alerts_btn.clicked.connect(self.show_alerts)  # #156
-        side.addWidget(self.alerts_btn)
+        nav.addWidget(self.alerts_btn)
         self._nav_icons.append((self.alerts_btn, "bell"))
         self.alerts_btn.setIconSize(QSize(16, 16))
         self.alert_watcher = AlertWatcher(self)
         self.alert_watcher.fired.connect(lambda line: self.statusBar().showMessage(line, 15000))
         about = QPushButton("About", objectName="Nav")  # disclaimers and licence (#58)
         about.clicked.connect(self.show_about)
-        side.addWidget(about)
+        nav.addWidget(about)
         self._nav_icons.append((about, "info"))
         self.settings_btn = QPushButton("Settings", objectName="Nav", checkable=True,
                                         toolTip="Theme, third-party tools")  # #59
         self.settings_btn.clicked.connect(self.show_settings)
         group.addButton(self.settings_btn)  # one page at a time: opening Settings unchecks the others
-        side.addWidget(self.settings_btn)
+        nav.addWidget(self.settings_btn)
         self._settings_dialog = None  # built on first use
         self._nav_icons.append((self.settings_btn, "settings"))
         for btn in (about, self.settings_btn):
             btn.setIconSize(QSize(16, 16))
+        nav_scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
+        nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        nav_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; } "
+                                 "QScrollArea > QWidget > QWidget { background: transparent; }")
+        nav_scroll.setWidget(nav_list)
+        side.addWidget(nav_scroll, 1)
         themes.changed.connect(self._refresh_icons)
 
         # cross-page navigation
@@ -206,6 +220,7 @@ class MainWindow(QMainWindow):
         self.scanner.open_chart.connect(scanned_symbol)
         self.portfolio.open_symbol.connect(chart_symbol)
         self.portfolio.loaded.connect(lambda syms: setattr(self, "portfolio_symbols", syms))
+        self.portfolio.loaded.connect(self.chart.watchlists.set_portfolio)
 
         def lab_to_chart(sym, algo):
             chart_symbol(sym)
@@ -231,12 +246,12 @@ class MainWindow(QMainWindow):
         self.liquid = LiquidController(self, root, themes)
         self.liquid.set_motion(glass_motion)
         self.liquid.note.connect(lambda text: self.statusBar().showMessage(text, 15000))
-        self.stack.currentChanged.connect(lambda _: self.liquid.rescan())
-        self.chart.grid_changed.connect(self.liquid.rescan)  # new charts go under the glass
+        self.stack.currentChanged.connect(lambda _: self.liquid.rescan(self.stack.currentWidget()))
+        self.chart.grid_changed.connect(lambda: self.liquid.rescan(self.chart))  # new charts go under the glass
         # Rune Vibrancy's shadows under the cards (#376), found the same way
         self.shadows = Shadows(root, themes)
-        self.stack.currentChanged.connect(lambda _: self.shadows.rescan())
-        self.chart.grid_changed.connect(self.shadows.rescan)
+        self.stack.currentChanged.connect(lambda _: self.shadows.rescan(self.stack.currentWidget()))
+        self.chart.grid_changed.connect(lambda: self.shadows.rescan(self.chart))
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(0)
@@ -275,6 +290,9 @@ class MainWindow(QMainWindow):
     def _prewarm_symbol_dialog(self):
         self.symbol_context.prewarm(self._search, self)
 
+    def _prewarm_portfolio(self):
+        self.portfolio.prewarm(self.stack.size())
+
     def _bots_running(self, _modes=None):
         self._kill_ui(self.kill_btn.isChecked())
 
@@ -283,7 +301,7 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def show_about(self):
-        AboutDialog(self).exec()
+        dialogs.exec_dialog(AboutDialog(self))
 
     def _build_kill_banner(self) -> QFrame:
         banner = QFrame(objectName="KillBanner")
@@ -331,7 +349,7 @@ class MainWindow(QMainWindow):
     def show_alerts(self):
         dialog = AlertsDialog(self)
         self._alerts_dialog = dialog  # for tests
-        dialog.exec()
+        dialogs.exec_dialog(dialog)
 
     def show_settings(self):
         """Settings is a page of the window (#191), built the first time it is opened."""

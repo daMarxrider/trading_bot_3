@@ -89,3 +89,31 @@ def test_backdrop_paints_with_blur_flag(app):
     finally:
         b.close()
         b.deleteLater()
+
+
+def test_the_glass_blobs_are_drawn_once_per_size_and_follow_the_blur(app):
+    """The blobs are kept as an image between paints (a page switch repaints the backdrop) and
+    drawn again for a new size or blur state, so they never show at the old size."""
+    themes = ThemeManager()
+    themes.apply("glass")
+    b = GlassBackdrop(themes)
+    try:
+        b.resize(300, 200)
+        first = b.grab().toImage()
+        image = b._blobs[1]
+        again = b.grab().toImage()
+        assert b._blobs[1] is image
+        assert again == first
+        b.resize(400, 250)
+        b.grab()
+        assert b._blobs[1] is not image and b._blobs[1].width() == round(400 * b.devicePixelRatioF())
+        sized = b._blobs[1]
+        b.blur_active = True
+        b.grab()
+        assert b._blobs[1] is not sized  # the blur draws them fainter
+        fx, fy, _r, _c = GlassBackdrop.BLOBS[0]
+        dpr = b.devicePixelRatioF()
+        assert sized.pixelColor(round(fx * 400 * dpr), round(fy * 250 * dpr)).alpha() > 0
+    finally:
+        b.close()
+        b.deleteLater()

@@ -50,6 +50,7 @@ from tradebot.config import Settings
 from tradebot.core import mtf
 from tradebot.core.registry import resolve_params
 from tradebot.core.series import OHLC
+from tradebot.gui import dialogs
 from tradebot.gui.common import DataFrameModel, Panes, pct, run_async, tooltip
 from tradebot.gui.params import ParamDialog
 from tradebot.gui.script_editor import ScriptEditor
@@ -634,7 +635,7 @@ class ScannerView(QWidget):
     def choose_indicator(self):
         classes, hidden = screenable_split()
         dlg = IndicatorDialog(classes, hidden, self)
-        if not dlg.exec():
+        if not dialogs.exec_dialog(dlg):
             return
         if dlg.script_action:
             self.open_script(*dlg.script_action)
@@ -706,11 +707,12 @@ class ScannerView(QWidget):
 
     # -- source -------------------------------------------------------------------------------------
     def default_watchlist(self) -> str:
-        return next(iter(self.lists()), "")
+        lists = self.lists()  # the first list with symbols: the Portfolio list is empty until it loads
+        return next((n for n, syms in lists.items() if syms), next(iter(lists), ""))
 
     def choose_source(self):
         dlg = SourceDialog(self.lists(), self.index_counts, self)
-        if dlg.exec() and dlg.choice:
+        if dialogs.exec_dialog(dlg) and dlg.choice:
             self._set_source(*dlg.choice)
 
     def _set_source(self, kind: str, key: str, restoring: bool = False):
@@ -828,7 +830,7 @@ class ScannerView(QWidget):
             chip["on"] = not chip.get("on")
         else:
             dlg = FilterDialog(self.cls, chip, self)
-            if not dlg.exec():
+            if not dialogs.exec_dialog(dlg):
                 return
             chip.clear()
             chip.update(dlg.chip())
@@ -840,7 +842,7 @@ class ScannerView(QWidget):
 
     def add_filter(self):
         dlg = FilterDialog(self.cls, parent=self)
-        if dlg.exec():
+        if dialogs.exec_dialog(dlg):
             self.chips.append(dlg.chip())
             self._filters_changed()
 
@@ -1023,4 +1025,4 @@ class ScannerView(QWidget):
         box.setWindowTitle("Skipped symbols")
         box.setText(f"{len(self.result.skipped)} symbols were skipped.")
         box.setDetailedText("\n".join(f"{s}: {why}" for s, why in self.result.skipped.items()))
-        box.exec()
+        dialogs.exec_dialog(box)

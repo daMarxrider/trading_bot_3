@@ -20,11 +20,9 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QTransform
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
-    QColorDialog,
     QComboBox,
     QFrame,
     QHBoxLayout,
-    QInputDialog,
     QLineEdit,
     QMenu,
     QMessageBox,
@@ -45,6 +43,8 @@ from tradebot.core.models import canonical_symbol, display_symbol
 from tradebot.core.series import MARKET_COLUMNS, volume_of
 from tradebot.data.market import wanted_by
 from tradebot.core.timeframes import TIMEFRAMES
+from tradebot.gui import dialogs
+from tradebot.gui.chart_panes import MIN_PANE, MIN_PRICE, PaneDrag
 from tradebot.gui.common import (
     DateRange,
     FlowLayout,
@@ -86,6 +86,8 @@ from tradebot.symbols import SymbolSearch, symbol_name
 pg.setConfigOptions(antialias=True)
 DASHES = {"dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine}  #: Style.dash -> Qt pen style
 FIT_PADDING = 0.05  #: auto-fit margin above and below the visible data, as a fraction of its span
+
+PANE_HEIGHT = 170  #: px an indicator pane is at most until it is resized
 
 
 def opengl_viewport():
@@ -382,20 +384,43 @@ class RangeIndex:
         return lo - padding * span, hi + padding * span
 
 
+def on_common_x(curves) -> tuple[np.ndarray, list[np.ndarray]]:
+    """The sorted times of all ``curves`` (series on a DatetimeIndex) and each curve's values on them, NaN where
+    it has none: what a plot's auto-fit covers (train, validation and test cover different times)."""
+    xs = [epoch_seconds(c.index) for c in curves]
+    x = np.unique(np.concatenate(xs)) if xs else np.empty(0)
+    out = []
+    for cx, c in zip(xs, curves):
+        values = np.full(len(x), np.nan)
+        values[np.searchsorted(x, cx)] = c.to_numpy(dtype=float)
+        out.append(values)
+    return x, out
+
+
 class PlotAutoFit(QObject):
     """The chart's ``↕`` y-axis auto-fit for one ``PlotWidget`` (#96), as in the Backtest lab (#74).
 
     A toggle in the plot's bottom-left corner, on by default and remembered under ``key``. While it's on, the
     y-axis fits the :meth:`set_data` series inside the visible x-range, mouse and touch move only the x-axis,
     and the view can't be panned past the data. A double click or double tap shows everything, still fitted.
+
+    With ``log_key``, a ``log`` toggle beside it (off by default, remembered under ``log_key``) puts the
+    value axis on a log scale, as the chart's: pyqtgraph's log mode, so the plot's curves need nothing
+    of their own, labelled with round values by :class:`PriceAxis`. It needs every value above 0; while
+    one isn't, the scale stays linear and :attr:`note` says why.
     """
 
+    note = pyqtSignal(str)  #: a line for the status bar
+
     def __init__(self, plot: pg.PlotWidget, settings: Settings | None = None, key: str | None = None,
-                 touch: bool = False, tip: str = "Auto-fit value axis to visible curves"):
+                 touch: bool = False, tip: str = "Auto-fit value axis to visible curves",
+                 log_key: str | None = None):
         super().__init__(plot)
         self.plot, self.settings, self.key = plot, settings, key
         self.x = np.empty(0)
         self.series: list = []  # arrays aligned with self.x, in view coordinates (log10 on the log scale)
+        self._raw: list = []  # the same in values, for the log toggle
+        self._log_view = False  # whether the plot is on the log scale now
         self._index = RangeIndex(self.x, [])
         self._adjusting = False
         self.button = QToolButton(plot, text="↕", checkable=True, toolTip=tip, objectName="ChartCorner")
@@ -403,6 +428,15 @@ class PlotAutoFit(QObject):
         size = 40 if touch else 28  # finger-sized in touch mode
         self.button.setFixedSize(size, size)
         self.button.toggled.connect(self._toggled)
+        self.log_key, self.log_button, self.axis = log_key, None, None
+        if log_key is not None:
+            self.axis = PriceAxis("left")
+            plot.getPlotItem().setAxisItems({"left": self.axis})
+            self.log_button = QToolButton(plot, text="log", checkable=True, objectName="ChartCorner",
+                                          toolTip="Logarithmic value scale")
+            self.log_button.setChecked(bool(settings.get(log_key, False)) if settings else False)
+            self.log_button.setFixedSize(size, size)
+            self.log_button.toggled.connect(self._log_toggled)
         self.vb.sigRangeChanged.connect(self._range_changed)
         plot.scene().sigMouseClicked.connect(lambda ev: ev.double() and self.reset())
         self.touch = TouchController(plot.viewport(), PlotTouchHandler(plot, lambda _: plot.getPlotItem(),
@@ -419,13 +453,52 @@ class PlotAutoFit(QObject):
 
     def set_data(self, x, series, log: bool = False):
         """The curves to fit: sorted ``x`` and arrays aligned with it (NaN where a curve has no value).
-        Then everything is shown, fitted while auto-fit is on."""
+        Then everything is shown, fitted while auto-fit is on. ``log``: the plot is on a log scale of
+        its own making; with a ``log`` toggle the toggle decides."""
         self.x = np.asarray(x, dtype=float)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            self.series = [np.log10(s) if log else np.asarray(s, dtype=float) for s in series]
-        self._index = RangeIndex(self.x, self.series)
+        self._raw = [np.asarray(s, dtype=float) for s in series]
+        if self.log_button is not None:
+            log = self._apply_log()
+        self._log_view = log
+        self._index_series()
         self._lock()
         self.reset()
+
+    @property
+    def log(self) -> bool:
+        """Whether the value axis is on the log scale now."""
+        return self._log_view
+
+    def _index_series(self):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self.series = [np.log10(s) if self._log_view else s for s in self._raw]
+        self._index = RangeIndex(self.x, self.series)
+
+    def _apply_log(self) -> bool:
+        """Put the plot on the scale the toggle asks for, if the values allow it; returns the scale."""
+        wanted = self.log_button.isChecked()
+        positive = all(np.all(s[np.isfinite(s)] > 0) for s in self._raw)
+        on = wanted and positive
+        if wanted and not positive and self._raw:
+            self.note.emit("log scale needs values above 0: showing a linear scale")
+        self.axis.log = on
+        self.axis.picture = None  # new ticks
+        self.plot.getPlotItem().setLogMode(y=on)
+        return on
+
+    def _log_toggled(self, on: bool):
+        if self.settings:
+            self.settings.set(self.log_key, on)
+        x_range = self.vb.viewRange()[0]
+        self._adjusting = True
+        try:
+            self._log_view = self._apply_log()
+            self._index_series()
+            if len(self.x):
+                self.plot.setXRange(*x_range, padding=0)  # the same stretch on the other scale
+        finally:
+            self._adjusting = False
+        self.fit_y(force=True)  # the old y-range means nothing on the other scale
 
     def reset(self):
         """Everything in view, still fitted while auto-fit is on (double click or tap, new data)."""
@@ -475,7 +548,10 @@ class PlotAutoFit(QObject):
 
     def eventFilter(self, obj, event):
         if obj is getattr(self, "plot", None) and event.type() == QEvent.Type.Resize:  # (gone while Qt tears down)
-            self.button.move(8, self.plot.height() - self.button.height() - 8)
+            bottom = self.plot.height() - self.button.height() - 8
+            self.button.move(8, bottom)
+            if self.log_button is not None:
+                self.log_button.move(8 + self.button.width() + 4, bottom)
         return super().eventFilter(obj, event)
 
 
@@ -968,6 +1044,9 @@ class ChartView(QWidget):
         self.price.showAxis("right")
         self.price.hideAxis("left")
         self.panes: list[pg.PlotItem] = []
+        self._pane_inds: list = []  #: the indicator drawn in each of ``panes``
+        self.price_slot = 0  #: how many indicator panes are above the price pane
+        self._heights: dict[int, int] = {}  #: id(indicator) -> its pane's height, once resized
         # crosshair: per pane a vertical line (shown in every pane) and a horizontal one (hovered pane only)
         self._cross: dict = {}
         self.vline, self.hline = self._add_crosshair(self.price)
@@ -975,6 +1054,7 @@ class ChartView(QWidget):
         self._add_legend(self.price)
         self.canvas.scene().sigMouseMoved.connect(self._mouse_moved)
         self.canvas.scene().sigMouseClicked.connect(self._mouse_clicked)
+        self.pane_drag = PaneDrag(self)
         self.price.vb.sigRangeChanged.connect(self._range_changed)
         # how far the first candle may go right depends on the plot's width (#373)
         self.price.vb.sigResized.connect(lambda *_: self._inset and self._lock_view())
@@ -996,6 +1076,13 @@ class ChartView(QWidget):
         self.vol_btn = QToolButton(self.canvas, text="vol", checkable=True, toolTip="Volume pane under the candles",
                                    objectName="ChartCorner")
         self.vol_btn.setFixedSize(size, size)
+        #: dragged to move this chart in a grid of several (#334); shown by the grid then only
+        self.grip = QToolButton(self.canvas, objectName="ChartCorner",
+                                toolTip="Drag to move this chart to another place in the grid")
+        self.grip.setFixedSize(size, size)
+        self.grip.setCursor(Qt.CursorShape.OpenHandCursor)
+        bind_icon(self.grip, "grip", themes, off="muted", size=16)
+        self.grip.hide()
         self.vol_btn.toggled.connect(self._volume_toggled)
         self.state = StateOverlay(themes, self.canvas)  # loading / error message over the plot (#191)
         self.canvas.installEventFilter(self)  # keeps the button in the bottom-left corner
@@ -1440,6 +1527,8 @@ class ChartView(QWidget):
         self.indicators[self.indicators.index(ind)] = new
         if id(ind) in self._slots:
             self._slots[id(new)] = self._slots.pop(id(ind))
+        if id(ind) in self._heights:
+            self._heights[id(new)] = self._heights.pop(id(ind))
         self.redraw()
         return new
 
@@ -1481,7 +1570,7 @@ class ChartView(QWidget):
             color = resolve_color(t, st.color) if st.color else t.series[(slot + k) % len(t.series)]
             rows.append((out, qcolor(color).name(), st.width or 1.6, st.dash if st.dash in ("dash", "dot") else None))
         dlg = StyleDialog(f"{ind.label}: line colours", rows, parent or self)
-        if not dlg.exec():
+        if not dialogs.exec_dialog(dlg):
             return
         self.set_style_overrides(ind.name, dlg.overrides(), merge=not dlg.reset_requested)
 
@@ -1671,6 +1760,7 @@ class ChartView(QWidget):
                 if id(item) not in keep:
                     plot.removeItem(item)
         self._clear_volume_overlay()
+        self._pane_inds = []
         spare, self.panes = self.panes, []  # indicator panes are reused in order: building one takes ~30 ms (#68)
         self._fit_series = {}
         self._fit_index = {}  # plot -> RangeIndex of its _fit_series, made on the first fit after a redraw
@@ -1682,6 +1772,7 @@ class ChartView(QWidget):
         self.vol_btn.blockSignals(False)
         if self.df is None or self.df.empty:
             self._drop_panes(spare)
+            self._arrange()
             self._legend[self.price].setText("")
             return
         df = self.df
@@ -1742,6 +1833,7 @@ class ChartView(QWidget):
                                    style=DASHES.get(ls.dash, Qt.PenStyle.DotLine))
                     target.addItem(pg.InfiniteLine(level, angle=0, pen=pen))
                 self.panes.append(target)
+                self._pane_inds.append(ind)
             values = []  # this indicator's drawn outputs for the value line
             label = _spaced_label(ind.name, ind.values) + (f" · {ind.tf}" if ind.tf else "") + note
             if ind.uses_volume and not np.isfinite(volume_of(df)).any():
@@ -1793,6 +1885,7 @@ class ChartView(QWidget):
                     target.addItem(item)
             self._draw_shades(ind, frame, x, width, t)
         self._drop_panes(spare)
+        self._arrange()
         self._frames = frames
         if self.algorithm is not None and not compare:
             self._positions = self.algorithm.run(df).to_numpy()
@@ -1840,9 +1933,10 @@ class ChartView(QWidget):
 
     def _new_pane(self):
         """An empty indicator pane below the last one, x-linked to the price pane."""
-        pane = self.canvas.addPlot(row=len(self.panes) + 1, col=0, axisItems={"bottom": DateAxis()})
+        rows = [r for r, cells in self.canvas.ci.rows.items() if cells]
+        pane = self.canvas.addPlot(row=max(rows, default=-1) + 1, col=0, axisItems={"bottom": DateAxis()})
         pane.setXLink(self.price)
-        pane.setMaximumHeight(170)
+        pane.setMaximumHeight(PANE_HEIGHT)
         pane.showGrid(x=True, y=True, alpha=0.15)
         pane.showAxis("right")
         pane.hideAxis("left")
@@ -1853,6 +1947,70 @@ class ChartView(QWidget):
         self._add_crosshair(pane)
         self._add_legend(pane)
         return pane
+
+    # -- pane order and heights (chart_panes) ----------------------------------------------------
+    def pane_order(self) -> list:
+        """Every pane top to bottom: the indicator panes with the price pane at ``price_slot``."""
+        order = list(self.panes)
+        order.insert(min(self.price_slot, len(order)), self.price)
+        return order
+
+    def _arrange(self):
+        """Put the panes in :meth:`pane_order` and give each its height."""
+        ci, order = self.canvas.ci, self.pane_order()
+        if [ci.items.get(p, [(None, 0)])[0][0] for p in order] != list(range(len(order))):
+            for plot in order:
+                ci.layout.removeItem(plot)
+            ci.rows = {}
+            for row, plot in enumerate(order):
+                ci.layout.addItem(plot, row, 0)
+                ci.rows[row] = {0: plot}
+                ci.items[plot] = [(row, 0)]
+        self._apply_heights()
+
+    def _apply_heights(self):
+        self.price.setMinimumHeight(MIN_PRICE)
+        self.price.setPreferredHeight(MIN_PRICE)
+        for pane, ind in zip(self.panes, self._pane_inds, strict=True):
+            height = self._heights.get(id(ind))
+            pane.setPreferredHeight(height or -1)
+            pane.setMaximumHeight(height or PANE_HEIGHT)
+
+    def resize_panes(self, top, bottom, start: tuple[float, float], dy: float):
+        """The gap between ``top`` and ``bottom`` dragged ``dy`` px from where it was."""
+        heights = {top: start[0] + dy, bottom: start[1] - dy}
+        if self.price in heights:  # the price pane takes whatever the other one doesn't
+            other = bottom if top is self.price else top
+            room = start[0] + start[1] - MIN_PRICE
+            heights = {other: min(heights[other], room)}
+        else:
+            total = start[0] + start[1]
+            heights[top] = min(max(heights[top], MIN_PANE), total - MIN_PANE)
+            heights[bottom] = total - heights[top]
+        for pane, height in heights.items():
+            ind = self._pane_inds[self.panes.index(pane)]
+            self._heights[id(ind)] = round(max(height, MIN_PANE))
+        self._apply_heights()
+
+    def panes_resized(self):
+        self._remember_session()
+
+    def move_pane(self, plot, index: int):
+        """Move ``plot`` (the price pane or an indicator pane) to ``index`` in the order without it."""
+        order = [p for p in self.pane_order() if p is not plot]
+        order.insert(index, plot)
+        if order == self.pane_order():
+            return
+        self.price_slot = order.index(self.price)
+        panes = [p for p in order if p is not self.price]
+        inds = [self._pane_inds[self.panes.index(p)] for p in panes]
+        moved = iter(inds)  # the indicators keep their places among the overlays, the panes their new order
+        self.indicators = [next(moved) if any(i is ind for i in inds) else ind for ind in self.indicators]
+        self.panes, self._pane_inds = panes, inds
+        self._arrange()
+        self._remember_session()
+        name = "price" if plot is self.price else self._pane_inds[self.panes.index(plot)].name
+        self.status.emit(f"{name} pane moved")
 
     def _drop_panes(self, panes):
         for pane in panes:
@@ -2247,7 +2405,7 @@ class ChartView(QWidget):
         return cls(p1, p2, self._ty, self.price_at, qcolor(color))
 
     def _ask_text(self, current: str) -> str:
-        text, ok = QInputDialog.getText(self, "Note", "Text:", text=current)
+        text, ok = dialogs.get_text(self, "Note", "Text:", text=current)
         return text.strip() if ok else ""
 
     def reset_view(self):
@@ -2294,6 +2452,7 @@ class ChartView(QWidget):
         self.fit_btn.move(left, bottom)
         self.log_btn.move(left + self.fit_btn.width() + 4, bottom)
         self.vol_btn.move(left + self.fit_btn.width() + self.log_btn.width() + 8, bottom)
+        self.grip.move(self.canvas.width() - self.grip.width() - 8, 8)
 
     def _lock_view(self):
         """While auto-fit is on, mouse and touch move only the time axis, and not past the data."""
@@ -2417,7 +2576,7 @@ class ChartView(QWidget):
             return False
         app = QApplication.instance()
         focus = app.focusWidget()
-        if (not self.isVisible() or not self.canvas.underMouse() or app.activeModalWidget() is not None
+        if (not self.isVisible() or not self.canvas.underMouse() or dialogs.active() is not None
                 or app.activePopupWidget() is not None or not self.window().isActiveWindow()
                 or isinstance(focus, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit))):
             return False
@@ -2454,6 +2613,8 @@ class ChartView(QWidget):
         if self._loaded_symbol:
             lists = menu.addMenu("Add to watchlist")
             for name in self.watchlists.lists:
+                if self.watchlists.is_portfolio(name):
+                    continue  # it follows the holdings
                 lists.addAction(name, lambda n=name, s=self._loaded_symbol: self.watchlists.add_symbol(s, n))
         menu.addSeparator()
         menu.addAction("Line chart" if not self.style_btn.isChecked() else "Candles", self.style_btn.toggle)
@@ -2556,7 +2717,7 @@ class ChartView(QWidget):
         self._save_drawings()
 
     def _pick_color(self, item):
-        color = QColorDialog.getColor(QColor(color_of(item)), self, "Drawing colour")
+        color = dialogs.get_color(QColor(color_of(item)), self, "Drawing colour")
         if color.isValid():
             self.set_drawing_color(item, color.name())
 
@@ -2607,8 +2768,8 @@ class ChartView(QWidget):
     def save_current_loadout(self):
         saved = self.loadouts.all()
         suggestion = next(f"Loadout {i}" for i in range(1, len(saved) + 2) if f"Loadout {i}" not in saved)
-        name, ok = QInputDialog.getText(self, "Save loadout", "Name for the current indicators and signal:",
-                                        QLineEdit.EchoMode.Normal, suggestion)
+        name, ok = dialogs.get_text(self, "Save loadout", "Name for the current indicators and signal:",
+                                        text=suggestion)
         name = name.strip()
         if not ok or not name:
             return
@@ -2638,6 +2799,7 @@ class ChartView(QWidget):
     def _apply_setup(self, data: dict) -> str:
         """Replace the indicators, signal and chart style in one redraw; returns a note on what was skipped."""
         self.indicators, self.algorithm, line, skipped = restore(data)
+        self._heights = {}  # new indicators: restore_state() gives a session's heights back
         self._slots.clear()  # colours as when the loadout was made: palette from the start, in its order
         self._next_slot = 0
         self.style_btn.blockSignals(True)  # no extra redraw
@@ -2650,6 +2812,11 @@ class ChartView(QWidget):
         """The symbol, timeframe, bar count and setup on screen, as the session and panel layouts keep them."""
         session = capture(self.indicators, self.algorithm, self.style_btn.isChecked())
         session.update(symbol=self._loaded_symbol or self.symbol.text().strip(), tf=self.tf.currentText(), bars=self.bars.currentText())
+        if self.price_slot:
+            session["price_slot"] = self.price_slot
+        heights = [self._heights.get(id(i)) for i in self.indicators if not i.overlay]
+        if any(heights):
+            session["pane_heights"] = heights
         return session
 
     def _remember_session(self):
@@ -2680,7 +2847,13 @@ class ChartView(QWidget):
             self.type_box.setCurrentText(kind)
             self.type_box.blockSignals(False)
             self._type = kind
+        self.price_slot = max(0, int(session.get("price_slot") or 0))
         self._pending_note = self._apply_setup(session)
+        heights = session.get("pane_heights") or []
+        panes = [i for i in self.indicators if not i.overlay]
+        self._heights = {id(i): int(h) for i, h in zip(panes, heights, strict=False)
+                         if isinstance(h, (int, float)) and h >= MIN_PANE}
+        self._apply_heights()
 
     def clear_drawings(self):
         self._remove_drawings()
@@ -2688,7 +2861,7 @@ class ChartView(QWidget):
 
 
 def _confirm(parent, title: str, question: str) -> bool:
-    answer = QMessageBox.question(parent, title, question,
+    answer = dialogs.question(parent, title, question,
                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                   QMessageBox.StandardButton.No)
     return answer == QMessageBox.StandardButton.Yes

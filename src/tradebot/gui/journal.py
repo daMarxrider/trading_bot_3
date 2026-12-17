@@ -8,7 +8,6 @@ import pandas as pd
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
     QComboBox,
-    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -18,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from tradebot.gui import dialogs
 from tradebot.gui.common import DataFrameModel, card, run_async
 from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager
@@ -142,7 +142,7 @@ class JournalView(QWidget):
         self.status.emit(f"journal: trade #{fill_id} updated")
 
     def export(self, lots: bool):
-        path, _ = QFileDialog.getSaveFileName(self, "Export", "tax_lots.csv" if lots else "trades.csv", "CSV (*.csv)")
+        path, _ = dialogs.get_save_file_name(self, "Export", "tax_lots.csv" if lots else "trades.csv", "CSV (*.csv)")
         if not path:
             return
         j = self._factory()
