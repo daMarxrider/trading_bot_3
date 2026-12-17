@@ -136,6 +136,7 @@ class HistoryPage(QStackedWidget):
                 x=[x - 0.19 for x in xs],
                 height=[r.entitled for r in self.rows],
                 width=0.36,
+                name="Entitled",
                 brush=None,
                 pen=pg.mkPen(qcolor(t.accent), width=1.5),
             )
@@ -145,6 +146,7 @@ class HistoryPage(QStackedWidget):
                 x=[x + 0.19 for x in xs],
                 height=[r.received_net for r in self.rows],
                 width=0.36,
+                name="Received, net",
                 brush=qcolor(t.accent),
                 pen=pg.mkPen(None),
             )
@@ -254,6 +256,7 @@ class GrowthPage(QWidget):
                 x=xs,
                 height=[r.total for r in rows],
                 width=0.6,
+                name="Projected",
                 brush=qcolor(t.accent),
                 pen=pg.mkPen(None),
             )

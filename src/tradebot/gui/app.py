@@ -33,7 +33,7 @@ from tradebot.core.registry import load_plugins
 from tradebot.data import MarketDataEngine
 from tradebot.data.cache import DiskCache
 from tradebot.data.providers import quiet_yfinance
-from tradebot.gui import dialogs
+from tradebot.gui import dialogs, plot_hover
 from tradebot.gui.about import AboutDialog
 from tradebot.gui.alerts import AlertsDialog, AlertWatcher
 from tradebot.gui.bots import BotsView
@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
     def __init__(self, themes: ThemeManager, theme_key: str = "graphite", settings: Settings | None = None,
                  opengl: bool = False, glass_blur: bool = False, glass_motion: str = "system"):
         super().__init__()
+        plot_hover.install()  # every chart shows its values on hover
         self.setWindowTitle("tradebot")
         self.resize(1440, 900)
         self.themes = themes

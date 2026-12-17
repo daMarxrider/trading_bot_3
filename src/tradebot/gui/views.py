@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import math
+from functools import partial
 import re
 
 import numpy as np
@@ -1016,7 +1017,9 @@ class PortfolioView(QWidget):
         s = perf["summary"] if perf else {}
         if s:
             bench_name = self.benchmark.text() or "Benchmark"
-            if self.perf_view.currentText() == "Value":
+            value_view = self.perf_view.currentText() == "Value"
+            self.perf_plot.getPlotItem().hover_suffix = "" if value_view else " %"  # what the hover shows
+            if value_view:
                 lines = (("Portfolio", perf["value"]["total"], 1),
                          (f"Same money in {bench_name}", perf["shadow"], 1))
             else:
@@ -1233,6 +1236,18 @@ class PortfolioView(QWidget):
 # -- backtest lab -----------------------------------------------------------------------------------------
 #: the analytics' period choice (#276): key for ``portfolio_analytics.period_start``, label
 PERF_PERIODS = {"1m": "1M", "3m": "3M", "ytd": "YTD", "1y": "1Y", "all": "All"}
+
+
+def _heat_cell(table: pd.DataFrame, point) -> str:
+    """The monthly-returns heatmap's tooltip: the hovered month and its return."""
+    i, j = math.floor(point.y()), math.floor(point.x())
+    if not (0 <= i < table.shape[0] and 0 <= j < table.shape[1]):
+        return ""
+    v = float(table.iat[i, j])
+    if not math.isfinite(v):
+        return ""
+    when = html.escape(f"{table.columns[j]} {table.index[i]}")
+    return f"<b>{when}</b><br>{up_down_mark(v)} {v * 100:+.1f} %"
 
 
 def _shadow_line(s: dict, bench: str, t) -> str:
@@ -2343,6 +2358,7 @@ class BacktestView(QWidget):
         self.underwater.plot(x, y, pen=pg.mkPen(qcolor(t.series[0]), width=1), fillLevel=0,
                              brush=pg.mkBrush(QColor(214, 69, 65, 110)))
         self.underwater.setLabel("left", "drawdown %")
+        self.underwater.getPlotItem().hover_suffix = " %"
         self.underwater_fit.set_data(x, [y])
         table = rep.monthly_returns(res.returns)
         values = table.to_numpy(dtype=float)
@@ -2365,6 +2381,7 @@ class BacktestView(QWidget):
         plot.getAxis("bottom").setTicks([[(j + 0.5, c) for j, c in enumerate(table.columns)]])
         plot.getAxis("left").setTicks([[(i + 0.5, str(y)) for i, y in enumerate(table.index)]])
         plot.setRange(xRange=(0, values.shape[1]), yRange=(0, values.shape[0]), padding=0.02)
+        plot.hover_text = partial(_heat_cell, table)
         self.heatmap.setMinimumHeight(max(110, 30 + 24 * len(table)))
 
     def _export(self, kind: str):

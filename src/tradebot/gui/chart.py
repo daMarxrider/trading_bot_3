@@ -45,6 +45,7 @@ from tradebot.data.market import wanted_by
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui import dialogs
 from tradebot.gui.chart_panes import MIN_PANE, MIN_PRICE, PaneDrag
+from tradebot.gui.plot_hover import TIPS_OFF
 from tradebot.gui.common import (
     DateRange,
     FlowLayout,
@@ -1026,6 +1027,7 @@ class ChartView(QWidget):
         # -- plot area ---------------------------------------------------------------------------
         self.canvas = pg.GraphicsLayoutWidget()
         self.canvas.setProperty("underGlass", True)  # the Liquid theme's lenses refract it (#373)
+        self.canvas.setProperty(TIPS_OFF, True)  # its crosshair readout shows the hovered bar's values
         self.opengl = False  # whether the canvas draws through OpenGL (#71)
         self.opengl_note = ""  # why the OpenGL viewport couldn't be used, for the status bar
         if opengl:

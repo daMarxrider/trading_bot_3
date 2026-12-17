@@ -146,12 +146,12 @@ class ReceivedChart(pg.PlotWidget):
         xs = list(range(len(values)))
         if two:
             self.addItem(pg.BarGraphItem(x=[x - off for x in xs], height=[v[0] for v in values],
-                                         width=width, brush=last, pen=pg.mkPen(None)))
+                                         width=width, brush=last, name="Last year", pen=pg.mkPen(None)))
         net = [v[1] for v in values]
-        self.addItem(pg.BarGraphItem(x=[x + off for x in xs], height=net, width=width,
+        self.addItem(pg.BarGraphItem(x=[x + off for x in xs], height=net, width=width, name="Net",
                                      brush=qcolor(t.accent), pen=pg.mkPen(None)))
         self.addItem(pg.BarGraphItem(x=[x + off for x in xs], y0=net, height=[v[2] for v in values],
-                                     width=width, brush=tax, pen=pg.mkPen(None)))
+                                     width=width, brush=tax, name="Tax", pen=pg.mkPen(None)))
         self.getAxis("bottom").setTicks([list(enumerate(labels))])
         top = max([v[0] for v in values] + [v[1] + v[2] for v in values] + [1.0])
         self.setXRange(-0.6, len(values) - 0.4, padding=0)
