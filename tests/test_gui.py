@@ -12,6 +12,7 @@ pytest.importorskip("pyqtgraph")
 
 import pandas as pd  # noqa: E402
 from PyQt6.QtCore import QThreadPool  # noqa: E402
+from PyQt6.QtGui import QColor  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from tradebot.algorithms import build_algorithm  # noqa: E402
@@ -136,7 +137,11 @@ def test_param_dialog_uses_theme_background(app, key, tmp_path):
     if t.liquid:  # frosted glass over the backdrop, with a lit rim: dark inside, not one colour
         assert img.pixelColor(img.width() // 2, img.height() // 2).lightnessF() < 0.3
     elif t.edge:  # a distressed sheet (#391): the menu's paper, with grain and marks on it
-        middle, paper = img.pixelColor(img.width() // 2, img.height() // 2), qcolor(t.menu)
+        # (the median of a patch: a single pixel may be a mark, a screen's lit noise)
+        cx, cy, paper = img.width() // 2, img.height() // 2, qcolor(t.menu)
+        patch = [img.pixelColor(cx + dx, cy + dy) for dx in range(-4, 5) for dy in range(-4, 5)]
+        middle = QColor(*(sorted(getattr(c, ch)() for c in patch)[len(patch) // 2]
+                          for ch in ("red", "green", "blue")))
         assert max(abs(middle.red() - paper.red()), abs(middle.green() - paper.green()),
                    abs(middle.blue() - paper.blue())) < 32, middle.name()
     else:

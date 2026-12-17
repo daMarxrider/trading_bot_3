@@ -85,6 +85,9 @@ class Theme:
     #: the text and icon of the current page's navigation button; empty: ``accent``. A theme
     #: that fills that button with its accent (Extra Edition's ink block) needs another colour
     nav_ink: str = ""
+    #: the text size of every widget; 0: :data:`WIDGET_FONT_PX`. A monospace face runs wider and
+    #: needs a smaller size to fit the same labels
+    font_px: int = 0
 
     @property
     def nav_on(self) -> str:
@@ -128,6 +131,24 @@ GAZETTE_QSS = """
 QPushButton#Nav {{ padding: 3px 10px; }}
 QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
 QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
+"""
+
+#: IBM Plex Mono is bundled (OFL): a terminal's face for everything, figures and all
+MONO = "'IBM Plex Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace"
+
+#: The terminal themes' own rules (#391): inverse video for the current page and the hovered
+#: row of a list or menu, titles and table headers lit in the accent; the navigation and buttons
+#: tighter, the chart's corner buttons smaller, for the monospace face to fit at 1024x640
+TERMINAL_QSS = """
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ color: {accent}; font-weight: 700; }}
+QPushButton#Nav {{ border-radius: 0; padding: 4px 10px; }}
+QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
+QToolButton#ChartCorner {{ font-size: 11px; }}
+QPushButton {{ padding: 6px 10px; }}
+QPushButton#Nav:checked {{ background: {accent}; color: {menu_bg}; font-weight: 700; }}
+QHeaderView::section {{ color: {accent}; font-weight: 700; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected,
+QMenu::item:selected {{ background: {accent}; color: {menu_bg}; }}
 """
 
 #: an old book face from the system (nothing serif is bundled): Noto Serif, Liberation Serif ...
@@ -194,6 +215,30 @@ BUILTIN: dict[str, Theme] = {
         radius_sm=2, font=SERIF, accent_ink="#f3e9cc", rail="#c8b385", menu="#e8d9ad",
         warn="#5e3810", live="#8a2c1c", edge="chipped", qss=GAZETTE_QSS,
         series=("#1f3a63", "#8a2c1c", "#2d5a37", "#8a5a22", "#5a3f6e", "#2f6b6b"),
+    ),
+    # #391: a green phosphor CRT. Near-black glass, phosphor green as accent and up, hot pink
+    # down, pale green text, monospace throughout; scanlines on the panels, and popups whose edges
+    # glitch: chamfered, a corner dropped, bands of rows torn sideways (.../scratchpad/h4x/phosphor.html)
+    "phosphor": Theme(
+        name="Green Phosphor", bg="#030703", panel="#071107", panel_border="#14361a",
+        text="#b6ffc0", muted="#5fb36c", accent="#39ff6a", up="#39ff6a", down="#ff3d6e",
+        grid="rgba(57, 255, 106, 0.09)", input_bg="#0a180b", selection="#0c2e13", radius=1,
+        radius_sm=1, font=MONO, num_font="IBM Plex Mono", accent_ink="#030703", rail="#071107",
+        menu="#061006", warn="#e8d44d", live="#b3002d", edge="glitch", edge_ink="#39ff6a",
+        qss=TERMINAL_QSS, nav_ink="#061006", font_px=12,
+        series=("#39ff6a", "#ff3d6e", "#e8d44d", "#4fd8ff", "#b6ffc0", "#c08cff"),
+    ),
+    # #391: a cyberpunk deck. Black, cyan as accent and up, magenta down, cool white text,
+    # monospace in capitals for the titles; a grid on the panels, popups with cut HUD corners,
+    # notched, broken neon borders (.../scratchpad/h4x/neon.html)
+    "neon": Theme(
+        name="Neon Cyberdeck", bg="#06060c", panel="#0d0d18", panel_border="#26264a",
+        text="#e6e6ff", muted="#8a8ab8", accent="#00f0ff", up="#00f0ff", down="#ff2bd6",
+        grid="rgba(0, 240, 255, 0.08)", input_bg="#11112a", selection="#1e1e44", radius=1,
+        radius_sm=1, font=MONO, num_font="IBM Plex Mono", accent_ink="#06060c", rail="#0d0d18",
+        menu="#0b0b16", warn="#ffd166", live="#c0007a", edge="notched", edge_ink="#00f0ff",
+        caps=True, qss=TERMINAL_QSS, nav_ink="#0b0b16", font_px=12,
+        series=("#00f0ff", "#ff2bd6", "#ffd166", "#7dff8a", "#a78bff", "#ff8a3d"),
     ),
     "glass": Theme(
         name="Glass", bg="#0d1022", panel="rgba(255, 255, 255, 0.07)", panel_border="rgba(255, 255, 255, 0.16)",
@@ -679,11 +724,11 @@ WIDGET_FONT_PX = 13  #: the text size of every widget, unless a style rule sets 
 
 def theme_fonts(theme: Theme) -> tuple[QFont, QFont]:
     """The app's default font (the theme's family at the platform's size: what pyqtgraph and painters use)
-    and the font of every widget (the same family at :data:`WIDGET_FONT_PX`)."""
+    and the font of every widget (the same family at :attr:`Theme.font_px`)."""
     default = QFont()
     default.setFamilies([f.strip().strip("'") for f in theme.font.split(",")])
     widget = QFont(default)
-    widget.setPixelSize(WIDGET_FONT_PX)
+    widget.setPixelSize(theme.font_px or WIDGET_FONT_PX)
     return default, widget
 
 

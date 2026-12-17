@@ -21,10 +21,13 @@ stains) its sheets and its panels' tile carry. :data:`STYLES` maps the names a t
 * :func:`frame` takes the system's title bar off a dialog (a compositor would put its rectangular
   border, shadow and blur around the torn sheet) and gives it a title strip of its own, painted
   on the sheet, that moves the window, and a close button.
-* :func:`tile` is a seamless texture for the panels (a QSS ``background-image``).
+* :func:`tile` is a seamless texture for the panels (a QSS ``background-image``): paper with
+  stains, or a screen's scanlines and grid.
 
-A new style (the hacker themes' glitched, notched edges) is a new :class:`EdgeStyle` in
-:data:`STYLES`, with :attr:`Theme.edge_ink` for an edge colour of its own; nothing else changes.
+A new style is a new :class:`EdgeStyle` in :data:`STYLES`, with :attr:`Theme.edge_ink` for an
+edge colour of its own; nothing else changes. Paper tears (torn, chipped) and screens glitch
+(glitch: Green Phosphor's scanline tears; notched: Neon Cyberdeck's cut HUD corners), all on the
+same outline, mask and sheet.
 """
 
 from __future__ import annotations
@@ -77,6 +80,7 @@ class Canvas:
     h: float
     rng: np.random.Generator
     ink: QColor
+    edge: QColor  #: the edge's colour: a screen's marks glow in it
 
 
 @dataclass(frozen=True)
@@ -89,6 +93,11 @@ class EdgeStyle:
     corners: Callable[[np.random.Generator, float, bool], list[float]]
     marks: Callable[[Canvas], None]  #: creases, cracks, stains on a popup's sheet
     stains: Callable[[Canvas], None]  #: on a panel's tile (seamless: drawn wrapped around)
+    jitter: float = 3.0  #: px a cut corner wavers inwards: 0 cuts it clean (a chamfer)
+    #: the edge's line as a dash pattern (in the pen's widths); empty: unbroken
+    dashes: tuple[float, ...] = ()
+    glow: bool = False  #: the edge glows inwards, a phosphor's or a neon tube's light
+    prompt: str = ""  #: put before a framed dialog's title ("> ", a terminal's prompt)
 
 
 def _walk(side: Side, length: float, start: float, end: float) -> list[tuple[float, float]]:
@@ -108,7 +117,7 @@ def _walk(side: Side, length: float, start: float, end: float) -> list[tuple[flo
 
 
 def _around(w: float, h: float, sides: list[Side], cuts: list[float],
-            rng: np.random.Generator) -> Points:
+            rng: np.random.Generator, jitter: float = 3.0) -> Points:
     """The outline of a ``w`` x ``h`` sheet, clockwise from the top left. A cut corner is a
     ragged tear between the two sides' ends, never outwards."""
     corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
@@ -126,8 +135,8 @@ def _around(w: float, h: float, sides: list[Side], cuts: list[float],
         if pts:  # the tear across the corner before this side
             (ax, ay), (bx, by) = pts[-1], side[0]
             for f in (0.33, 0.66):
-                jitter = rng.uniform(0, 3)  # inwards: towards this side's inside
-                pts.append((ax + (bx - ax) * f + nx * jitter, ay + (by - ay) * f + ny * jitter))
+                j = rng.uniform(0, 3) * jitter / 3  # inwards: towards this side's inside
+                pts.append((ax + (bx - ax) * f + nx * j, ay + (by - ay) * f + ny * j))
         pts += side
     return pts
 
@@ -253,6 +262,100 @@ def _foxing(c: Canvas, n: int):
         p.drawEllipse(QPointF(c.rng.random() * c.w, c.rng.random() * c.h), r, r)
 
 
+def _glitch_side(rng: np.random.Generator, depth: float) -> Side:
+    """A screen's edge: straight, a pixel in, torn by scanlines: here and there a band of rows
+    shoved sideways into the sheet, square at both ends."""
+    while True:
+        yield float(rng.uniform(16.0, 70.0)), 1.0
+        if rng.random() < 0.5:
+            shove = depth * float(rng.uniform(0.35, 1.0))
+            yield 0.0, 1.0
+            yield float(rng.uniform(2.0, 12.0)), shove
+            yield 0.0, shove
+
+
+def _glitch_corners(rng: np.random.Generator, depth: float, small: bool) -> list[float]:
+    """Chamfered corners, one of them dropped: cut back further. Every cut stays short of the
+    corner of the content's box (``depth`` + 1 in from both sides), whose rows would otherwise
+    poke out of the cut."""
+    if small:
+        return [depth + 1 + rng.uniform(0, 2) for _ in range(4)]
+    dropped = int(rng.integers(4))
+    return [depth + 1 + rng.uniform(7, 8.5) if i == dropped else depth + 1 + rng.uniform(1, 3)
+            for i in range(4)]
+
+
+def _notched_side(rng: np.random.Generator, depth: float) -> Side:
+    """A HUD panel's side: straight runs with notches cut in, their ends at 45 degrees."""
+    while True:
+        yield float(rng.uniform(40.0, 110.0)), 0.5
+        if rng.random() < 0.4:
+            d = depth * float(rng.uniform(0.6, 1.0))
+            yield d, 0.5
+            yield float(rng.uniform(12.0, 34.0)), d
+            yield d, d
+
+
+def _notched_corners(rng: np.random.Generator, depth: float, small: bool) -> list[float]:
+    """Cut corners: the top left and bottom right cut wide (as far as the content's box allows,
+    see :func:`_glitch_corners`), the others clipped."""
+    wide = depth + 1 + (3 if small else rng.uniform(4.5, 6))
+    return [wide if i in (0, 2) else depth + 1 + rng.uniform(0, 1.5) for i in range(4)]
+
+
+def _scanlines(c: Canvas, gap: float, alpha: int):
+    c.p.setPen(QPen(_alpha(c.ink, alpha), 1))
+    for y in np.arange(0.5, c.h, gap):
+        c.p.drawLine(QPointF(0, y), QPointF(c.w, y))
+
+
+def _noise(c: Canvas, n: int, alpha: int):
+    """Single lit pixels, as a weak signal leaves on a screen."""
+    c.p.setPen(Qt.PenStyle.NoPen)
+    for _ in range(n):
+        c.p.setBrush(_alpha(c.edge, int(c.rng.integers(alpha // 2, alpha))))
+        c.p.drawRect(QRectF(float(int(c.rng.random() * c.w)), float(int(c.rng.random() * c.h)),
+                            1, 1))
+
+
+def _tears(c: Canvas):
+    """Scanlines, noise and tears: bands of rows lit up and shoved sideways, the edge's light
+    torn off with them."""
+    p, w, h, rng = c.p, c.w, c.h, c.rng
+    _scanlines(c, 3.0, 18)
+    _noise(c, int(w * h / 500), 110)
+    p.setPen(Qt.PenStyle.NoPen)
+    for _ in range(int(rng.integers(2, 5))):
+        y, band = float(int(rng.random() * h)), float(rng.integers(2, 6))
+        x0 = rng.uniform(-0.2, 0.5) * w
+        p.setBrush(_alpha(c.edge, 34))
+        p.drawRect(QRectF(x0, y, rng.uniform(0.3, 0.8) * w, band))
+        p.setBrush(_alpha(c.edge, 170))  # the shoved piece of the edge's own line
+        p.drawRect(QRectF(rng.uniform(3, 10), y, rng.uniform(6, 24), 1.2))
+
+
+def _hud(c: Canvas):
+    """A HUD's plot: crosses on a grid and noise."""
+    p = c.p
+    p.setPen(QPen(_alpha(c.edge, 70), 1))
+    for x in np.arange(16.5, c.w, 32):
+        for y in np.arange(16.5, c.h, 32):
+            p.drawLine(QPointF(x - 2.5, y), QPointF(x + 2.5, y))
+            p.drawLine(QPointF(x, y - 2.5), QPointF(x, y + 2.5))
+    _noise(c, int(c.w * c.h / 900), 90)
+
+
+def _phosphor_stains(c: Canvas):
+    _scanlines(c, 4.0, 9)
+
+
+def _grid_stains(c: Canvas):
+    c.p.setPen(QPen(_alpha(c.edge, 16), 1))
+    for v in np.arange(0.5, TILE, 32):
+        c.p.drawLine(QPointF(v, 0), QPointF(v, TILE))
+        c.p.drawLine(QPointF(0, v), QPointF(TILE, v))
+
+
 def _news_stains(c: Canvas):
     _halftone(c, QPointF(c.w * 0.7, c.h * 0.3), c.w * 0.3, 34)
 
@@ -267,6 +370,12 @@ STYLES: dict[str, EdgeStyle] = {
                       marks=_creases, stains=_news_stains),
     "chipped": EdgeStyle(depth=6.0, tip_depth=3.0, side=_chipped_side, corners=_chipped_corners,
                          marks=_cracks, stains=_gazette_stains),
+    "glitch": EdgeStyle(depth=10.0, tip_depth=3.0, side=_glitch_side, corners=_glitch_corners,
+                        marks=_tears, stains=_phosphor_stains, jitter=0.0,
+                        dashes=(40.0, 2.0, 3.0, 2.0, 70.0, 3.0), glow=True, prompt="> "),
+    "notched": EdgeStyle(depth=7.0, tip_depth=2.5, side=_notched_side, corners=_notched_corners,
+                         marks=_hud, stains=_grid_stains, jitter=0.0,
+                         dashes=(28.0, 4.0, 5.0, 4.0, 52.0, 6.0), glow=True, prompt="// "),
 }
 
 
@@ -285,7 +394,7 @@ def _polygon(style: str, kind: str, w: int, h: int) -> tuple[tuple[float, float]
     sides = [s.side(np.random.default_rng(_seed(style, kind, "side", i)), d) for i in range(4)]
     rng = np.random.default_rng(_seed(style, kind, "corners"))
     cuts = s.corners(rng, d, kind == "tip")
-    return tuple(_around(float(w), float(h), sides, cuts, rng))
+    return tuple(_around(float(w), float(h), sides, cuts, rng, s.jitter))
 
 
 def outline(style: str, kind: str, w: int, h: int) -> QPainterPath:
@@ -446,9 +555,17 @@ def _draw_sheet(lk: Look, kind: str, size: tuple[int, int], dpr: float) -> QImag
     p.setClipPath(path)
     p.fillRect(QRectF(0, 0, w, h), QBrush(_grain(QColor(lk.ink))))
     rng = np.random.default_rng(_seed("marks", style, kind))
-    STYLES[style].marks(Canvas(p, float(w), float(h), rng, QColor(lk.ink)))
+    s, edge = STYLES[style], QColor(lk.edge)
+    s.marks(Canvas(p, float(w), float(h), rng, QColor(lk.ink), edge))
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(lk.edge), 2.4))  # its inner half: the ink stays on the sheet
+    if s.glow:  # wide, faint strokes under the line: clipped, its light falls inwards only
+        for width, alpha in ((14.0, 18), (8.0, 34), (4.0, 70)):
+            p.setPen(QPen(_alpha(edge, alpha), width))
+            p.drawPath(path)
+    pen = QPen(edge, 2.4)  # its inner half: the ink stays on the sheet
+    if s.dashes:
+        pen.setDashPattern(list(s.dashes))
+    p.setPen(pen)
     p.drawPath(path)
     p.end()
     return image
@@ -494,10 +611,10 @@ def _paint_title(p: QPainter, widget: QWidget, theme):
     p.setFont(font)
     p.setPen(QColor(theme.text))
     text = strip.adjusted(8, 0, -(TITLE_H + 4), 0)
-    elided = p.fontMetrics().elidedText(widget.windowTitle(), Qt.TextElideMode.ElideRight,
-                                        text.width())
+    title = STYLES[_style(widget)].prompt + widget.windowTitle()
+    elided = p.fontMetrics().elidedText(title, Qt.TextElideMode.ElideRight, text.width())
     p.drawText(text, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
-    p.setPen(QPen(QColor(theme.text), 2))
+    p.setPen(QPen(QColor(theme.edge_ink or theme.text), 2))
     y = strip.bottom() + 0.5
     p.drawLine(QPointF(strip.left() + 4, y), QPointF(strip.right() - 4, y))
 
@@ -681,9 +798,10 @@ def _cache_dir() -> Path:
 
 def tile(theme) -> str:
     """The path of a seamless tile for ``theme``'s panels (its panel colour, grain and its
-    style's stains), written once per look to the user's cache; "" if it can't be written: the
+    style's stains or scanlines), written once per look to the user's cache; "" if it can't be written: the
     panels keep their plain fill then."""
-    key = _seed(theme.edge, theme.panel, theme.text, TILE)
+    edge = QColor(theme.edge_ink or theme.panel_border)
+    key = _seed(theme.edge, theme.panel, theme.text, edge.name(), TILE)
     path = _cache_dir() / f"{theme.edge}-{key:08x}.png"
     if path.exists():
         return path.as_posix()
@@ -697,7 +815,8 @@ def tile(theme) -> str:
             p.save()
             p.translate(dx, dy)
             rng = np.random.default_rng(_seed("tile", theme.edge))
-            STYLES[theme.edge].stains(Canvas(p, float(TILE), float(TILE), rng, QColor(theme.text)))
+            STYLES[theme.edge].stains(Canvas(p, float(TILE), float(TILE), rng, QColor(theme.text),
+                                             edge))
             p.restore()
     p.end()
     try:

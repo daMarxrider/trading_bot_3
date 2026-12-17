@@ -536,6 +536,7 @@ class ScannerView(QWidget):
         lay.addWidget(self.table, 1)
         lay.addWidget(self.summary_bar)
         hint = QLabel("Columns are the indicator's own outputs · double-click a row to chart it", objectName="Muted")
+        hint.setWordWrap(True)  # a wide face (a monospace theme's) mustn't widen the window
         lay.addWidget(hint)
         self.themes.changed.connect(lambda _: self._style_stale())
 
