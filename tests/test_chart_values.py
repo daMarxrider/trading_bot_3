@@ -15,7 +15,7 @@ from PyQt6.QtCore import QEvent, QPointF  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from tradebot.algorithms import build_algorithm  # noqa: E402
-from tradebot.gui.chart import ChartView, fmt_value  # noqa: E402
+from tradebot.gui.chart import ChartView, fmt_amount, fmt_value  # noqa: E402
 from tradebot.gui.theme import BUILTIN, ThemeManager  # noqa: E402
 from tradebot.indicators.builtin import MACD, RSI, Bollinger  # noqa: E402
 
@@ -143,3 +143,24 @@ def test_title_shows_the_full_name_once_known(chart):
     assert "AAPL · 1d" in text(chart, chart.price) and "Bitcoin" not in text(chart, chart.price)
     chart._named("AAPL", "1d", None)  # unknown: keep the ticker
     assert "AAPL · 1d" in text(chart, chart.price)
+
+
+def test_each_value_of_an_indicator_with_several_lines_is_named(chart):
+    """Colour is never the only cue: the Bollinger and MACD values each follow their line's name."""
+    hover(chart, chart.price, 150)
+    bands = Bollinger()(chart.df).iloc[150]
+    price = text(chart, chart.price)
+    for output in ("upper", "middle", "lower"):
+        assert f">{output}</span> <span style='color:" in price
+        assert price.index(f">{output}<") < price.index(f">{fmt_value(bands[f'bbands_{output}'])}<")
+    macd = text(chart, chart.panes[1])
+    assert all(f">{name}</span>" in macd for name in ("macd", "signal", "hist"))
+    assert "rsi 14</span> <span" in text(chart, chart.panes[0])  # one line: its label names it
+
+
+def test_the_volume_under_the_candles_has_its_value_in_the_readout(chart):
+    chart._overlay = True  # no settings: the toggle's own flag
+    chart.redraw()
+    hover(chart, chart.price, 150)
+    price = text(chart, chart.price)
+    assert ">volume</span>" in price and fmt_amount(chart.df.volume.iloc[150]) in price

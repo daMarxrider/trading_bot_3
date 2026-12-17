@@ -484,6 +484,67 @@ def _scan(tmp_path, source: str) -> list[str]:
     return [p.split(": ", 1)[1] for p in chart_tips.unnamed_lines(path)]
 
 
+def test_the_readout_is_read_into_named_values():
+    muted = "#888888"
+
+    def span(colour, text):
+        return f"<span style='color:{colour}'>{text}</span>"
+
+    html = "&nbsp;&nbsp;".join([span("#eeeeee", "BTC/USDT · 1d"), span(muted, "O") + span("#0f0", "93,564"),
+                                span(muted, "C") + span("#0f0", "93,600"), span("#0f0", "+36 (+0.04%)")])
+    html += "<br>" + " ".join([span(muted, "bbands 20 2"), span(muted, "upper"), span("#f00", "101.2"),
+                               span(muted, "lower"), span("#00f", "98.8")])
+    html += "<br>" + " ".join([span(muted, "macd 12 26 9"), span(muted, "hist"), span(muted, "-0.0123")])
+    html += "<br>" + " ".join([span(muted, "rsi 14"), span("#ff0", "–")])
+    html += "<br>" + " ".join([span(muted, "rsi_threshold 14 33 66"), span("#0f0", "buy")])
+    assert chart_tips._Readout(html, muted).entries == [
+        ("O", "93,564"), ("C", "93,600"), ("bbands 20 2 upper", "101.2"), ("bbands 20 2 lower", "98.8"),
+        ("macd 12 26 9 hist", "-0.0123"), ("rsi 14", "–")]
+
+
+@pytest.fixture
+def price_chart(qapp, tmp_path):
+    from tradebot.indicators.builtin import RSI, Bollinger
+    from tests.conftest import make_ohlc
+
+    themes = ThemeManager(user_dir=tmp_path)
+    chart = ChartView(None, themes, ["TEST"])
+    chart.resize(1100, 800)
+    chart._loaded("BTC/USDT", make_ohlc(300))
+    chart.indicators = [Bollinger(), RSI()]
+    chart.redraw()
+    before = dict(chart_tips.CHECKED)
+    yield chart
+    chart.price.clear()  # nothing left for the check after this test
+    chart.df = None
+    chart_tips.CHECKED.clear()
+    chart_tips.CHECKED.update(before)
+    chart.deleteLater()
+
+
+def test_the_readout_check_passes_the_chart_page_and_names_what_it_verified(price_chart):
+    assert chart_tips.check_view(price_chart.canvas) == []
+    assert chart_tips.CHECKED["ChartView.canvas"] >= {
+        "O", "H", "L", "C", "bbands 20 2 upper", "bbands 20 2 middle", "bbands 20 2 lower", "rsi 14"}
+
+
+def test_the_readout_check_fails_a_line_the_readout_doesnt_name(price_chart):
+    from tradebot.gui.chart import Curve
+
+    price_chart.price.addItem(Curve(price_chart._x, price_chart.df.close.to_numpy(), name="stray"))
+    assert chart_tips.check_view(price_chart.canvas) == [
+        "ChartView.canvas: a Curve has no readout_names, so the readout can't name its value"]
+
+
+def test_the_readout_check_fails_a_name_the_readout_doesnt_show_once(price_chart):
+    pane = price_chart.panes[0]
+    rsi = next(i for i in pane.vb.addedItems if getattr(i, "readout_names", None))
+    rsi.readout_names = ("rsi 14 value",)  # a name the readout doesn't use
+    problems = chart_tips.check_view(price_chart.canvas)
+    assert len(problems) == 1 and problems[0].startswith(
+        "ChartView.canvas: the readout shows 'rsi 14 value' 0 times, not once")
+
+
 @pytest.mark.parametrize("source, found", [
     ("import pyqtgraph as pg\nw.plot(x, y, name='z-score')\n", []),
     ("import pyqtgraph as pg\nw.plot(x, y)\n", ["w.plot(...) has no name="]),

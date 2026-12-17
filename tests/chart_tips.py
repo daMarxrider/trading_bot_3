@@ -26,6 +26,7 @@ tests draw them: a case no test reaches (e.g. one mode's curves) can still carry
 from __future__ import annotations
 
 import ast
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from html import escape
@@ -38,10 +39,11 @@ CHECKED: dict[str, set[str]] = {}
 #: the drawing calls in the GUI source ("views.py:2399:8", line and column) whose lines were
 #: hovered and verified
 SITES: set[str] = set()
-#: charts with tooltips off, and why: the chart page shows the hovered values in its own readout
+#: charts with tooltips off, and why: the chart page shows the hovered values in its own readout,
+#: which :func:`check_readout` holds to the same rule
 ALLOWED_OFF = {"ChartView.canvas"}
-#: GUI files (paths under gui/) exempt from the line scans: the chart page, whose lines all go to
-#: the canvas of ALLOWED_OFF (the chart scan still covers them)
+#: GUI files (paths under gui/) exempt from the source scans of lines (checks 3 and 4): the chart
+#: page, whose lines all go to the canvas of ALLOWED_OFF and are named by their readout entries
 OWN_READOUT = {"chart.py", "chart_panes.py"}
 #: pyqtgraph classes that are charts, and the ones (or methods) that draw a line
 CHART_CLASSES = {"PlotWidget", "GraphicsLayoutWidget", "GraphicsView"}
@@ -254,9 +256,8 @@ def _check_line(view, box, item, key, x) -> list[str]:
         return [f"{key}: {name!r} {OUT_OF_VIEW}"]
     text = _hover(view, box, x, y)
     rows = _rows(view, text)
-    group = getattr(item, "hover_group", None)
-    if group is not None:  # a fan's run: one row for the run under the cursor, with this one's value
-        return _check_run(view, box, item, key, x, group, text, rows)
+    if getattr(item, "hover_group", None) is not None:  # a fan's run: one row for the run under
+        return _check_run(_Spot(box, x, text, rows), item, key)  # the cursor, with its value
     mine = [r.rsplit(": ", 1) for r in rows if ": " in r and r.rsplit(": ", 1)[0] == escape(name)]
     if len(mine) != 1:
         return [f"{key}: hovering {name!r} shows it {len(mine)} times, not once: {text!r}"]
@@ -270,12 +271,24 @@ def _check_line(view, box, item, key, x) -> list[str]:
     return []
 
 
-def _check_run(view, box, item, key, x, group, text, rows) -> list[str]:
+@dataclass
+class _Spot:
+    """Where a line was hovered (its box and x), and the tooltip there, whole and as rows."""
+
+    box: object
+    x: float
+    text: str
+    rows: list[str]
+
+
+def _check_run(spot: _Spot, item, key) -> list[str]:
     """Hovered on one run of a fan (curves sharing a ``hover_group``), the tooltip lists exactly one
     run of the fan: this one, or one drawn within a pixel of it there (runs that coincide look like
     one line, and the tooltip names the one on top)."""
     from tradebot.gui import plot_hover
 
+    box, x, text, rows = spot.box, spot.x, spot.text, spot.rows
+    group = item.hover_group
     near = plot_hover.NEAR * box.viewPixelSize()[0]
     peers = {escape(plot_hover.name_of(i)): i for i in plot_hover.data_items(box)
              if getattr(i, "hover_group", None) == group}
@@ -450,7 +463,8 @@ def check_view(view) -> list[str]:
         return [f"a chart in {type(view.parent()).__name__} isn't held in an attribute, so the "
                 "check can't tell which one it is"]
     if not plot_hover.covered(view):
-        return [] if key in ALLOWED_OFF else [f"{key} has its tooltips switched off"]
+        return check_readout(view, key) if key in ALLOWED_OFF else [
+            f"{key} has its tooltips switched off"]
     size = view.size()
     _lay_out(view)
     try:
@@ -458,6 +472,163 @@ def check_view(view) -> list[str]:
         problems += _duplicate_names(view, key) + _stray_lines(view, key)
     finally:
         view.resize(size)
+    return problems
+
+
+# --- the chart page's own readout ---------------------------------------------------------------
+
+
+def _owner(view):
+    """The app object holding ``view`` (the chart page holding its canvas)."""
+    widget = view.parent()
+    while widget is not None:
+        if any(value is view for value in vars(widget).values()):
+            return widget
+        widget = widget.parent()
+    return None
+
+
+def _not_series(owner):
+    """What the readout check passes over: markers (signals, events), fills between two lines,
+    labels, shaded regions, the crosshair and the user's own drawings; horizontal levels (an
+    oscillator's 30 and 70) are fixed, not a value of the hovered bar."""
+    import pyqtgraph as pg
+
+    from tradebot.gui.chart import Band
+
+    _, decorations, _ = _kinds()
+    kinds = (*decorations, pg.ScatterPlotItem, Band)
+    own = {id(i) for pair in owner._cross.values() for i in pair} | {id(i) for i in owner.drawings}
+    return lambda item: (isinstance(item, kinds) or id(item) in own or _is_level(item))
+
+
+class _Readout:
+    """A pane's readout as shown, read into ``(name, value)`` entries: a value (a number, an amount
+    or a dash, in any colour: a grey line's value is grey too) is named by the muted words right
+    before it (``O`` 93,564; ``rsi 14`` 48.3); of two, the first names the row for the rest of it
+    (``bbands 20 2`` ``upper`` 101.2 ``middle`` 100.0 → ``bbands 20 2 upper``, ``bbands 20 2
+    middle``). A value with no name right before it (the change after the close) is no entry; other
+    text (the title, a signal's state) is neither."""
+
+    def __init__(self, html: str, muted: str):
+        from html.parser import HTMLParser
+
+        self.entries: list[tuple[str, str]] = []
+        rows: list[list[tuple[str, str]]] = [[]]
+
+        class Spans(HTMLParser):
+            colour = None
+
+            def handle_starttag(self, tag, attrs):
+                if tag == "br":
+                    rows.append([])
+                elif tag == "span":
+                    style = dict(attrs).get("style") or ""
+                    self.colour = style.removeprefix("color:").strip().lower()
+
+            def handle_endtag(self, tag):
+                if tag == "span":
+                    self.colour = None
+
+            def handle_data(self, data):
+                text = data.strip()
+                if self.colour is not None and text:
+                    kind = "value" if VALUE.match(text) else (
+                        "name" if self.colour == muted.lower() else "other")
+                    rows[-1].append((kind, text))
+
+        Spans().feed(html)
+        for row in rows:
+            self.entries += _row_entries(row)
+
+
+#: a value in the readout: 93,564 · -1.9535 · 12.3K · +1.23% · – (no value yet)
+VALUE = re.compile(r"^[-+]?[\d,]*\.?\d+[KMBT%]?$|^–$")
+
+
+def _row_entries(row: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(name, value)`` of one readout row of ``(kind, text)`` spans (:class:`_Readout`)."""
+    entries, prefix, names = [], "", []
+    for kind, text in row:
+        if kind == "name":
+            names.append(text)
+            continue
+        if kind == "other":
+            names = []
+            continue
+        if len(names) > 1:
+            prefix, names = names[0], names[1:]
+        if names:
+            entries.append((" ".join([prefix, *names]).strip(), text))
+        names = []
+    return entries
+
+
+def check_readout(view, key: str) -> list[str]:
+    """The chart page's lines (the candles, each indicator output, the volume) named by its
+    crosshair readout: with the crosshair on a bar, each line's pane shows exactly one entry under
+    each name the line gives (``readout_names``), with a value, a descriptive name (or the price
+    row's O H L C) no other entry of that pane has. :data:`CHECKED` gets the names verified."""
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtWidgets import QApplication
+
+    from tradebot.gui import plot_hover
+    from tradebot.gui.chart import OHLC, nearest_bar
+
+    owner = _owner(view)
+    if owner is None or getattr(owner, "df", None) is None or owner.df.empty:
+        return []  # nothing drawn
+    size = view.size()
+    _lay_out(view)
+    try:
+        price = owner.price
+        (x0, x1), (y0, y1) = price.vb.viewRange()
+        shown = owner._x[(owner._x >= x0) & (owner._x <= x1)]
+        if not len(shown):
+            return [f"{key}: no bar is in view, so the crosshair can't be put on one"]
+        i = nearest_bar(owner._x, float(shown[-1]))  # the latest bar in view: past the warm-ups
+        owner._mouse_moved(price.vb.mapViewToScene(QPointF(owner._x[i], (y0 + y1) / 2)))
+        muted = owner.themes.current.muted
+        readouts = {pane: _Readout(label.text, muted).entries
+                    for pane, label in owner._legend.items()}
+        skip = _not_series(owner)
+        problems = []
+        for box in _boxes(view):
+            pane = plot_hover.plot_of(view, box)
+            for item in drawn_items(box):
+                if skip(item):
+                    continue
+                problems += _check_entry(key, item, readouts.get(pane, []), OHLC)
+        for entries in readouts.values():
+            names = [n for n, _ in entries]
+            problems += [f"{key}: the readout has more than one entry called {n!r}"
+                         for n in sorted({n for n in names if names.count(n) > 1})]
+        QApplication.sendEvent(view, QEvent(QEvent.Type.Leave))  # the cursor leaves again
+        return problems
+    finally:
+        view.resize(size)
+
+
+def _check_entry(key, item, entries, ohlc) -> list[str]:
+    """One line's entries in its pane's readout (:func:`check_readout`)."""
+    names = getattr(item, "readout_names", None)
+    if not names:
+        return [f"{key}: a {type(item).__name__} has no readout_names, so the readout can't name "
+                "its value"]
+    problems = []
+    for name in names:
+        if not (descriptive(name, item) or name in ohlc):
+            problems.append(f"{key}: a {type(item).__name__} is called {name!r} in the readout, "
+                            "which doesn't say which line a value belongs to")
+            continue
+        mine = [value for n, value in entries if n == name]
+        if len(mine) != 1:
+            problems.append(f"{key}: the readout shows {name!r} {len(mine)} times, not once: "
+                            f"{entries!r}")
+        elif not mine[0].strip():
+            problems.append(f"{key}: the readout shows no value for {name!r}")
+        else:
+            CHECKED.setdefault(key, set()).add(name)
     return problems
 
 
@@ -732,7 +903,7 @@ def source_charts(files: list[Path] | None = None) -> tuple[set[str], list[str]]
         found, bad = _file_charts(path, tree, subclasses)
         keys |= found
         unnamed += bad
-    return keys - ALLOWED_OFF, sorted(set(unnamed))
+    return keys, sorted(set(unnamed))
 
 
 def _file_charts(path: Path, tree, subclasses: set[str]) -> tuple[set[str], list[str]]:

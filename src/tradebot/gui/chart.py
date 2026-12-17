@@ -326,6 +326,21 @@ def _spaced_label(name: str, values: dict) -> str:
     return " ".join([name, *(f"{v:g}" if isinstance(v, float) else str(v) for v in values.values())])
 
 
+#: the price row's names for a candle's open, high, low and close
+OHLC = ("O", "H", "L", "C")
+
+
+def output_label(output: str) -> str:
+    """An indicator output as the readout names it: ``above_upper`` -> ``above upper``."""
+    return output.replace("_", " ")
+
+
+def readout_name(label: str, output: str, count: int) -> str:
+    """What the readout calls one of an indicator's ``count`` drawn outputs: the indicator's label alone for its
+    only one, else the label and the output's name (``bbands 20 2 upper``)."""
+    return label if count == 1 else f"{label} {output_label(output)}"
+
+
 def nearest_bar(x, t: float) -> int:
     """Index of the bar in the sorted ``x`` closest to time ``t``."""
     i = int(np.clip(np.searchsorted(x, t), 1, len(x) - 1)) if len(x) > 1 else 0
@@ -1632,6 +1647,7 @@ class ChartView(QWidget):
         up.setAlpha(90)
         down.setAlpha(90)
         bars = VolumeBarsItem()
+        bars.readout_names = ("volume",)
         bars.set_data(x[ok], volume[ok], o[ok], c[ok], width, up, down)
         vb.addItem(bars)
         vb.setYRange(0, max(float(np.nanmax(volume)), 1e-12) * 4, padding=0)
@@ -1722,12 +1738,18 @@ class ChartView(QWidget):
             return f"<span style='color:{color}'>{fmt(v)}</span>"
 
         def line(label, values):
-            return " ".join([muted(escape(label)), *(colored(series[i], *rest) for series, *rest in values)])
+            """The label and its values; of several, each after its output's name (colour is never the only cue)."""
+            parts = [muted(escape(label))]
+            for series, color, fmt, *output in values:
+                if len(values) > 1 and output:
+                    parts.append(muted(escape(output_label(output[0]))))
+                parts.append(colored(series[i], color, fmt))
+            return " ".join(parts)
 
         row = self.df.iloc[i]
         direction = t.up if row.close >= row.open else t.down
         ohlc = " ".join(f"{muted(k)}{colored(row[c], direction)}" for k, c in
-                        (("O", "open"), ("H", "high"), ("L", "low"), ("C", "close")))
+                        zip(OHLC, ("open", "high", "low", "close")))
         title = self._title + (f" · {self._type}" if self._type in ("Heikin-Ashi", "Renko", "Compare") else "")
         head = [f"<span style='color:{t.text}'>{escape(title)}</span>" if self._title else "", ohlc]
         if i > 0:
@@ -1736,6 +1758,8 @@ class ChartView(QWidget):
             sign_color = t.up if diff >= 0 else t.down
             head.append(f"<span style='color:{sign_color}'>{diff:+,.{_decimals(diff)}f} ({diff / prev * 100:+.2f}%)</span>")
         lines = {self.price: ["&nbsp;&nbsp;".join(p for p in head if p)]}
+        if getattr(self, "_overlay_vb", None) is not None:  # the volume bars under the candles
+            lines[self.price].append(line("volume", [(volume_of(self.df), direction, fmt_amount)]))
         for plot, rows in self._rows.items():
             lines.setdefault(plot, []).extend(line(label, values) for label, values in rows)
         if self._positions is not None:
@@ -1802,12 +1826,15 @@ class ChartView(QWidget):
             sw = (np.median(np.diff(sx)) if len(sx) > 1 else 86400) * 0.7
             so, sh, sl, sc = (shown[k].to_numpy() for k in ("open", "high", "low", "close"))
             if self.style_btn.isChecked() and kind != "Renko":
-                self.price.addItem(Curve(sx, ty(sc), pen=pg.mkPen(qcolor(t.accent), width=2)))
+                line = Curve(sx, ty(sc), pen=pg.mkPen(qcolor(t.accent), width=2), name="close")
+                line.readout_names = ("C",)  # the close in the price row's O H L C
+                self.price.addItem(line)
                 self._fit_series[self.price] = [ty(sc)]
             else:
                 # bricks are not one per candle: the fit covers the real range (they follow the close)
                 self._fit_series[self.price] = [ty(l), ty(h)] if kind == "Renko" else [ty(sl), ty(sh)]
                 candles = CandlestickItem()
+                candles.readout_names = OHLC
                 candles.set_data(sx, ty(so), ty(sh), ty(sl), ty(sc), sw, qcolor(t.up), qcolor(t.down))
                 self.price.addItem(candles)
 
@@ -1846,9 +1873,10 @@ class ChartView(QWidget):
             self._rows.setdefault(target, []).append((label, values))
             slot = self._palette_slot(ind)
             curves = {}  # output -> (x, y) as drawn, for the fills
+            drawn = []  # (item, output) per value in the readout, named once the row's values are known
             for k, col in enumerate(frame.columns):
                 if ind.output_of(col) in ind.zones:
-                    self._draw_zone(target, ind, frame, col, x, width, t, values)
+                    drawn.append((self._draw_zone(target, ind, frame, col, x, width, t, values), ind.output_of(col)))
                     continue
                 if not ind.is_line(col):
                     self._draw_labels(target, ind, frame, col, x, c, t)
@@ -1864,22 +1892,27 @@ class ChartView(QWidget):
                 amount = ind.units.get(ind.output_of(col)) in ("volume", "money")
                 if style.bars:  # amounts like volume: up/down by candle (or the style's colour), merged bars add up
                     up, down = (color, color) if style.color else (qcolor(t.up), qcolor(t.down))
-                    bars = VolumeBarsItem()
-                    bars.set_data(x[ok], y[ok], o[ok], c[ok], width, up, down)
-                    target.addItem(bars)
+                    item = VolumeBarsItem()
+                    item.set_data(x[ok], y[ok], o[ok], c[ok], width, up, down)
+                    target.addItem(item)
                     self._fit_series.setdefault(target, []).append(np.zeros_like(y))  # bars grow from 0
                 elif hist:
-                    bars = HistogramItem()
-                    bars.set_data(x[ok], y[ok], width, color, pg.mkPen(pg.getConfigOption("foreground")))
-                    target.addItem(bars)
+                    item = HistogramItem()
+                    item.set_data(x[ok], y[ok], width, color, pg.mkPen(pg.getConfigOption("foreground")))
+                    target.addItem(item)
                     self._fit_series.setdefault(target, []).append(np.zeros_like(y))  # bars grow from 0
                 else:
                     pen = pg.mkPen(color, width=style.width or 1.6, style=DASHES.get(style.dash, Qt.PenStyle.SolidLine))
-                    target.addItem(Curve(x[ok], y[ok], pen=pen, name=col))
+                    item = Curve(x[ok], y[ok], pen=pen, name=col)
+                    target.addItem(item)
                     curves[ind.output_of(col)] = y
+                drawn.append((item, ind.output_of(col)))
                 color = color.name()  # "#rrggbb" for the value line's rich text
                 self._fit_series.setdefault(target, []).append(y)
-                values.append((raw, color, fmt_amount if amount else fmt_value))  # prices also on the log scale
+                # prices also on the log scale
+                values.append((raw, color, fmt_amount if amount else fmt_value, ind.output_of(col)))
+            for item, output in drawn:  # each line by the name its value has in the readout
+                item.readout_names = (readout_name(label, output, len(drawn)),)
             for a, b, fill in ind.fills:  # behind the lines; not in _fit_series, so they never change the auto-fit
                 if a in curves and b in curves:
                     item = Band(x, curves[a], curves[b], qcolor(resolve_color(t, fill.color or "muted")))
@@ -1926,7 +1959,9 @@ class ChartView(QWidget):
             y = frame[col].to_numpy()
             ok = np.isfinite(y)
             color = qcolor(t.series[k % len(t.series)])
-            self.price.addItem(Curve(x[ok], y[ok], pen=pg.mkPen(color, width=2), name=col))
+            curve = Curve(x[ok], y[ok], pen=pg.mkPen(color, width=2), name=col)
+            curve.readout_names = (col,)
+            self.price.addItem(curve)
             self._fit_series.setdefault(self.price, []).append(y)
             fmt = lambda v: "–" if not np.isfinite(v) else f"{v:+.2f}%"  # noqa: E731
             self._rows[self.price].append((col, [(y, color.name(), fmt)]))
@@ -2074,7 +2109,8 @@ class ChartView(QWidget):
             target.addItem(tag, ignoreBounds=True)
         y = ty(raw)
         self._fit_series.setdefault(target, []).append(y)
-        values.append((raw, color.name(), fmt_value))
+        values.append((raw, color.name(), fmt_value, ind.output_of(col)))
+        return item
 
     #: labels of one side closer than this many candles are thinned out (``label_signs`` indicators)
     LABEL_GAP = 8
