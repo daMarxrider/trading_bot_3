@@ -285,12 +285,58 @@ fun priceNotes(s: PerformanceSummary, priceNotes: Map<String, String>, quality: 
 
 // -- a provider's rewritten history against the broker's fills ---------------------------------------------------------
 
+/** A lone last fill this many times off its neighbouring run is a booking, no trade (#387; desktop `END_OFF`). */
+const val END_OFF = 5.0
+
+/** The same for a lone first fill: a real adjustment of the history can be several times, a nominal booking is 50 times off and
+ *  more (a single early buy against a history scaled more than this is taken for a booking and left uncorrected; desktop `FIRST_OFF`). */
+const val FIRST_OFF = 50.0
+
+/**
+ * [runs] without the lone fills that are bookings at a nominal or wrong price, no break (#387; desktop `_without_lone_outliers`):
+ * a lone first or last fill more than [FIRST_OFF] or [END_OFF] times off its neighbouring run and farther from the close than it; then a run
+ * of one fill between two runs whose ratio lies outside theirs (by more than [DEVIATION]), the two then joined when they agree.
+ * A lone fill between the two (a measure in two steps) stays.
+ */
+private fun withoutLoneOutliers(runs: MutableList<MutableList<Pair<Long, Double>>>) {
+    fun med(run: List<Pair<Long, Double>>) = median(run.map { it.second })
+    for (end in listOf(0, -1)) { // the ends first: a lone end fill is no neighbour to judge by
+        if (runs.size < 2) break
+        val i = if (end == 0) 0 else runs.size - 1
+        val near = if (end == 0) 1 else runs.size - 2
+        if (runs[i].size != 1) continue
+        val x = runs[i][0].second
+        val n = med(runs[near])
+        val off = if (end == 0) FIRST_OFF else END_OFF
+        if (maxOf(x / n, n / x) > off && abs(kotlin.math.ln(x)) > abs(kotlin.math.ln(n))) runs.removeAt(i)
+    }
+    val all = runs.toList()
+    runs.clear()
+    for (run in all) {
+        runs += run
+        if (runs.size >= 3 && runs[runs.size - 2].size == 1) {
+            val a = med(runs[runs.size - 3])
+            val b = med(runs.last())
+            val x = runs[runs.size - 2][0].second
+            if (x < minOf(a, b) * (1 - DEVIATION) || x > maxOf(a, b) * (1 + DEVIATION)) {
+                runs.removeAt(runs.size - 2)
+                if (abs(a / b - 1) <= DEVIATION) {
+                    val merged = (runs[runs.size - 2] + runs.last()).toMutableList()
+                    repeat(2) { runs.removeAt(runs.size - 1) }
+                    runs += merged
+                }
+            }
+        }
+    }
+}
+
 /**
  * [close] made continuous with the prices the account really traded at, and a note saying so (null when nothing changed).
  * Yahoo rewrites the history of a security behind a capital measure without a split on record: the old closes are scaled,
  * the fills at the time are not. Fills are grouped in runs of a similar fill/close ratio; between two runs whose ratio
  * differs by more than [DEVIATION], the day with the largest step in the closes is the break (it must step the same way)
  * and the closes before it are multiplied by the ratio of the runs. The latest run is the reference (desktop `rebase_to_fills`).
+ * Lone fills far off the others change nothing (#387, [withoutLoneOutliers]).
  */
 fun rebaseToFills(close: Closes, fills: List<Fill>): Pair<Closes, String?> {
     val c = daily(close)
@@ -304,6 +350,7 @@ fun rebaseToFills(close: Closes, fills: List<Fill>): Pair<Closes, String?> {
     for (pt in pts) {
         if (runs.isNotEmpty() && abs(pt.second / median(runs.last().map { it.second }) - 1) <= DEVIATION) runs.last() += pt else runs += mutableListOf(pt)
     }
+    withoutLoneOutliers(runs)
     val breaks = mutableListOf<Pair<Long, Double>>()
     for (k in runs.size - 1 downTo 1) {
         val before = runs[k - 1]

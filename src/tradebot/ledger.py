@@ -155,8 +155,15 @@ def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
     """The ISINs that are one security across corporate actions (#314): ISIN -> the others, both
     ways. Two cases: one ISIN goes out and another comes in on the same day for the same number of
     shares (an exchange, a conversion); or an ISIN comes in alone with the name of another ISIN
-    that held as many shares at the time (a new ISIN line). Splits and mergers (other numbers)
-    are left out: the shares of the two would not be the same position."""
+    that a corporate action writes out within a few days, all of it and as many shares, with
+    nothing traded between (a new ISIN line, its two halves booked on different days). Splits and
+    mergers (other numbers) are left out: the shares of the two would not be the same position.
+    An ISIN that comes in alone while the other one stays is something given on top, such as
+    subscription rights (#387): priced as the shares, their sale for cents would be a fill of the
+    shares at about 1 % of the close and rescale the shares' history. A write-out on a day that
+    brings any ISIN in counts as an exchange of its own: strict on purpose, a genuine new line
+    written out on the day of an unrelated corporate action stays unlinked (and its ISIN is
+    valued at its trade price), the cheap mistake."""
     executed = [r for r in rows if r.executed and r.isin and r.shares]
     out: dict[str, list[str]] = defaultdict(list)
 
@@ -170,8 +177,10 @@ def isin_relations(rows: Iterable[ScalableRow]) -> dict[str, list[str]]:
     for r in executed:
         if _corporate(r):
             by_day[r.time.date()].append(r)
+    # days a corporate action brings an ISIN in: a write-out on such a day is an exchange of its own
+    incoming = {d for d, day_rows in by_day.items() if any(r.shares > 0 for r in day_rows)}
     for day, day_rows in sorted(by_day.items()):
-        for a, b in _day_links(day, day_rows, holders):
+        for a, b in _day_links(day, day_rows, holders, incoming):
             link(a, b)
     return dict(out)
 
@@ -192,8 +201,8 @@ def _same_shares(a: float, b: float) -> bool:
     return abs(a - b) <= 1e-6 * max(abs(a), abs(b), 1.0)
 
 
-def _day_links(day: date, day_rows: list[ScalableRow],
-               holders: dict[str, list[ScalableRow]]) -> list[tuple[str, str]]:
+def _day_links(day: date, day_rows: list[ScalableRow], holders: dict[str, list[ScalableRow]],
+               incoming: set[date]) -> list[tuple[str, str]]:
     """The ISIN pairs one day's corporate action rows say are one security."""
     shares: dict[str, float] = defaultdict(float)
     for r in day_rows:
@@ -209,11 +218,33 @@ def _day_links(day: date, day_rows: list[ScalableRow],
     for isin, q in came.items():
         name = _name_key(next(r.description for r in day_rows if r.isin == isin))
         for other, other_rows in holders.items():
-            held = sum(_signed(r) for r in other_rows if r.time.date() < day)
             if (other != isin and _name_key(other_rows[0].description) == name
-                    and _same_shares(held, q)):
+                    and _written_out(other_rows, day, q, incoming)):
                 out.append((isin, other))
     return out
+
+
+#: a new ISIN line's old ISIN is written out at most this many days from the new one's arrival
+NEW_LINE_DAYS = 5
+
+
+def _written_out(rows: list[ScalableRow], day: date, q: float, incoming: set[date]) -> bool:
+    """Whether a corporate action takes ``q`` shares of this ISIN out within :data:`NEW_LINE_DAYS`
+    of ``day``, all it held then, with no buy or sell of it between ``day`` and that write-out. A
+    write-out on a day that brings an ISIN in (``incoming``) is an exchange of its own."""
+    out_days: dict[date, float] = defaultdict(float)
+    for r in rows:
+        d = r.time.date()
+        if _corporate(r) and abs((d - day).days) <= NEW_LINE_DAYS and d not in incoming:
+            out_days[d] += r.shares
+    for d, n in out_days.items():
+        lo, hi = min(d, day), max(d, day)
+        held = sum(_signed(r) for r in rows if r.time.date() < d)
+        traded = any(scsv.effect_of(r) in (scsv.BUY, scsv.SELL) and lo <= r.time.date() <= hi
+                     for r in rows)
+        if n < -1e-9 and _same_shares(-n, q) and _same_shares(held, q) and not traded:
+            return True
+    return False
 
 
 def _signed(r: ScalableRow) -> float:

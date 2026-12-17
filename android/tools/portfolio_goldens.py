@@ -44,6 +44,39 @@ def series(s):
     return [[int(t.timestamp() * 1000), float(v)] for t, v in s.items()]
 
 
+def rebase_cases():
+    """``rebase_to_fills`` on made-up closes and fills (#309, #387): a provider-adjusted history,
+    lone fills far off the others (between, first, last) and a measure in two steps."""
+    from tradebot.portfolio_prices import rebase_to_fills
+
+    idx = pd.date_range("2025-01-01", periods=30, freq="D", tz="UTC")
+
+    def fill(day, price):
+        return {"time": f"2025-01-{day:02d}T12:00:00+00:00", "symbol": "X", "price": price}
+
+    halved = [5.0 + 0.01 * i if i < 19 else 10.0 + 0.01 * i for i in range(30)]
+    cases = {
+        "adjusted": (halved, [fill(3, 10.1), fill(5, 10.0), fill(25, 10.25)]),
+        "lone_outlier": ([10.0 if i < 19 else 20.0 for i in range(30)],
+                         [fill(3, 10.0), fill(10, 100.0), fill(25, 20.0)]),
+        "adjusted_with_outlier": (halved, [fill(3, 10.1), fill(5, 10.0), fill(8, 0.2),
+                                           fill(10, 10.3), fill(25, 10.25)]),
+        "outlier_between_differing": (halved, [fill(3, 10.0), fill(10, 0.0375), fill(25, 10.0)]),
+        "outlier_last": (halved, [fill(3, 10.0), fill(5, 10.0), fill(25, 0.075)]),
+        "outlier_first": (halved, [fill(3, 0.04), fill(10, 10.0), fill(25, 10.0)]),
+        "first_adjusted_6x": ([10.0 / 6 if i < 19 else 10.0 for i in range(30)],
+                              [fill(3, 10.0), fill(25, 10.0)]),
+        "two_steps": ([2.5 if i < 9 else 5.0 if i < 19 else 10.0 for i in range(30)],
+                      [fill(3, 10.0), fill(15, 10.0), fill(25, 10.0)]),
+    }
+    out = {}
+    for name, (values, fills) in cases.items():
+        close = pd.Series(values, index=idx, dtype=float)
+        got, note = rebase_to_fills(close, fills)
+        out[name] = {"close": series(close), "fills": fills, "out": series(got), "note": note}
+    return out
+
+
 def main():
     start = pd.Timestamp("2025-01-01", tz="UTC")
     closes = {"BTC/USDT": closes_for(1, 300, start, 90000), "AAPL": closes_for(2, 300, start, 220, True), "ETH/USDT": closes_for(3, 300, start, 3300)}
@@ -114,6 +147,7 @@ def main():
                     "yoc": summ.yield_on_cost, "by_symbol": summ.allocation().to_dict(), "by_class": summ.allocation("asset_class").to_dict(),
                     "holdings": [[h.symbol, h.value, h.current_yield, h.annual_yield, num(h.yield_on_cost), h.annual_income] for h in summ.holdings]},
         "holdings_csv": holdings_cases,
+        "rebase": rebase_cases(),
     }
     OUT.write_text(json.dumps(out) + "\n", encoding="utf-8")
     print(f"wrote {OUT}", s)
