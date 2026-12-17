@@ -1235,6 +1235,7 @@ class PortfolioView(QWidget):
 
 # -- backtest lab -----------------------------------------------------------------------------------------
 #: the analytics' period choice (#276): key for ``portfolio_analytics.period_start``, label
+SIMULATED = "simulated run"  #: the Monte Carlo fan's faint runs: "simulated run 1" … "simulated run 60"
 PERF_PERIODS = {"1m": "1M", "3m": "3M", "ytd": "YTD", "1y": "1Y", "all": "All"}
 
 
@@ -1885,7 +1886,9 @@ class BacktestView(QWidget):
         fan = mc.fan()
         faint = QColor(qcolor(t.muted))
         faint.setAlpha(60)
-        self._curves = [("", x, c, pg.mkPen(faint, width=1)) for c in mc.curves[:60]]
+        # a sample of the runs, faint behind the band: the tooltip lists the one nearest the cursor
+        self._curves = [(f"{SIMULATED} {i}", x, c, pg.mkPen(faint, width=1))
+                        for i, c in enumerate(mc.curves[:60], 1)]
         self._curves += [(f"{lbl} band", x, fan[k], pg.mkPen(qcolor(t.series[0]), width=2, style=style))
                          for lbl, k, style in (("5%", "low", Qt.PenStyle.DashLine), ("median", "median", Qt.PenStyle.SolidLine),
                                                ("95%", "high", Qt.PenStyle.DashLine))]
@@ -2413,7 +2416,9 @@ class BacktestView(QWidget):
             pg.InfLineLabel(region.lines[0], text=label, position=0.95, anchors=[(0, 0), (0, 0)], color=muted)
             self.plot.addItem(region, ignoreBounds=True)
         for name, x, y, pen in self._curves:
-            self.plot.plot(x, self._ty(y), pen=pen, name=name)
+            curve = self.plot.plot(x, self._ty(y), pen=pen, name=name)
+            if name.startswith(f"{SIMULATED} "):
+                curve.hover_group = SIMULATED
 
     def _ty(self, values):
         """Value -> the plot's view y: log10(value) on the log scale."""

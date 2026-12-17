@@ -9,6 +9,9 @@ A chart can shape the text:
 
 - ``plot_item.hover_text = fn(point) -> str``: the whole text for that plot (e.g. a heatmap's cell).
 - ``plot_item.hover_suffix = " %"``: appended to every value.
+- ``curve.hover_group = "simulated runs"``: of the curves sharing a group (a fan of many faint
+  runs), only the one nearest the cursor is listed, so the text stays readable; of runs on the
+  same value there, the one drawn on top (the last).
 - ``view.setProperty(TIPS_OFF, True)``: no tooltips, for a chart with a hover readout of its own.
 """
 
@@ -86,6 +89,7 @@ def _box_text(view, box: pg.ViewBox, scene_pos: QPointF) -> str:
         return plot.hover_text(point)
     suffix = getattr(plot, "hover_suffix", "") if own_axes else ""
     head, rows, levels = None, [], []
+    nearest: dict[str, tuple[float, str]] = {}  # a hover_group -> its curve nearest the cursor
     for item in data_items(box):
         hit = _hit(item, point.x(), box)
         if hit is None:
@@ -101,7 +105,14 @@ def _box_text(view, box: pg.ViewBox, scene_pos: QPointF) -> str:
             continue
         if head is None and plot is not None:
             head = _x_label(plot, at)
-        rows.append(line)
+        group = getattr(item, "hover_group", None)
+        if group is None:
+            rows.append(line)
+            continue
+        away = abs(value - point.y())
+        if group not in nearest or away <= nearest[group][0]:
+            nearest[group] = (away, line)
+    rows += [line for _, line in nearest.values()]
     if not rows:
         return ""
     rows += levels

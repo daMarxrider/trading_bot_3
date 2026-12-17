@@ -798,6 +798,29 @@ def test_a_step_line_shows_what_it_holds_on_each_side_of_a_riser(qapp):
     w.close()
 
 
+def test_of_a_fan_of_runs_only_the_one_nearest_the_cursor_is_listed(qapp):
+    w = _plot(qapp)
+    x = np.arange(5.0)
+    for i, level in enumerate((10.0, 20.0, 30.0), 1):
+        w.plot(x, np.full(5, level), name=f"run {i}").hover_group = "runs"
+    w.plot(x, np.full(5, 21.0), name="median")
+    w.setXRange(0, 4, padding=0)
+    w.setYRange(0, 40, padding=0)
+    qapp.processEvents()
+    rows = _hover(w, _at(w, 2, 29)).removesuffix("</qt>").split("<br>")
+    assert rows[1:] == ["median: 21.0", "run 3: 30.0"], rows
+    assert "run 1: 10.0" in _hover(w, _at(w, 2, 9))
+    w.close()
+
+
+def test_the_check_hovers_each_run_of_a_fan_on_the_run_itself(zplot):
+    days = _days(30)
+    for i in range(1, 4):
+        zplot.plot(days, np.linspace(-i, i, 30) + i, name=f"run {i}").hover_group = "runs"
+    assert chart_tips.check_view(zplot) == []
+    assert chart_tips.CHECKED["PairView.zplot"] >= {"run 1", "run 2", "run 3"}
+
+
 def test_reference_lines_are_named_with_the_data_but_never_alone(qapp):
     w = _plot(qapp)
     w.plot([0, 1, 2], [1.0, 2.0, 3.0], name="z-score")

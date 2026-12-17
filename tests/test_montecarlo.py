@@ -106,6 +106,22 @@ def test_lab_fan(tmp_path, monkeypatch):
         app.processEvents()
         assert len(view.plot.getPlotItem().listDataItems()) > 10
         assert "probability" in view.metrics.df.columns
+        # hovering one of the faint runs lists it with the band and the backtest, not all 60
+        from PyQt6.QtCore import QPointF
+
+        from tradebot.gui import plot_hover
+
+        view.plot.resize(900, 500)
+        box = view.plot.getPlotItem().vb
+        box.autoRange()
+        run = next(c for c in view.plot.getPlotItem().listDataItems() if c.name() == "simulated run 7")
+        xs, ys = run.getData()
+        at = QPointF(xs[len(xs) // 2], ys[len(xs) // 2])
+        rows = plot_hover.tip_text(view.plot, box.mapViewToScene(at)).split("<br>")
+        names = [r.split(": ")[0] for r in rows[1:]]
+        # the run under the cursor: run 7, or one that coincides with it there
+        assert names[:4] == ["5% band", "median band", "95% band", "backtest"], rows
+        assert len(names) == 5 and names[4].startswith("simulated run "), rows
     finally:
         view.close()
         view.deleteLater()

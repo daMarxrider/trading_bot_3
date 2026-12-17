@@ -5,13 +5,13 @@
 Four checks, none with a list of charts or lines to maintain:
 
 1. On real data, for every test (:class:`Watch`): every app chart the test created or changed is
-   laid out and hovered line by line: each curve, bar series and reference line in any view box,
-   however it was added. There the tooltip must have a heading (the date or category) and exactly
-   one ``name: value`` row for that line, with a descriptive name no other line of the chart has
-   and a value. An unnamed line, a line that can't be hovered (out of view, a level with no data
-   to list it with), a drawn item the tooltip can't read, a chart the check
-   can't name, or tooltips switched off fail the test that drew it. A chart the test closes or
-   deletes is checked as that happens; one destroyed without notice fails as such.
+   laid out and hovered line by line (a curve on the line itself): each curve, bar series and
+   reference line in any view box, however it was added. There the tooltip must have a heading
+   (the date or category) and exactly one ``name: value`` row for that line, with a descriptive
+   name no other line of the chart has and a value. An unnamed line, a line that can't be hovered
+   (out of view, a level with no data to list it with), a drawn item the tooltip can't read, a
+   chart the check can't name, or tooltips switched off fail the test that drew it. A chart the
+   test closes or deletes is checked as that happens; one destroyed without notice fails as such.
 2. Every chart is drawn by some test (:func:`verdict`): the charts are found in the GUI source
    (:func:`source_charts`); on a full run each must have passed check 1 with data at least once.
 3. Every place in the GUI source that draws a line (:func:`line_sites`) must, on a full run, have
@@ -216,13 +216,32 @@ def _heading_ok(rows: list[str]) -> bool:
         "</b>").strip() != ""
 
 
-def _hover(view, box, x: float) -> str:
+def _hover(view, box, x: float, y: float | None = None) -> str:
+    """The tooltip at ``x`` and ``y`` (default: mid-height)."""
     from PyQt6.QtCore import QPointF
 
     from tradebot.gui import plot_hover
 
+    if y is None:
+        _, (y0, y1) = box.viewRange()
+        y = (y0 + y1) / 2
+    return plot_hover.tip_text(view, box.mapViewToScene(QPointF(x, y)))
+
+
+def _on_line(box, item, x: float) -> float | str | None:
+    """Where a reader points at ``item`` at ``x``: the curve's own y there; :data:`OUT_OF_VIEW`
+    when that is above or below the plot; None (mid-height) for anything else."""
+    import pyqtgraph as pg
+
+    from tradebot.gui import plot_hover
+
+    if not isinstance(item, pg.PlotDataItem):
+        return None
+    hit = plot_hover._curve_at(item, x, plot_hover.NEAR * box.viewPixelSize()[0])
+    if hit is None:
+        return None
     _, (y0, y1) = box.viewRange()
-    return plot_hover.tip_text(view, box.mapViewToScene(QPointF(x, (y0 + y1) / 2)))
+    return hit[1] if min(y0, y1) <= hit[1] <= max(y0, y1) else OUT_OF_VIEW
 
 
 def _check_line(view, box, item, key, x) -> list[str]:
@@ -230,12 +249,44 @@ def _check_line(view, box, item, key, x) -> list[str]:
     from tradebot.gui import plot_hover
 
     name = plot_hover.name_of(item)
-    text = _hover(view, box, x)
+    y = _on_line(box, item, x)
+    if y == OUT_OF_VIEW:
+        return [f"{key}: {name!r} {OUT_OF_VIEW}"]
+    text = _hover(view, box, x, y)
     rows = _rows(view, text)
+    group = getattr(item, "hover_group", None)
+    if group is not None:  # a fan's run: one row for the run under the cursor, with this one's value
+        return _check_run(view, box, item, key, x, group, text, rows)
     mine = [r.rsplit(": ", 1) for r in rows if ": " in r and r.rsplit(": ", 1)[0] == escape(name)]
     if len(mine) != 1:
         return [f"{key}: hovering {name!r} shows it {len(mine)} times, not once: {text!r}"]
     if not mine[0][1].strip():
+        return [f"{key}: hovering {name!r} shows no value: {text!r}"]
+    if not _heading_ok(rows):
+        return [f"{key}: the tooltip of {name!r} has no date or category: {text!r}"]
+    CHECKED.setdefault(key, set()).add(name)
+    if getattr(item, "_tip_site", None):
+        SITES.add(item._tip_site)
+    return []
+
+
+def _check_run(view, box, item, key, x, group, text, rows) -> list[str]:
+    """Hovered on one run of a fan (curves sharing a ``hover_group``), the tooltip lists exactly one
+    run of the fan: this one, or one drawn within a pixel of it there (runs that coincide look like
+    one line, and the tooltip names the one on top)."""
+    from tradebot.gui import plot_hover
+
+    near = plot_hover.NEAR * box.viewPixelSize()[0]
+    peers = {escape(plot_hover.name_of(i)): i for i in plot_hover.data_items(box)
+             if getattr(i, "hover_group", None) == group}
+    listed = [r.rsplit(": ", 1) for r in rows if ": " in r and r.rsplit(": ", 1)[0] in peers]
+    name = plot_hover.name_of(item)
+    if len(listed) != 1:
+        return [f"{key}: hovering {name!r} lists {len(listed)} runs of {group!r}, not one: {text!r}"]
+    shown, mine = (plot_hover._curve_at(i, x, near) for i in (peers[listed[0][0]], item))
+    if shown is None or mine is None or abs(shown[1] - mine[1]) > box.viewPixelSize()[1]:
+        return [f"{key}: hovering {name!r} lists {listed[0][0]!r}, a run elsewhere: {text!r}"]
+    if not listed[0][1].strip():
         return [f"{key}: hovering {name!r} shows no value: {text!r}"]
     if not _heading_ok(rows):
         return [f"{key}: the tooltip of {name!r} has no date or category: {text!r}"]
