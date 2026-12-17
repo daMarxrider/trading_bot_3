@@ -147,3 +147,92 @@ def test_the_main_window_collects_in_the_background_and_stops_on_close(app, conf
     assert len(fake.calls) == 2 and list(window.engine._cache) == [("AAPL", "1d", 0, 1)]
     window.close()
     assert fake.stopped and not sync.timer.isActive()
+
+
+# -- a holding valued at a weeks-old gettex trade ---------------------------------------------
+NOTE = "gettex, 15 min delayed, last trade 2026-11-20"
+
+
+@pytest.mark.parametrize("theme", ["graphite", "paper"])
+def test_the_holdings_table_says_a_gettex_price_and_its_day(app, tmp_path, monkeypatch, theme):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QTableView
+
+    from tradebot.core.models import AssetClass
+    from tradebot.portfolio import DividendInfo, Holding, PortfolioSummary
+
+    from .test_dividends_gui import make_view
+
+    v = make_view(tmp_path, monkeypatch, theme)
+    pf = PortfolioSummary([Holding(ISIN, 3, 12.5, 10.0, DividendInfo(), AssetClass.STOCK),
+                           Holding("ACME", 10, 50.0, 40.0, DividendInfo(), AssetClass.STOCK)])
+    pf.price_notes = {ISIN: NOTE}
+    v.resize(1024, 640)
+    v._loaded(pf)
+    v.show()
+    QApplication.processEvents()
+    try:
+        table = next(t for t in v.findChildren(QTableView) if t.model() is v.model)
+        rows = {v.model.df.iat[r, 0]: r for r in range(v.model.rowCount())}
+        delegate = table.itemDelegateForColumn(0)
+        gettex_row, other = v.model.index(rows[ISIN], 0), v.model.index(rows["ACME"], 0)
+        assert delegate._name(gettex_row, ISIN).startswith("gettex 20 Nov")
+        assert "gettex" not in delegate._name(other, "ACME")
+        price = v.model.index(rows[ISIN], list(v.model.df.columns).index("price"))
+        assert v.model.data(price, Qt.ItemDataRole.ToolTipRole) == NOTE
+        assert v.model.data(other, Qt.ItemDataRole.ToolTipRole) is None
+    finally:
+        v.close()
+
+
+def test_the_cli_prints_the_price_notes(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from tradebot import portfolio_account
+    from tradebot.cli.main import app as cli
+
+    from .test_ledger import EXPORT
+
+    holdings, tx = tmp_path / "h.csv", tmp_path / "t.csv"
+    holdings.write_text("symbol,quantity,avg_cost\nSXR8.DE,3,468.396\n", encoding="utf-8")
+    tx.write_text(EXPORT, encoding="utf-8")
+    (tmp_path / "config.toml").write_text(
+        f'[brokers.scalable]\nholdings_csv = "{holdings.as_posix()}"\n'
+        f'transactions_csv = "{tx.as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+    real = portfolio_account.value_holdings
+
+    def noted(*a, **kw):
+        pf = real(*a, **kw)
+        pf.price_notes = {"SXR8.DE": NOTE}
+        return pf
+
+    class Engine:
+        def latest_price(self, symbol):
+            return 500.0
+
+    from tradebot import data, portfolio
+    from tradebot.portfolio import DividendInfo
+
+    monkeypatch.setattr(data, "MarketDataEngine", Engine)
+    monkeypatch.setattr(portfolio_account, "value_holdings", noted)
+    monkeypatch.setattr(portfolio, "cached_dividends", lambda s: DividendInfo())
+    monkeypatch.setattr(portfolio, "yf_describe", lambda s: ("", ""))
+    monkeypatch.setattr("tradebot.symbols.kept_currency", lambda sym, ask: "EUR")
+    monkeypatch.setattr("tradebot.fundamentals.load_many", lambda symbols, *a, **k: {})
+    for command in (["portfolio"], ["dividends"]):
+        out = CliRunner().invoke(cli, command, terminal_width=200)
+        assert out.exit_code == 0, out.output
+        assert f"SXR8.DE: {NOTE}" in out.output, command
+
+
+def test_analytics_lists_how_a_holding_was_valued():
+    from tradebot.core.models import AssetClass
+    from tradebot.portfolio import DividendInfo, Holding, PortfolioSummary
+    from tradebot.portfolio_analytics import analyse
+
+    pf = PortfolioSummary([Holding(ISIN, 3, 12.5, 10.0, DividendInfo(), AssetClass.STOCK)])
+    pf.price_notes = {ISIN: NOTE}
+    out = analyse(lambda s: None, pf, [])
+    assert out["price_notes"] == {ISIN: NOTE}

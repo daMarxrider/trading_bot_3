@@ -40,8 +40,10 @@ import json
 import logging
 import math
 import os
+import sys
 import threading
 import time
+import uuid
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, suppress
@@ -80,6 +82,15 @@ LABEL = "gettex, 15 min delayed"  #: how the apps name the source next to the pr
 CONFIG_TABLE, CONFIG_KEY = "gettex", "delayed_data"
 TIMEOUT = (10, 20)  #: connect, read (seconds)
 PAUSE = 0.2  #: seconds between two requests
+THROTTLED = pd.Timedelta(hours=1)  #: no requests after an HTTP 429 without Retry-After
+REFUSED = pd.Timedelta(hours=6)  #: no requests after an HTTP 401 or 403
+#: a run stops after this many files in a row were missing or unusable (it resumes next time)
+MAX_IN_A_ROW = 16
+MAX_REJECTED_IN_A_ROW = 3
+#: times a missing file is asked for: a slot in trading hours (a late file), one outside them
+TRIES_IN_HOURS, TRIES_OUTSIDE = 3, 1
+#: gettex's trading hours, Monday to Friday in local time (certificates 8:00 to 22:00)
+OPEN, CLOSE = pd.Timedelta(hours=7, minutes=30), pd.Timedelta(hours=23)
 LOCK_STALE = 600.0  #: seconds after which another app's lock counts as left behind
 ENABLED_FOR = 5.0  #: seconds the provider trusts its last look at the setting
 AGG = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
@@ -185,6 +196,8 @@ def _parse_row(line: str, day: pd.Timestamp, slot_end: pd.Timestamp, stats: Pars
     t = day + offset
     if t - slot_end > DAY_BEFORE:  # the slot ending at 00:00 holds the evening before
         t -= pd.Timedelta(days=1)
+    elif t >= slot_end:  # just after its slot (not seen in the files): kept in its slot's last
+        t = slot_end - pd.Timedelta(microseconds=1)  # minute, so each minute is one file's
     stats.kept += 1
     return Trade(isin, t, px, qty)
 
@@ -279,6 +292,7 @@ class GettexStore:
     def __init__(self, folder: Path | None = None):
         self.folder = Path(folder) if folder is not None else os_data_dir() / "gettex"
         self.cache = DiskCache(self.folder, max_mb=1e9, strict=True)
+        self._token = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"  #: this store's lock
 
     # -- state --------------------------------------------------------------------------------
     def _read_json(self, name: str) -> dict:
@@ -302,14 +316,16 @@ class GettexStore:
 
     def files(self) -> dict:
         """``{"read": {file: [ISIN, ...]}, "gone": [file, ...], "missing": {file: {"tries": n,
-        "next": iso time}}}``."""
+        "next": iso time}}, "pause_until": iso time or None}``."""
         data = self._read_json("files.json")
         read = data.get("read") if isinstance(data.get("read"), dict) else {}
         gone = data.get("gone") if isinstance(data.get("gone"), list) else []
         missing = data.get("missing") if isinstance(data.get("missing"), dict) else {}
+        pause = data.get("pause_until") if isinstance(data.get("pause_until"), str) else None
         return {"read": {k: list(v) for k, v in read.items() if isinstance(v, list)},
                 "gone": [g for g in gone if isinstance(g, str)],
-                "missing": {k: v for k, v in missing.items() if isinstance(v, dict)}}
+                "missing": {k: v for k, v in missing.items() if isinstance(v, dict)},
+                "pause_until": pause}
 
     def save_files(self, files: dict, now: pd.Timestamp) -> None:
         """Save ``files`` merged with what is on disk (what was read stays read), without the
@@ -320,10 +336,12 @@ class GettexStore:
             read[name] = sorted(set(read.get(name, ())) | set(isins))
         gone = set(disk["gone"]) | set(files["gone"])
         keep = _recent_filter(now)
+        pauses = [p for p in (disk["pause_until"], files.get("pause_until")) if p]
         self._write_json("files.json", {
             "read": {k: v for k, v in read.items() if keep(k)},
             "gone": sorted(g for g in gone if keep(g)),
-            "missing": {k: v for k, v in files["missing"].items() if keep(k) and k not in gone}})
+            "missing": {k: v for k, v in files["missing"].items() if keep(k) and k not in gone},
+            "pause_until": max(pauses, key=pd.Timestamp) if pauses else None})
 
     def interest(self) -> list[str]:
         """The ISINs the last portfolio load named, so a start collects them at once."""
@@ -340,28 +358,47 @@ class GettexStore:
 
     def lock(self) -> None:
         """Take the folder for a collection run; :class:`StoreLockedError` while another app has
-        it (a lock older than :data:`LOCK_STALE` was left behind and is taken over)."""
+        it. The lock names its holder's process; it is taken over when that process is gone or
+        the lock wasn't refreshed for :data:`LOCK_STALE` (an app that hangs)."""
         self.folder.mkdir(parents=True, exist_ok=True)
         try:
             fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
-            try:
-                age = time.time() - self.lock_path.stat().st_mtime
-            except OSError:
-                age = LOCK_STALE
-            if age < LOCK_STALE:
-                raise StoreLockedError(str(self.lock_path)) from None
-            self.lock_path.write_text(str(os.getpid()), encoding="utf-8")
+            self._take_over()
             return
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(str(os.getpid()))
+            fh.write(self._token)
+
+    def _take_over(self) -> None:
+        try:
+            holder = self.lock_path.read_text(encoding="utf-8")
+            age = time.time() - self.lock_path.stat().st_mtime
+        except OSError:
+            holder, age = "", LOCK_STALE
+        if age < LOCK_STALE and _alive(holder):
+            raise StoreLockedError(f"held by process {holder.split('-')[0] or '?'}")
+        tmp = self.folder / f"collect.lock.{self._token}"
+        tmp.write_text(self._token, encoding="utf-8")
+        tmp.replace(self.lock_path)  # atomic; two apps taking over: the later one wins
+        time.sleep(0.05)
+        try:
+            ours = self.lock_path.read_text(encoding="utf-8") == self._token
+        except OSError:
+            ours = False
+        if not ours:
+            raise StoreLockedError("another app took it over first")
 
     def touch_lock(self) -> None:
         with suppress(OSError):
             os.utime(self.lock_path)
 
     def unlock(self) -> None:
-        self.lock_path.unlink(missing_ok=True)
+        """Give the lock back, if it is still ours."""
+        try:
+            if self.lock_path.read_text(encoding="utf-8") == self._token:
+                self.lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     # -- candles ------------------------------------------------------------------------------
     def _load(self, isin: str, timeframe: str) -> pd.DataFrame | None:
@@ -383,14 +420,14 @@ class GettexStore:
     def add_file(self, isin: str, slot: Slot, minutes: pd.DataFrame) -> None:
         """Store one file's 1-minute candles of ``isin``. They replace whatever an earlier read of
         that file stored (its slot's minutes in its segment), so a file read twice counts once.
-        The daily candles of the days touched are rebuilt from both segments."""
+        The daily candles of the days touched are rebuilt from both segments. A failed write
+        raises (:class:`OSError`): the file is then not marked read."""
         start = slot.end - SLOT
         old = self._load(isin, f"1m-{slot.mic}")
         if old is not None:
-            drop = ((old.index >= start) & (old.index < slot.end)) | old.index.isin(minutes.index)
-            old = old[~drop]
-        series = minutes if old is None or old.empty else pd.concat([old, minutes]).sort_index()
-        if series.empty:
+            old = old[~((old.index >= start) & (old.index < slot.end))]
+        series = merge_candles(old, minutes)
+        if series is None or series.empty:
             return
         self._save(isin, f"1m-{slot.mic}", series)
         days = _local_days(pd.DatetimeIndex([start, *minutes.index]))
@@ -437,12 +474,21 @@ class FileMissingError(Exception):
 
 
 class FileRejectedError(Exception):
-    """The file can't be used this time (another 4xx, a broken gzip, no row that parses): it is
-    skipped and asked for again at the next run."""
+    """The file can't be used this time (a broken gzip, no row that parses, a 4xx other than
+    those below): it is skipped and asked for again at the next run."""
 
 
 class ServerError(OSError):
     """HTTP 5xx: the run stops and the next one takes it up."""
+
+
+class BackOffError(OSError):
+    """The server asks us to stop (HTTP 429, 401 or 403): the run stops and no request goes out
+    for ``wait``."""
+
+    def __init__(self, message: str, wait: pd.Timedelta):
+        super().__init__(message)
+        self.wait = wait
 
 
 class _Closing(AbstractContextManager):
@@ -468,9 +514,30 @@ def _open_url(url: str) -> AbstractContextManager[IO[bytes]]:
     r.close()
     if r.status_code == 404:
         raise FileMissingError(url)
+    if r.status_code == 429:
+        raise BackOffError("HTTP 429", retry_after(r.headers.get("Retry-After"), THROTTLED))
+    if r.status_code in (401, 403):
+        raise BackOffError(f"HTTP {r.status_code}", REFUSED)
     if r.status_code >= 500:
         raise ServerError(f"HTTP {r.status_code}")
     raise FileRejectedError(f"HTTP {r.status_code}")
+
+
+def retry_after(value: str | None, default: pd.Timedelta) -> pd.Timedelta:
+    """A Retry-After header (seconds or an HTTP date) as a wait, at least a minute, at most a day;
+    ``default`` without one."""
+    if not value:
+        return default
+    try:
+        wait = pd.Timedelta(seconds=int(value))
+    except ValueError:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            wait = pd.Timestamp(parsedate_to_datetime(value)) - pd.Timestamp.now(tz="UTC")
+        except (TypeError, ValueError):
+            return default
+    return min(max(wait, pd.Timedelta(minutes=1)), pd.Timedelta(days=1))
 
 
 @dataclass
@@ -486,6 +553,63 @@ class SyncResult:
 
 #: a broken or cut-off gzip, or text that isn't ASCII
 _BROKEN = (gzip.BadGzipFile, EOFError, zlib.error, UnicodeDecodeError)
+
+
+@dataclass
+class _Run:
+    """One catch-up's bookkeeping: what it read, what was missing, the streaks that stop it."""
+
+    files: dict
+    done: dict = field(default_factory=dict)  #: what earlier runs read
+    absent: list[Slot] = field(default_factory=list)
+    newest_ok: pd.Timestamp | None = None
+    missing_in_a_row: int = 0
+    rejected_in_a_row: int = 0
+
+    def __post_init__(self):
+        self.done, self.files["read"] = self.files["read"], {}  # only this run's: saving merges
+
+    def due(self, slot: Slot, now: pd.Timestamp) -> bool:
+        """Whether to ask for a file: not given up, and not waiting after it was missing."""
+        return slot.name not in self.files["gone"] and _due(self.files["missing"], slot, now)
+
+    def count(self, slot: Slot, outcome, result: SyncResult) -> bool:
+        """Note a file's outcome; True when the run must stop."""
+        if outcome == "read":
+            self.newest_ok, self.missing_in_a_row, self.rejected_in_a_row = slot.end, 0, 0
+        elif outcome == "missing":
+            self.absent.append(slot)
+            if in_trading_hours(slot.end):  # no file at night or at weekends is no sign of trouble
+                self.missing_in_a_row += 1
+        elif outcome == "skipped":
+            self.rejected_in_a_row += 1
+        else:  # an error, or the server asked us to wait
+            return True
+        if self.missing_in_a_row >= MAX_IN_A_ROW or self.rejected_in_a_row >= MAX_REJECTED_IN_A_ROW:
+            result.error = "too many files in a row missing or unusable: the rest next time"
+            return True
+        return False
+
+    def settle(self, now: pd.Timestamp) -> None:
+        """The missing files. Given up: when a newer slot was there (the server works), and a
+        slot outside trading hours after one try. A slot in trading hours is asked for again,
+        waiting longer each time; after :data:`TRIES_IN_HOURS` tries it is parked until a newer
+        file arrives (it may have been an outage, or a holiday), then asked once more."""
+        missing = self.files["missing"]
+        for slot in self.absent:
+            entry = _backoff(missing.get(slot.name), now)
+            if (self.newest_ok is not None and slot.end < self.newest_ok) \
+                    or not in_trading_hours(slot.end):
+                self.files["gone"].append(slot.name)
+                missing.pop(slot.name, None)
+            else:
+                missing[slot.name] = {**entry, "parked": entry["tries"] >= TRIES_IN_HOURS}
+        if self.newest_ok is None:
+            return
+        for name, entry in missing.items():  # the server works again: one more look
+            end = slot_of(name)
+            if entry.get("parked") and end is not None and end < self.newest_ok:
+                missing[name] = {**entry, "parked": False, "next": now.isoformat()}
 
 
 class GettexCollector:
@@ -512,19 +636,27 @@ class GettexCollector:
         """Catch up: read every file of the last 24 hours that wasn't read for all of ``isins``
         (other symbols are ignored), for the ISINs it wasn't read for.
 
-        A missing file (404) is given up only when this run read a newer slot: then the server
-        works and that slot had no trading. Otherwise it is asked for again later, waiting longer
-        each time (:data:`BACKOFF`). A file that can't be used is skipped and asked for again
-        next run. A connection error or HTTP 5xx stops the run; the next one resumes there."""
+        A missing file (404) is given up when this run read a newer slot (the server works, that
+        slot had no trading), or after :data:`TRIES_IN_HOURS` tries for a slot in gettex's
+        trading hours, waiting longer each time (:data:`BACKOFF`), and after one try for a slot
+        outside them (nights, weekends). A file that can't be used is skipped and asked for again
+        next run. A connection error, HTTP 5xx, :data:`MAX_IN_A_ROW` missing files or
+        :data:`MAX_REJECTED_IN_A_ROW` unusable ones in a row stop the run; the next one resumes
+        there. HTTP 429, 401 and 403 stop it and pause the collector (:class:`BackOffError`)."""
         result = SyncResult()
         wanted = {i.strip().upper() for i in isins if isinstance(i, str) and is_isin(i)}
         if not wanted or self._stop.is_set() or not self.is_enabled():
             return result
         now = _utc(now) if now is not None else pd.Timestamp.now(tz="UTC")
+        paused = self.store.files().get("pause_until")
+        if paused and now < pd.Timestamp(paused):
+            result.error = f"paused until {paused}: the server asked us to wait"
+            return result
         try:
             self.store.lock()
-        except StoreLockedError:
-            result.error = "another tradebot is collecting"
+        except StoreLockedError as exc:
+            result.error = f"another tradebot is collecting ({exc})"
+            log.info("gettex: catch-up skipped: %s", result.error)
             return result
         try:
             self._run(wanted, now, result)
@@ -533,39 +665,31 @@ class GettexCollector:
         return result
 
     def _run(self, wanted: set[str], now: pd.Timestamp, result: SyncResult) -> None:
-        files = self.store.files()
-        done, files["read"] = files["read"], {}  # only what this run adds: saving merges
-        absent: list[Slot] = []
-        newest_ok: pd.Timestamp | None = None
+        run = _Run(self.store.files())
         for slot in slots(now):
             if self._stop.is_set() or not self.is_enabled():
                 result.error = "stopped"
                 break
-            need = wanted - set(done.get(slot.name, ()))
-            if not need or slot.name in files["gone"] or not _due(files["missing"], slot, now):
+            need = wanted - set(run.done.get(slot.name, ()))
+            if not need or not run.due(slot, now):
                 continue
             outcome = self._fetch(slot, need, result)
-            if outcome == "error":
+            if outcome == "read":
+                run.files["read"][slot.name] = sorted(need)
+                run.files["missing"].pop(slot.name, None)
+                self.store.save_files(run.files, now)
+            elif isinstance(outcome, pd.Timedelta):  # the server asked us to wait
+                run.files["pause_until"] = (now + outcome).isoformat()
+            if run.count(slot, outcome, result):
                 break
-            if outcome == "missing":
-                absent.append(slot)
-            elif outcome == "read":
-                files["read"][slot.name] = sorted(need)
-                files["missing"].pop(slot.name, None)
-                newest_ok = slot.end
-                self.store.save_files(files, now)
             self.store.touch_lock()
             self._stop.wait(self.pause)
-        for slot in absent:
-            if newest_ok is not None and slot.end < newest_ok:
-                files["gone"].append(slot.name)  # the server answered for later slots
-                files["missing"].pop(slot.name, None)
-            else:
-                files["missing"][slot.name] = _backoff(files["missing"].get(slot.name), now)
-        self.store.save_files(files, now)
+        run.settle(now)
+        self.store.save_files(run.files, now)
 
-    def _fetch(self, slot: Slot, need: set[str], result: SyncResult) -> str:
-        """Read one file and store its candles: "read", "missing", "skipped" or "error"."""
+    def _fetch(self, slot: Slot, need: set[str], result: SyncResult) -> str | pd.Timedelta:
+        """Read one file and store its candles: "read", "missing", "skipped", "error", or the wait
+        the server asked for."""
         stats = ParseStats()
         try:
             with self.open_url(slot.url) as raw:
@@ -577,15 +701,24 @@ class GettexCollector:
             result.skipped += 1
             log.warning("gettex: skipped %s for now: %s", slot.name, exc)
             return "skipped"
+        except BackOffError as exc:
+            result.error = f"{slot.name}: {exc}: waiting {exc.wait}"
+            log.warning("gettex: the server answered %s; no requests for %s", exc, exc.wait)
+            return exc.wait
         except Exception as exc:  # offline, a server error: stop, resume next time
             result.error = f"{slot.name}: {exc}"
             log.info("gettex: stopped at %s: %s", slot.name, exc)
             return "error"
+        try:
+            for isin, candles in minute_candles(trades).items():
+                self.store.add_file(isin, slot, candles)
+                result.isins.add(isin)
+        except OSError as exc:  # disk full, a locked file: not marked read, read again next time
+            result.error = f"{slot.name}: could not store the trades: {exc}"
+            log.warning("gettex: %s", result.error)
+            return "error"
         result.stats.add(stats)
         result.files += 1
-        for isin, candles in minute_candles(trades).items():
-            self.store.add_file(isin, slot, candles)
-            result.isins.add(isin)
         result.trades += len(trades)
         return "read"
 
@@ -609,11 +742,40 @@ class GettexCollector:
         return trades
 
 
+def in_trading_hours(slot_end: pd.Timestamp) -> bool:
+    """Whether a slot overlaps gettex's trading hours (Monday to Friday, 7:30 to 23:00 local
+    time); public holidays aren't known here and count as trading days."""
+    end = _utc(slot_end).tz_convert(TIME_ZONE).tz_localize(None)  # wall-clock time, also at DST
+    start = end - SLOT
+    day = start.normalize()
+    return day.day_of_week < 5 and end - day > OPEN and start - day < CLOSE
+
+
+def _alive(holder: str) -> bool:
+    """Whether the process named by a lock (``<pid>-<token>``) still runs. Unknown (another
+    format, or Windows, where a probe would end the process) counts as running."""
+    try:
+        pid = int(holder.split("-")[0])
+    except ValueError:
+        return True
+    if sys.platform == "win32":
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # it exists, owned by someone else
+        return True
+    return True
+
+
 def _due(missing: dict, slot: Slot, now: pd.Timestamp) -> bool:
     """Whether a file that was missing may be asked for again."""
     entry = missing.get(slot.name)
     if not entry:
         return True
+    if entry.get("parked"):
+        return False
     try:
         return now >= pd.Timestamp(entry["next"])
     except (KeyError, ValueError, TypeError):

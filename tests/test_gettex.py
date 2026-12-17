@@ -16,6 +16,7 @@ from tradebot.core.models import AssetClass
 from tradebot.data import DataUnavailable, gettex
 from tradebot.data.engine import MarketDataEngine, source_note
 from tradebot.data.gettex import (
+    BackOffError,
     FileMissingError,
     FileRejectedError,
     GettexCollector,
@@ -126,9 +127,9 @@ def test_the_slot_ending_at_midnight_holds_the_evening_before():
     assert trade.time == ts("2026-03-10 23:50")
 
 
-def test_a_row_just_after_its_slot_keeps_its_day():
+def test_a_row_just_after_its_slot_keeps_its_day_in_its_slots_last_minute():
     (trade,) = parse_posttrade([f"{A},12:00:00.25,EUR,10,1"], ts("2026-03-10 12:00"))
-    assert trade.time == ts("2026-03-10 12:00:00.25")
+    assert trade.time == ts("2026-03-10 11:59:59.999999")
 
 
 def test_trailing_newlines_and_windows_line_ends_are_fine():
@@ -164,12 +165,14 @@ def gz(rows: list[str]) -> bytes:
 
 
 class FakeServer:
-    """Files by name; every request is recorded. A missing name is a 404; ``fail`` maps a name to
-    the exception its request raises."""
+    """Files by name; every request is recorded. Like gettex, a slot in trading hours has a file
+    (empty unless ``files`` has rows for it) and one outside them is a 404; ``trading=False``: a
+    404 for everything not in ``files`` (an outage). ``fail`` maps a name to the exception its
+    request raises."""
 
-    def __init__(self, files=None, fail=None, raw=None, on_request=None):
+    def __init__(self, files=None, fail=None, raw=None, on_request=None, trading=True):
         self.files, self.fail, self.raw, self.calls = files or {}, fail or {}, raw or {}, []
-        self.on_request = on_request
+        self.on_request, self.trading = on_request, trading
 
     def __call__(self, url: str):
         file = url.rsplit("/", 1)[1]
@@ -180,9 +183,11 @@ class FakeServer:
             raise self.fail[file]
         if file in self.raw:
             return nullcontext(io.BytesIO(self.raw[file]))
-        if file not in self.files:
-            raise FileMissingError(url)
-        return nullcontext(io.BytesIO(gz(self.files[file])))
+        if file in self.files:
+            return nullcontext(io.BytesIO(gz(self.files[file])))
+        if self.trading and gettex.in_trading_hours(gettex.slot_of(file)):
+            return nullcontext(io.BytesIO(b""))  # an empty gzip stream: no trades
+        raise FileMissingError(url)
 
 
 def collector(tmp_path, server, on=True):
@@ -190,6 +195,29 @@ def collector(tmp_path, server, on=True):
 
 
 FILE, OTHER = name("2026-03-10 10:00"), name("2026-03-10 10:00", "munc")
+
+
+def every_15_min(c, server, start, hours, isins=(A,)) -> int:
+    """Runs ``c`` every 15 minutes for ``hours``; the number of requests."""
+    server.calls.clear()
+    for k in range(int(hours * 4)):
+        c.sync(list(isins), start + pd.Timedelta(minutes=15 * k))
+    return len(server.calls)
+
+
+# -- trading hours ----------------------------------------------------------------------------
+@pytest.mark.parametrize("end, open_", [
+    ("2026-03-10 06:45", True),  # Tuesday 07:30-07:45 in Germany (CET)
+    ("2026-03-10 06:30", False),  # 07:15-07:30
+    ("2026-03-10 22:00", True),  # 22:45-23:00
+    ("2026-03-10 22:15", False),  # 23:00-23:15
+    ("2026-03-14 12:00", False),  # Saturday
+    ("2026-03-16 06:45", True),  # Monday morning
+    ("2026-07-07 05:45", True),  # summer time: 07:30-07:45 is 05:30-05:45 UTC
+    ("2026-07-07 05:30", False),
+])
+def test_trading_hours_are_german_weekdays_7_30_to_23(end, open_):
+    assert gettex.in_trading_hours(ts(end)) is open_
 
 
 # -- collecting -------------------------------------------------------------------------------
@@ -210,8 +238,8 @@ def test_catch_up_reads_the_day_and_stores_candles(tmp_path):
                                 f"{A},09:52:00,EUR,11,2"], OTHER: [f"{A},09:50:30,EUR,10.5,1"]})
     c = collector(tmp_path, server)
     result = c.sync([A], NOW)
-    assert len(server.calls) == 192  # every file of the day was asked for once
-    assert result.files == 2 and result.trades == 3 and result.isins == {A}
+    assert len(server.calls) == 192 and result.error is None  # every file of the day, once
+    assert result.trades == 3 and result.isins == {A}
     minutes = c.store.candles(A, "1m")
     assert list(minutes.index) == [ts("2026-03-10 09:50"), ts("2026-03-10 09:52")]
     # one minute traded in both segments: one candle
@@ -220,47 +248,81 @@ def test_catch_up_reads_the_day_and_stores_candles(tmp_path):
     assert c.store.candles(A, "1d")["close"].tolist() == [11.0]
 
 
-def test_a_second_run_only_asks_for_new_and_still_missing_files(tmp_path):
+def test_a_second_run_only_asks_for_the_new_slot(tmp_path):
     server = FakeServer({FILE: [f"{A},09:50:00,EUR,10,1"]})
     c = collector(tmp_path, server)
     c.sync([A], NOW)
     server.calls.clear()
-    later = NOW + pd.Timedelta(minutes=15)
     newest = name("2026-03-10 12:15")
     server.files[newest] = [f"{A},12:05:00,EUR,12,1"]
-    result = c.sync([A], later)
-    # the slots before 10:00 were given up (a newer one was there); 10:15 to 12:00 were missing
-    # after it, so they are asked for again (their back-off is over), plus the new slot
-    assert FILE not in server.calls and name("2026-03-10 09:45") not in server.calls
-    assert newest in server.calls and name("2026-03-10 10:15") in server.calls
-    assert result.files == 1
+    c.sync([A], NOW + pd.Timedelta(minutes=15))
+    assert server.calls == [name("2026-03-10 12:15", "munc"), newest]
     assert c.store.candles(A, "1m")["close"].tolist() == [10.0, 12.0]  # nothing counted twice
 
 
-def test_a_server_that_answers_404_to_everything_gives_up_nothing(tmp_path):
-    """Maintenance or a moved path: every file 404s. Nothing is given up, and once the server is
-    back the whole day is read."""
-    server = FakeServer()
+def test_an_outage_gives_up_nothing_and_the_day_is_read_once_it_ends(tmp_path):
+    """Every file 404s (maintenance, a moved path): a run stops after a few, and once the server
+    is back the whole day is read."""
+    server = FakeServer(trading=False)
     c = collector(tmp_path, server)
-    c.sync([A], NOW)
-    assert len(server.calls) == 192 and c.store.files()["gone"] == []
-    server.files = {name("2026-03-09 13:00"): [f"{A},12:50:00,EUR,9,1"],
-                    FILE: [f"{A},09:50:00,EUR,10,1"]}
-    server.calls.clear()
-    c.sync([A], NOW + pd.Timedelta(minutes=5))  # within the back-off: not asked again yet
-    assert server.calls == []
-    result = c.sync([A], NOW + pd.Timedelta(minutes=16))
-    assert result.files == 2 and c.store.candles(A, "1m")["close"].tolist() == [9.0, 10.0]
+    result = c.sync([A], NOW)
+    assert result.error and len(server.calls) < 60  # stopped after 16 in trading hours in a row
+    assert all(not gettex.in_trading_hours(gettex.slot_of(f)) for f in c.store.files()["gone"])
+    asked = every_15_min(c, server, NOW + pd.Timedelta(minutes=15), 2)  # still down for 2 hours
+    assert asked < 8 * 40
+    server.trading = True
+    server.files[FILE] = [f"{A},09:50:00,EUR,10,1"]
+    server.files[name("2026-03-09 16:00")] = [f"{A},15:50:00,EUR,9,1"]
+    every_15_min(c, server, NOW + pd.Timedelta(hours=2, minutes=15), 1)
+    assert c.store.candles(A, "1m")["close"].tolist() == [9.0, 10.0]
 
 
-def test_missing_files_wait_longer_each_time(tmp_path):
+def test_a_weekend_costs_one_request_per_file(tmp_path):
+    """No files from Friday night to Monday morning: each is asked for once, not again and again."""
     server = FakeServer()
     c = collector(tmp_path, server)
-    newest = name("2026-03-10 12:00")
-    for minutes, asked in ((0, True), (16, True), (32, False), (47, True)):  # waits 15, 30 min
+    asked = every_15_min(c, server, ts("2026-03-13 22:07"), 48)  # Friday 23:07 local, 48 hours
+    assert asked <= 192 + 2 * 4 * 48  # the first catch-up, then the two files of each new slot
+
+
+def read_all_but(c, keep: str, now) -> None:
+    """Marks every file of the day read for A except ``keep`` (a catch-up that went well)."""
+    c.store.save_files({"read": {s.name: [A] for s in slots(now) if s.name != keep},
+                        "gone": [], "missing": {}}, now)
+
+
+def test_a_late_file_is_asked_for_again_a_few_times_then_parked(tmp_path):
+    late = name("2026-03-10 12:00")
+    server = FakeServer(trading=False)  # not up yet, and nothing newer either
+    c = collector(tmp_path, server)
+    read_all_but(c, late, NOW)
+    times = []
+    for minutes in range(0, 14, 1):  # within the slot, before the next one is due
         server.calls.clear()
         c.sync([A], NOW + pd.Timedelta(minutes=minutes))
-        assert (newest in server.calls) is asked, minutes
+        times += [minutes] * server.calls.count(late)
+    assert times == [0]
+    for minutes in (15, 30, 45, 60, 120):
+        server.calls.clear()
+        c.sync([A], NOW + pd.Timedelta(minutes=minutes))
+        times += [minutes] * server.calls.count(late)
+    assert times == [0, 15, 45]  # waiting 15, then 30 minutes; then parked
+    assert c.store.files()["missing"][late]["parked"]
+
+
+def test_a_parked_file_gets_one_more_look_once_a_newer_one_arrives(tmp_path):
+    noon = name("2026-03-10 12:00")
+    server = FakeServer(trading=False)  # an outage around noon
+    c = collector(tmp_path, server)
+    read_all_but(c, noon, NOW)
+    for minutes in (0, 15, 45):
+        c.sync([A], NOW + pd.Timedelta(minutes=minutes))
+    assert c.store.files()["missing"][noon]["parked"]
+    server.trading = True  # back: the 12:00 file is there now
+    server.files[noon] = [f"{A},11:50:00,EUR,8,1"]
+    c.sync([A], NOW + pd.Timedelta(hours=1))
+    c.sync([A], NOW + pd.Timedelta(hours=1, minutes=15))
+    assert c.store.candles(A, "1m")["close"].tolist() == [8.0]
 
 
 def test_a_new_isin_rereads_the_files_for_it_only(tmp_path):
@@ -292,6 +354,21 @@ def test_a_server_error_stops_the_run(tmp_path):
     assert result.error and server.calls[-1] == OTHER and FILE not in server.calls
 
 
+@pytest.mark.parametrize("error, pause", [
+    (BackOffError("HTTP 429", pd.Timedelta(minutes=30)), pd.Timedelta(minutes=30)),
+    (BackOffError("HTTP 403", gettex.REFUSED), gettex.REFUSED)])
+def test_told_to_stop_the_collector_pauses(tmp_path, error, pause):
+    server = FakeServer(fail={OTHER: error})
+    c = collector(tmp_path, server)
+    assert c.sync([A], NOW).error and server.calls[-1] == OTHER
+    server.calls.clear()
+    c.sync([A], NOW + pause - pd.Timedelta(minutes=1))
+    assert server.calls == []  # still paused
+    server.fail.clear()
+    c.sync([A], NOW + pause + pd.Timedelta(minutes=1))
+    assert OTHER in server.calls
+
+
 @pytest.mark.parametrize("problem", ["truncated", "rejected", "all bad", "first row bad"])
 def test_an_unusable_file_is_skipped_and_asked_for_again(tmp_path, problem):
     newer = name("2026-03-10 11:00")
@@ -299,7 +376,7 @@ def test_an_unusable_file_is_skipped_and_asked_for_again(tmp_path, problem):
     if problem == "truncated":
         server.raw[FILE] = gz([f"{A},09:50:00,EUR,10,1"] * 50)[:-20]
     elif problem == "rejected":
-        server.fail[FILE] = FileRejectedError("HTTP 403")
+        server.fail[FILE] = FileRejectedError("HTTP 410")
     elif problem == "all bad":
         server.files[FILE] = [f"{A};09:50:00;EUR;10;1", f"{B};09:51:00;EUR;2;1"]
     else:
@@ -310,7 +387,30 @@ def test_an_unusable_file_is_skipped_and_asked_for_again(tmp_path, problem):
     assert c.store.candles(A, "1m")["close"].tolist() == [11.0]  # the newer slot was read
     server.calls.clear()
     c.sync([A], NOW)
-    assert FILE in server.calls  # neither read nor given up
+    assert server.calls == [FILE]  # neither read nor given up
+
+
+def test_unusable_files_in_a_row_stop_the_run(tmp_path):
+    rejected = {s.name: FileRejectedError("HTTP 410") for s in slots(NOW)}
+    server = FakeServer(fail=rejected)
+    result = collector(tmp_path, server).sync([A], NOW)
+    assert result.error and len(server.calls) == gettex.MAX_REJECTED_IN_A_ROW
+
+
+def test_a_failed_write_leaves_the_file_unread(tmp_path, monkeypatch):
+    server = FakeServer({FILE: [f"{A},09:50:00,EUR,10,1"]})
+    c = collector(tmp_path, server)
+
+    def full(*args, **kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(c.store.cache, "save", full)
+    result = c.sync([A], NOW)
+    assert result.error and "store" in result.error and FILE not in c.store.files()["read"]
+    monkeypatch.undo()
+    server.calls.clear()
+    c.sync([A], NOW)
+    assert server.calls[0] == FILE and c.store.candles(A, "1m")["close"].tolist() == [10.0]
 
 
 def test_switching_off_or_closing_stops_a_running_catch_up(tmp_path):
@@ -337,11 +437,10 @@ def test_the_interest_survives_a_run(tmp_path):
 
 def test_what_another_run_read_meanwhile_is_kept(tmp_path):
     c = collector(tmp_path, FakeServer({FILE: [f"{A},09:50:00,EUR,10,1"]}))
-    store = c.store
     other = name("2026-03-10 11:00")
-    store.save_files({"read": {other: [B]}, "gone": [], "missing": {}}, NOW)
+    c.store.save_files({"read": {other: [B]}, "gone": [], "missing": {}}, NOW)
     c.sync([A], NOW)
-    assert store.files()["read"][other] == [B] and store.files()["read"][FILE] == [A]
+    assert c.store.files()["read"][other] == [A, B] and c.store.files()["read"][FILE] == [A]
 
 
 def test_reading_a_file_twice_counts_its_trades_once(tmp_path):
@@ -355,18 +454,49 @@ def test_reading_a_file_twice_counts_its_trades_once(tmp_path):
     assert c.store.candles(A, "1d")["volume"].tolist() == [5.0]
 
 
-def test_a_second_app_does_not_collect_at_the_same_time(tmp_path):
+def test_a_trade_after_its_slot_stays_with_its_file(tmp_path):
+    """A row dated just after its slot's end is kept in the slot's last minute, so storing the
+    next file (which replaces its own slot's minutes) doesn't drop it."""
+    server = FakeServer({FILE: [f"{A},10:00:00.2,EUR,10,1"],  # late, in the 10:00 file
+                         name("2026-03-10 10:15"): [f"{A},10:00:30,EUR,11,2"]})
+    c = collector(tmp_path, server)
+    c.sync([A], NOW)
+    minutes = c.store.candles(A, "1m")
+    assert list(minutes.index) == [ts("2026-03-10 09:59"), ts("2026-03-10 10:00")]
+    assert minutes["volume"].tolist() == [1.0, 2.0]
+
+
+def test_a_second_app_does_not_collect_at_the_same_time(tmp_path, caplog):
+    caplog.set_level("INFO", logger="tradebot.data.gettex")
     first = collector(tmp_path, FakeServer())
     first.store.lock()
     server = FakeServer()
     result = collector(tmp_path, server).sync([A], NOW)
-    assert result.error and server.calls == []
+    assert result.error and server.calls == [] and "skipped" in caplog.text
     first.store.unlock()
-    old = time.time() - gettex.LOCK_STALE - 1
-    first.store.lock()
-    os.utime(first.store.lock_path, (old, old))  # left behind by a crashed app: taken over
-    collector(tmp_path, server).sync([A], NOW)
-    assert server.calls and not first.store.lock_path.exists()
+    assert not first.store.lock_path.exists()
+
+
+def test_a_lock_left_by_a_gone_process_is_taken_over(tmp_path):
+    store = GettexStore(tmp_path)
+    store.lock_path.write_text("999999999-dead", encoding="utf-8")  # no such process
+    server = FakeServer()
+    c = GettexCollector(store, server, is_enabled=lambda: True, pause=0)
+    c.sync([A], NOW)
+    assert server.calls and not store.lock_path.exists()
+
+
+def test_a_hung_apps_lock_is_taken_over_and_never_released_by_the_old_holder(tmp_path):
+    old = GettexStore(tmp_path)
+    old.lock()
+    stale = time.time() - gettex.LOCK_STALE - 1
+    os.utime(old.lock_path, (stale, stale))
+    new = GettexStore(tmp_path)
+    new.lock()
+    old.unlock()  # the hung app wakes up: the lock is no longer its own
+    assert new.lock_path.exists()
+    new.unlock()
+    assert not new.lock_path.exists()
 
 
 def test_files_older_than_a_day_are_forgotten(tmp_path):
@@ -374,7 +504,7 @@ def test_files_older_than_a_day_are_forgotten(tmp_path):
     c.sync([A], NOW)
     assert FILE in c.store.files()["read"]
     c.sync([A], NOW + pd.Timedelta(days=2))
-    assert FILE not in c.store.files()["read"] and c.store.files()["gone"] == []
+    assert FILE not in c.store.files()["read"] and FILE not in c.store.files()["gone"]
     assert c.store.candles(A, "1m") is not None  # the candles stay
 
 
@@ -391,15 +521,18 @@ def test_the_downloaded_file_is_streamed(tmp_path):
     other = [f"XX{rng.randrange(10**10):010d},09:50:00,EUR,{rng.random():.6f},1"
              for _ in range(60000)]
     body = gz([f"{A},09:50:00,EUR,10,1", *other])
+    server = FakeServer()
+    server.raw[FILE] = body
+    real = server.__call__
 
     def open_url(url):
-        if FILE not in url:
-            raise FileMissingError(url)
-        return nullcontext(Stream(body))
+        out = real(url)
+        return nullcontext(Stream(body)) if FILE in url else out
 
     c = GettexCollector(GettexStore(tmp_path), open_url, is_enabled=lambda: True, pause=0)
     c.sync([A], NOW)
     assert reads and -1 not in reads and max(reads) < len(body)
+    assert c.store.candles(A, "1m")["close"].tolist() == [10.0]
 
 
 # -- the store --------------------------------------------------------------------------------
@@ -407,6 +540,15 @@ def test_the_store_lives_in_the_data_folder_not_the_cache(tmp_path, monkeypatch)
     monkeypatch.setenv("TRADEBOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
     assert GettexStore().folder == tmp_path / "data" / "gettex"
+
+
+def test_the_tests_never_touch_the_real_data_folder():
+    from tradebot.config import os_data_dir
+
+    home = os.path.expanduser("~")
+    assert not str(os_data_dir()).startswith(os.path.join(home, ".local"))
+    assert not os.environ["XDG_DATA_HOME"].startswith(os.path.join(home, ".local"))
+    assert not str(GettexStore().folder).startswith(home + os.sep + ".")
 
 
 def test_an_unreadable_series_is_moved_aside_not_deleted(tmp_path):
@@ -425,15 +567,18 @@ def test_the_interest_is_remembered_for_the_next_start(tmp_path):
 
 # -- downloading ------------------------------------------------------------------------------
 class Response:
-    def __init__(self, status):
+    def __init__(self, status, headers=None):
         self.status_code, self.raw, self.closed = status, io.BytesIO(b"gz"), False
+        self.headers = headers or {}
 
     def close(self):
         self.closed = True
 
 
 @pytest.mark.parametrize("status, error", [(200, None), (404, FileMissingError),
-                                           (403, FileRejectedError), (503, ServerError)])
+                                           (410, FileRejectedError), (503, ServerError),
+                                           (429, BackOffError), (403, BackOffError),
+                                           (401, BackOffError)])
 def test_a_download_is_a_streamed_get_naming_the_app(monkeypatch, status, error):
     import requests
 
@@ -450,6 +595,25 @@ def test_a_download_is_a_streamed_get_naming_the_app(monkeypatch, status, error)
     ((_, kw),) = asked
     assert kw["stream"] is True and kw["headers"]["User-Agent"] == USER_AGENT and kw["timeout"]
     assert response.closed
+
+
+@pytest.mark.parametrize("header, wait", [
+    (None, gettex.THROTTLED), ("120", pd.Timedelta(minutes=2)), ("5", pd.Timedelta(minutes=1)),
+    ("999999", pd.Timedelta(days=1)), ("soon", gettex.THROTTLED)])
+def test_a_429_waits_as_long_as_the_server_asks(monkeypatch, header, wait):
+    import requests
+
+    response = Response(429, {"Retry-After": header} if header else {})
+    monkeypatch.setattr(requests, "get", lambda url, **kw: response)
+    with pytest.raises(BackOffError) as err:
+        gettex._open_url("https://example.invalid/f.csv.gz")
+    assert err.value.wait == wait
+
+
+def test_a_429_with_a_date_waits_until_then():
+    later = pd.Timestamp.now(tz="UTC") + pd.Timedelta(minutes=10)
+    wait = gettex.retry_after(later.strftime("%a, %d %b %Y %H:%M:%S GMT"), gettex.THROTTLED)
+    assert pd.Timedelta(minutes=9) < wait <= pd.Timedelta(minutes=10)
 
 
 # -- provider and fallback --------------------------------------------------------------------
@@ -562,6 +726,66 @@ def test_cached_gettex_candles_are_not_shown_as_offline(tmp_path):
     assert engine.peek(A, "1d").attrs["last_source"] == "gettex"
 
 
+class Down(Daily):
+    """EODHD, down."""
+
+    def fetch(self, symbol, timeframe, start, end):
+        raise DataUnavailable("HTTP 503")
+
+
+def offline_after(tmp_path, *now) -> bool:
+    """Fills the disk cache with EODHD's days and gettex's newer ones from 25 Feb, then asks from
+    21 Feb (a new engine, so from the disk: the providers are asked for the days before the cached
+    ones and after them) with the providers ``now`` and says whether that is offline."""
+    from tradebot.data.cache import DiskCache
+
+    disk, store = DiskCache(tmp_path / "cache"), store_with_candles(tmp_path)
+    first = MarketDataEngine([Daily(), GettexProvider(store, lambda: True)], disk=disk)
+    assert not first.get_ohlc(A, "1d", start=ts("2026-02-25"), end=ts("2026-03-11")).attrs.get(
+        "offline")
+    providers = [GettexProvider(store, lambda: True) if p == "gettex" else p for p in now]
+    df = MarketDataEngine(providers, disk=disk).get_ohlc(A, "1d", start=ts("2026-02-21"),
+                                                         end=ts("2026-03-11"))
+    assert df["close"].iloc[-1] == 11.0
+    return bool(df.attrs.get("offline"))
+
+
+def test_a_mixed_answer_is_not_offline(tmp_path):
+    """Yahoo fails, EODHD answers, gettex answers up to the last candle: live, not offline."""
+    assert not offline_after(tmp_path, Failing(), Daily(), "gettex")
+
+
+def test_a_last_candle_only_from_the_cache_is_offline(tmp_path):
+    """EODHD answers its older days, but the newest candle shown is the cached gettex one."""
+    assert offline_after(tmp_path, Failing(), Daily())
+
+
+def test_eodhd_down_and_only_an_old_gettex_candle_is_offline(tmp_path):
+    assert offline_after(tmp_path, Down())
+
+
+def test_new_trades_forget_ratios_with_their_isin_as_a_leg(tmp_path):
+    engine = MarketDataEngine([], disk=None)
+    engine._cache.update({(f"{A}:SAP.DE", "1d", 1, 2): "a", ("BTC/EUR", "1d", 1, 2): "b",
+                          (B, "1d", 1, 2): "c"})
+    engine.clear_memory({A})
+    assert sorted(engine._cache) == [("BTC/EUR", "1d", 1, 2), (B, "1d", 1, 2)]
+
+
+def test_peek_reads_a_cached_series_once(tmp_path, monkeypatch):
+    from tradebot.data import cache
+    from tradebot.data.cache import DiskCache
+
+    disk = DiskCache(tmp_path / "cache")
+    engine = gettex_engine(tmp_path, Failing(), disk=disk)
+    engine.get_ohlc(A, "1d", start=ts("2026-03-01"), end=ts("2026-03-11"))
+    opened = []
+    real = cache.np.load
+    monkeypatch.setattr(cache.np, "load", lambda *a, **kw: opened.append(a[0]) or real(*a, **kw))
+    assert engine.peek(A, "1d").attrs["last_source"] == "gettex"
+    assert len(opened) == 1
+
+
 def test_new_trades_forget_only_their_isins_in_memory(tmp_path):
     engine = MarketDataEngine([], disk=None)
     engine._cache.update({(A, "1d", 1, 2): "a", ("AAPL", "1d", 1, 2): "b"})
@@ -578,35 +802,105 @@ def test_default_providers_put_gettex_after_eodhd():
 
 # -- valuing a holding ------------------------------------------------------------------------
 class Engine:
-    """Daily closes of an ISIN, the last one ``age`` old, from ``source``."""
+    """``latest_price`` answers ``price`` or, with None, raises like the real one with no close
+    in the last ten days; ``peek`` (disk only) says the last candle came from ``source``."""
 
-    def __init__(self, age_days: int, source: str):
-        self.age, self.source = pd.Timedelta(days=age_days), source
+    def __init__(self, price: float | None, source: str = "eodhd"):
+        self.price, self.source, self.calls = price, source, []
 
-    def get_ohlc(self, symbol, timeframe, start=None, **kw):
-        last = pd.Timestamp.now(tz="UTC").normalize() - self.age
-        df = pd.DataFrame({"close": [9.0, 12.5]}, index=[last - pd.Timedelta(days=20), last])
+    def latest_price(self, symbol):
+        self.calls.append(("latest_price", symbol))
+        if self.price is None:
+            raise DataUnavailable(f"{symbol}: no close in the last ten days")
+        return self.price
+
+    def peek(self, symbol, timeframe="1d", bars=None, **kw):
+        df = pd.DataFrame({"close": [self.price]}, index=[pd.Timestamp("2026-03-09", tz="UTC")])
         df.attrs["last_source"] = self.source
         return df
 
-    def latest_price(self, symbol):
-        raise AssertionError("an ISIN is priced from its candles")
+    def get_ohlc(self, *a, **kw):
+        raise AssertionError("valuing asks no provider beyond latest_price")
 
 
-def test_a_holding_takes_its_last_gettex_trade_with_its_day():
+def gettex_on(monkeypatch):
+    monkeypatch.setattr(gettex, "enabled", lambda: True)
+
+
+def stored_trade(days_ago: int, price: float = 12.5) -> pd.Timestamp:
+    """One gettex trade of A ``days_ago`` days ago at noon, in the (per-test) data folder."""
+    when = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=days_ago) \
+        + pd.Timedelta(hours=12)
+    GettexStore().add_file(A, Slot(when + pd.Timedelta(minutes=15), "mund"),
+                           minute_candles([Trade(A, when, price, 1)])[A])
+    return when
+
+
+def test_with_gettex_off_a_holding_is_valued_as_before():
     from tradebot.portfolio_account import latest_price
 
-    notes = {}
-    assert latest_price(Engine(12, "gettex"), A, notes) == 12.5
-    day = (pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=12)).tz_convert(
-        "Europe/Berlin")
+    stored_trade(30)  # even with old trades stored
+    engine, notes = Engine(None), {}
+    with pytest.raises(DataUnavailable):
+        latest_price(engine, A, notes)
+    assert engine.calls == [("latest_price", A)] and notes == {}
+    engine = Engine(7.0, "gettex")
+    assert latest_price(engine, A, notes) == 7.0
+    assert engine.calls == [("latest_price", A)] and notes == {}
+
+
+def test_a_holding_without_a_recent_close_takes_its_last_gettex_trade(monkeypatch):
+    from tradebot.portfolio_account import latest_price
+
+    gettex_on(monkeypatch)
+    when = stored_trade(30)
+    engine, notes = Engine(None), {}
+    assert latest_price(engine, A, notes) == 12.5
+    assert engine.calls == [("latest_price", A)]  # the store is read directly, nothing re-asked
+    day = when.tz_convert("Europe/Berlin")
     assert notes == {A: f"gettex, 15 min delayed, last trade {day:%Y-%m-%d}"}
 
 
-def test_other_sources_keep_the_ten_days():
+def test_a_gettex_trade_older_than_the_lookback_is_not_used(monkeypatch):
+    from tradebot.portfolio_account import GETTEX_LOOKBACK, latest_price
+
+    gettex_on(monkeypatch)
+    stored_trade(GETTEX_LOOKBACK.days + 2)
+    with pytest.raises(DataUnavailable):
+        latest_price(Engine(None), A, {})
+    stored_trade(GETTEX_LOOKBACK.days - 2, price=4.0)
+    assert latest_price(Engine(None), A, {}) == 4.0
+
+
+def test_a_recent_price_is_noted_only_when_it_came_from_gettex(monkeypatch):
     from tradebot.portfolio_account import latest_price
 
+    gettex_on(monkeypatch)
     notes = {}
-    assert latest_price(Engine(2, "eodhd"), A, notes) == 12.5 and notes == {}
+    assert latest_price(Engine(7.0, "eodhd"), A, notes) == 7.0 and notes == {}
+    assert latest_price(Engine(7.0, "gettex"), A, notes) == 7.0
+    assert notes == {A: "gettex, 15 min delayed, last trade 2026-03-09"}
+
+
+def test_a_ticker_never_falls_back_to_gettex(monkeypatch):
+    from tradebot.portfolio_account import latest_price
+
+    gettex_on(monkeypatch)
     with pytest.raises(DataUnavailable):
-        latest_price(Engine(12, "eodhd"), A, notes)
+        latest_price(Engine(None), "AAPL", {})
+
+
+def test_the_valued_portfolio_carries_the_price_notes(monkeypatch):
+    from tradebot.core.models import Position
+    from tradebot.portfolio import DividendInfo
+    from tradebot.portfolio_account import value_holdings
+    from tradebot.portfolio_prices import PriceRules
+
+    gettex_on(monkeypatch)
+    stored_trade(30)
+    rules = PriceRules(currency_of=lambda s: "EUR", base="EUR")
+    pf = value_holdings({"scalable": [Position(A, 2, 10.0)]}, Engine(None), rules,
+                        describe=lambda s: ("", ""), dividends=lambda s: DividendInfo(0.0, 0.0))
+    assert pf.holdings[0].price == 12.5
+    assert list(pf.price_notes) == [A]
+    assert pf.price_notes[A].startswith("gettex, 15 min delayed, last trade ")

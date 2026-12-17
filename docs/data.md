@@ -36,9 +36,10 @@ Providers are tried in this order, and the first that has the data wins:
    folder's `gettex/` (`~/.local/share/tradebot/gettex` on Linux, `TRADEBOT_DATA_DIR` to move it), not in
    the cache: the files can't be fetched again after a day. There is no older history: it grows from the
    day you switch it on. Only trades count, so a security has a price only on the days it traded on
-   gettex; the holdings then show its last gettex trade, with the day, for up to 400 days. Prices from it
-   are labelled "gettex, 15 min delayed" (the chart's status line, the watchlist, the portfolio's status
-   line). gettex's conditions (https://www.gettex.de/en/trading/delayed-data/) allow only a natural
+   gettex. A holding with no close from any source in the last ten days is valued at its last gettex
+   trade, with the day, for up to 400 days. Prices from it are labelled "gettex, 15 min delayed" (the
+   chart's status line, the watchlist, the holdings table with the day under the name, the Analytics
+   price notes and the CLI's `portfolio`, `dividends` and `analytics`). gettex's conditions (https://www.gettex.de/en/trading/delayed-data/) allow only a natural
    person's private use and forbid passing the data on; downloading a file confirms them.
    Open question: each file also has thousands of rows with quantity 0, about one per instrument, mostly
    at the end of the slot and in many currencies, at prices near the trades. What they are isn't known,

@@ -13,6 +13,14 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 # 80 columns. Drop them before anything imports the CLI.
 for _var in ("COLUMNS", "LINES"):
     os.environ.pop(_var, None)
+# The data folder (gettex delayed trades, #382) lives outside the config folder; no test may read
+# or write the user's own. Set for the whole session here (before tradebot is imported) and per
+# test below.
+import tempfile  # noqa: E402
+
+_DATA = tempfile.mkdtemp(prefix="tradebot-test-data-")
+os.environ["TRADEBOT_DATA_DIR"] = os.path.join(_DATA, "tradebot")
+os.environ["XDG_DATA_HOME"] = _DATA
 
 import numpy as np
 import pandas as pd
@@ -67,10 +75,14 @@ def _no_wikidata_in_tests(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_gettex_downloads(monkeypatch):
+def _no_gettex_downloads(monkeypatch, tmp_path_factory):
     """The gettex delayed data (#382) is off in every test, whatever the user's own config says:
-    no test downloads real gettex files. Tests of it pass their own switch and a fake server."""
+    no test downloads real gettex files. Tests of it pass their own switch and a fake server.
+    Each test also gets its own empty data folder, so stored trades never leak between tests."""
     monkeypatch.setattr("tradebot.data.gettex.enabled", lambda: False)
+    data = tmp_path_factory.mktemp("data")
+    monkeypatch.setenv("TRADEBOT_DATA_DIR", str(data / "tradebot"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
 
 
 def _flush_deferred_deletes(module):

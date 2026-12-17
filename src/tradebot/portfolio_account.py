@@ -175,23 +175,36 @@ GETTEX_LOOKBACK = pd.Timedelta(days=400)
 
 
 def latest_price(engine, sym: str, notes: dict[str, str]) -> float:
-    """``engine.latest_price``: the last close of the last ten days. A security known only by ISIN
-    may instead take a gettex trade (they trade on few days) up to :data:`GETTEX_LOOKBACK` old,
-    noted with gettex's name and the day."""
+    """``engine.latest_price``: the last close of the last ten days. When there is none, a security
+    known only by ISIN may take its last gettex trade (they trade on few days) up to
+    :data:`GETTEX_LOOKBACK` old, if gettex is switched on; read from the gettex store only, no other
+    provider is asked again. A gettex price is noted in ``notes`` with gettex's name and the day."""
     from tradebot.data import gettex
     from tradebot.data.providers import DataUnavailable
 
-    if not gettex.is_isin(sym):
-        return engine.latest_price(sym)
-    now = pd.Timestamp.now(tz="UTC")
-    df = engine.get_ohlc(sym, "1d", start=now - GETTEX_LOOKBACK)
-    last = df.index[-1]
-    gettex_close = df.attrs.get("last_source") == gettex.SOURCE
-    if now - last > pd.Timedelta(days=10) and not gettex_close:
-        raise DataUnavailable(f"no close of {sym} in the last ten days")
-    if gettex_close:
-        notes[sym] = f"{gettex.LABEL}, last trade {last.tz_convert(gettex.TIME_ZONE):%Y-%m-%d}"
-    return float(df["close"].iloc[-1])
+    gettex_on = gettex.is_isin(sym) and gettex.enabled()
+    try:
+        price = engine.latest_price(sym)
+    except DataUnavailable:
+        if not gettex_on:
+            raise
+        days = gettex.GettexStore().candles(sym, "1d")
+        now = pd.Timestamp.now(tz="UTC")
+        if days is None or days.empty or now - days.index[-1] > GETTEX_LOOKBACK:
+            raise
+        notes[sym] = _gettex_note(days.index[-1])
+        return float(days["close"].iloc[-1])
+    if gettex_on:  # the fallback chain may have answered with gettex: say so (disk only)
+        cached = engine.peek(sym, "1d", bars=1) if hasattr(engine, "peek") else None
+        if cached is not None and cached.attrs.get("last_source") == gettex.SOURCE:
+            notes[sym] = _gettex_note(cached.index[-1])
+    return price
+
+
+def _gettex_note(day: pd.Timestamp) -> str:
+    from tradebot.data import gettex
+
+    return f"{gettex.LABEL}, last trade {day.tz_convert(gettex.TIME_ZONE):%Y-%m-%d}"
 
 
 def realisations_in(rules: PriceRules, sales: list | None, currency: str = BASE_BOOKED

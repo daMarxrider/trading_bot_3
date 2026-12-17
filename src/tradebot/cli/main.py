@@ -2024,7 +2024,14 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     console.print(t)
     console.print(f"total [bold]{pf.total_value:,.2f}[/] · income/yr {pf.annual_income:,.2f} · "
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_price_notes(pf)
     _print_total_return(broker, engine, pf)
+
+
+def _print_price_notes(pf) -> None:
+    """A price that needs its source and day said, e.g. a weeks-old gettex trade (#382)."""
+    for sym, note in sorted(pf.price_notes.items()):
+        console.print(f"[dim]{escape(sym)}: {escape(note)}[/]")
 
 
 def _print_total_return(brokers: list[str], engine, pf) -> None:
@@ -2109,6 +2116,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     console.print(f"income/yr [bold]{pf.annual_income:,.2f} {pf.currency}[/] · "
                   f"yield {pct(pf.current_yield)} · "
                   f"trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_price_notes(pf)
 
     received = []
     for name in broker:

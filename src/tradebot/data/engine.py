@@ -102,28 +102,29 @@ class MarketDataEngine:
 
     def clear_memory(self, symbols=None) -> None:
         """Forget the candles held in memory, e.g. after the disk cache was cleared; ``symbols``:
-        only theirs (new gettex trades came in, #382)."""
+        only theirs and the pairs they are a leg of (new gettex trades came in, #382)."""
         if self._cache is None:
             return
         if symbols is None:
             self._cache.clear()
             return
-        for key in [k for k in self._cache if k[0] in set(symbols)]:
-            del self._cache[key]
+        wanted = set(symbols)
+        for key in list(self._cache):  # a copy: worker threads add entries meanwhile
+            if key[0] in wanted or wanted & set(split_pair(key[0]) or ()):
+                self._cache.pop(key, None)
 
     def peek(self, symbol: str, timeframe: str = "1d", start=None, end=None, bars: int | None = None) -> pd.DataFrame | None:
         """What the disk cache has for a request, without any network: for showing a chart right away."""
-        stored = self.disk.load(symbol, timeframe) if self.disk else None
+        stored = self.disk.load_with_origin(symbol, timeframe) if self.disk else None
         if stored is None:
             return None
-        df = stored[0]
+        df, _, origin = stored
         if end is not None:
             df = df[df.index < _utc(end)]
         df = df[df.index >= _utc(start)] if start is not None else df.iloc[-(bars or 500):]
         if df.empty:
             return None
         df = df.copy()
-        origin = self.disk.origin(symbol, timeframe, stored[0])
         df.attrs["last_source"] = _last_source(origin, df.index)
         return df
 
@@ -190,8 +191,10 @@ class MarketDataEngine:
             self._store(symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors)
             if not errors and end - result.index[-1] <= _slack(step):
                 self._refreshed[symbol, timeframe] = time.monotonic()
-        # a provider that answered (gettex for an ISIN Yahoo doesn't know, #382): not offline
-        offline = bool(errors and cached is not None and not fetched)
+        # offline: a provider failed and the newest candle is a cached one. A provider failing
+        # while another answered for the newest candle (Yahoo and an ISIN gettex has, #382) isn't.
+        offline = bool(errors and cached is not None
+                       and (fetch.newest is None or result.index[-1] > fetch.newest))
         result = _tagged(result, origin, fetch.disagree, offline)
         if self._cache is not None and not errors:
             self._cache[key] = result
@@ -259,7 +262,7 @@ class MarketDataEngine:
                 refresh_from = cached.index[-2]
         fetch_from = max(start, listed) if listed is not None else start
         errors: list[str] = []
-        fetched = False
+        newest = None  # the newest candle a provider answered with
         for provider in self.providers:
             if not provider.supports(asset_class, timeframe):
                 continue
@@ -291,7 +294,7 @@ class MarketDataEngine:
                     break
                 part = part[(part.index >= start) & (part.index < end)]
                 if not part.empty:
-                    fetched = True
+                    newest = part.index[-1] if newest is None else max(newest, part.index[-1])
                     if neighbour is not None and neighbour != provider.name:
                         gap = _difference(result, part)
                         if gap is not None and gap > DISAGREE:
@@ -301,7 +304,7 @@ class MarketDataEngine:
                     # earlier providers win on overlapping bars
                     result = part if result is None else result.combine_first(part)
                     origin = _merge_origin(origin, pd.Series(provider.name, index=part.index), result.index)
-        return _Fetched(result, errors, fetched, origin, disagree)
+        return _Fetched(result, errors, newest, origin, disagree)
 
     def _store(self, symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors):
         """Merge new candles into the cached series. The series stays one contiguous run: new candles that
@@ -350,9 +353,14 @@ class MarketDataEngine:
 class _Fetched(NamedTuple):
     candles: pd.DataFrame | None
     errors: list[str]
-    fetched: bool  #: whether any provider answered with candles
+    newest: pd.Timestamp | None  #: the newest candle a provider answered with (None: none answered)
     origin: pd.Series | None  #: the provider of each candle ("" where unknown: cached by an older version)
     disagree: list[tuple[str, str, float]]  #: (provider, the other provider, median difference of the closes)
+
+    @property
+    def fetched(self) -> bool:
+        """Whether any provider answered with candles."""
+        return self.newest is not None
 
 
 def _tagged(df: pd.DataFrame, origin: pd.Series | None, disagree, offline: bool) -> pd.DataFrame:

@@ -389,6 +389,11 @@ def _in_base_close(rules, sym: str, close: pd.Series | None) -> pd.Series | None
     return close if rules is None else rules.plain(sym, close)
 
 
+def _joined(*notes: dict[str, str]) -> dict[str, str]:
+    """The notes per symbol of every dict in ``notes``, joined with "; "."""
+    return {s: "; ".join(filter(None, (n.get(s) for n in notes))) for s in set().union(*notes)}
+
+
 def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets: dict[str, float] | None = None,
             tolerance: float = 0.0, period: str = "all", moves: list[dict] | None = None,
             cash: list[dict] | None = None, rules=None) -> dict:
@@ -451,8 +456,9 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
 
             out["quality"] = check_prices(fills, closes, history.index[-1],
                                           base=getattr(rules, "base", "EUR"))
-    notes = dict(rules.notes) if rules else {}
-    out["price_notes"] = {s: "; ".join(filter(None, [notes.get(s), rebased.get(s)])) for s in notes.keys() | rebased.keys()}
+    # how prices were made, and how a holding was valued (e.g. a gettex trade, #382)
+    out["price_notes"] = _joined(dict(rules.notes) if rules else {}, rebased,
+                                 getattr(summary, "price_notes", {}))
     held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
     hc = {s: c for s in held if (c := close(s)) is not None}
     if len(hc) >= 2:

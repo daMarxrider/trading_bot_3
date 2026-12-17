@@ -98,6 +98,12 @@ class DiskCache:
     def load(self, symbol: str, timeframe: str) -> tuple[pd.DataFrame, pd.Timestamp | None] | None:
         """``(candles, listed)`` or None. ``listed``: no data exists before it (the listing date or the
         providers' history limit), so there's no point asking for older candles."""
+        stored = self.load_with_origin(symbol, timeframe)
+        return stored[:2] if stored is not None else None
+
+    def load_with_origin(self, symbol: str, timeframe: str
+                         ) -> tuple[pd.DataFrame, pd.Timestamp | None, pd.Series | None] | None:
+        """:meth:`load` and :meth:`origin` from one read of the file."""
         path = self.path(symbol, timeframe)
         if not path.is_file():
             return None
@@ -107,6 +113,7 @@ class DiskCache:
                 index = pd.DatetimeIndex(data["time"].astype(f"datetime64[{unit}]")).tz_localize("UTC")
                 df = pd.DataFrame({c: data[c] for c in COLUMNS if c in data.files}, index=index)
                 listed = int(data["listed"]) if "listed" in data.files else -1
+                origin = _origin(data, df)
             os.utime(path)  # last use, for the cleanup
         except Exception as exc:  # corrupt or from an incompatible version: fetch again
             if self.strict:
@@ -114,21 +121,16 @@ class DiskCache:
             log.info("dropping unreadable cache file %s: %s", path, exc)
             path.unlink(missing_ok=True)
             return None
-        return df, (pd.Timestamp(listed, tz="UTC") if listed >= 0 else None)
+        return df, (pd.Timestamp(listed, tz="UTC") if listed >= 0 else None), origin
 
     def origin(self, symbol: str, timeframe: str, df: pd.DataFrame) -> pd.Series | None:
         """The provider of each candle of ``df`` (as :meth:`load` returned it), "" where unknown; None for a
         file written before sources were kept (#273)."""
         try:
             with np.load(self.path(symbol, timeframe), allow_pickle=False) as data:
-                if "source" not in data.files:
-                    return None
-                names, codes = data["sources"], data["source"]
+                return _origin(data, df)
         except Exception:
             return None
-        if len(codes) != len(df):
-            return None
-        return pd.Series(np.asarray(names, dtype=object)[codes], index=df.index, dtype=object)
 
     def save(self, symbol: str, timeframe: str, df: pd.DataFrame, listed: pd.Timestamp | None = None,
              origin: pd.Series | None = None) -> None:
@@ -151,6 +153,8 @@ class DiskCache:
                 np.savez(fh, **arrays)
             tmp.replace(path)  # atomic: readers see the old or the new file, never half of one
         except OSError as exc:
+            if self.strict:  # data that can't be fetched again: the caller must know
+                raise
             log.info("could not write cache file %s: %s", path, exc)
 
     def delete(self, symbol: str, timeframe: str) -> None:
@@ -222,6 +226,16 @@ class DiskCache:
         if deleted:
             log.info("cache cleanup deleted %d files", deleted)
         return deleted
+
+
+def _origin(data, df: pd.DataFrame) -> pd.Series | None:
+    """Each candle's provider from an open cache file ("" where unknown); None when not kept."""
+    if "source" not in data.files:
+        return None
+    names, codes = data["sources"], data["source"]
+    if len(codes) != len(df):
+        return None
+    return pd.Series(np.asarray(names, dtype=object)[codes], index=df.index, dtype=object)
 
 
 def _size(path: Path) -> int:
