@@ -222,7 +222,7 @@ BUILTIN: dict[str, Theme] = {
     "phosphor": Theme(
         name="Green Phosphor", bg="#030703", panel="#071107", panel_border="#14361a",
         text="#b6ffc0", muted="#5fb36c", accent="#39ff6a", up="#39ff6a", down="#ff3d6e",
-        grid="rgba(57, 255, 106, 0.09)", input_bg="#0a180b", selection="#0c2e13", radius=1,
+        grid="rgba(57, 255, 106, 0.09)", input_bg="#0a180b", selection="#0a2610", radius=1,
         radius_sm=1, font=MONO, num_font="IBM Plex Mono", accent_ink="#030703", rail="#071107",
         menu="#061006", warn="#e8d44d", live="#b3002d", edge="glitch", edge_ink="#39ff6a",
         qss=TERMINAL_QSS, nav_ink="#061006", font_px=12,

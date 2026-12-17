@@ -654,7 +654,7 @@ def _pairs(t) -> dict[str, tuple[QColor, QColor, float]]:
 
 #: the themes held to :func:`test_figures_and_notes_read_on_every_ground` (#391); the older ones
 #: miss it on their selected rows and are not changed here
-READ_ON_EVERY_GROUND = ("extra", "gazette")
+READ_ON_EVERY_GROUND = ("extra", "gazette", "phosphor", "neon")
 
 
 @pytest.mark.parametrize("key", READ_ON_EVERY_GROUND)
