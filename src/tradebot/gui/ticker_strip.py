@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""The Liquid theme's ticker strip (#373): the first symbols of the shown watchlist as small
-glass lenses over the chart page. A lens swells and tints up or down when its price moves.
+"""The ticker strip (#373): the first symbols of the shown watchlist as pills over the charts, in
+every theme. In Liquid they float as small glass lenses that swell and tint up or down when a
+price moves; elsewhere the price takes the colour for a moment.
 
 The prices are the watchlist's: the strip asks it to load the quotes of its own symbols (more
 often than the list itself does, while the strip is on screen) and follows its ``quoted`` signal.
