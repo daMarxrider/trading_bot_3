@@ -13,6 +13,17 @@
             "justMyCode": true
         },
         {
+            // installs what pyproject.toml asks for first (keeping extras you added, such as gpu)
+            "name": "GUI (sync first)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tradebot.gui.app",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": true,
+            "preLaunchTask": "uv sync (gui + dev)"
+        },
+        {
             "name": "GUI (step into libraries)",
             "type": "debugpy",
             "request": "launch",

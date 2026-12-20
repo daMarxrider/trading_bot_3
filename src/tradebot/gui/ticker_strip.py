@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""The Liquid theme's ticker strip (#373): the first symbols of the shown watchlist as small
-glass lenses over the chart page. A lens swells and tints up or down when its price moves.
+"""The ticker strip (#373): the first symbols of the shown watchlist as pills over the charts, in
+every theme. In Liquid they float as small glass lenses that swell and tint up or down when a
+price moves; elsewhere the price takes the colour for a moment.
 
 The prices are the watchlist's: the strip asks it to load the quotes of its own symbols (more
 often than the list itself does, while the strip is on screen) and follows its ``quoted`` signal.
@@ -9,7 +10,7 @@ often than the list itself does, while the strip is on screen) and follows its `
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
@@ -100,6 +101,8 @@ class TickerStrip(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(PILL_GAP)
+        # the strip never widens the window: it shows as many pills as its width holds (count())
+        lay.setSizeConstraint(QHBoxLayout.SizeConstraint.SetNoConstraint)
         for pill in self.pills:
             pill.clicked.connect(self.open_symbol)
             lay.addWidget(pill, 1)
@@ -109,6 +112,9 @@ class TickerStrip(QWidget):
         watchlists.selector.currentTextChanged.connect(lambda _: self.fill())
         themes.changed.connect(lambda _: self.fill())
         self.fill()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(PILL_WIDTH, super().minimumSizeHint().height())
 
     def count(self) -> int:
         """How many pills fit the strip's width."""

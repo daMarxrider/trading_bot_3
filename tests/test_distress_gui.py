@@ -51,8 +51,9 @@ def test_no_side_folds_back_over_a_corner(style):
 
 @pytest.mark.parametrize("key", [k for k, t in BUILTIN.items() if t.edge])
 def test_a_sheet_carries_its_styles_marks(app, key):
-    """Creases, cracks, stains: well inside the outline a good share of the sheet differs from
-    the plain paper (grain alone never does), and most of it stays paper to read on."""
+    """Halftone, cracks, scanlines, noise: well inside the outline a good share of the sheet
+    differs from the plain paper, and most of it stays paper to read on. 16 levels: Neon's noise
+    (its only mark since the crosses went, #391) is fainter than the others' marks."""
     t = BUILTIN[key]
     image = distress.sheet(distress.look(t), "menu", (240, 180), 1.0)
     paper = QColor(t.menu)
@@ -62,7 +63,7 @@ def test_a_sheet_carries_its_styles_marks(app, key):
             c = image.pixelColor(x, y)
             total += 1
             marked += max(abs(c.red() - paper.red()), abs(c.green() - paper.green()),
-                          abs(c.blue() - paper.blue())) > 24
+                          abs(c.blue() - paper.blue())) > 16
     assert 0.002 < marked / total < 0.6, f"{marked / total:.2%} of the sheet is marked"
 
 

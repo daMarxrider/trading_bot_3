@@ -154,15 +154,17 @@ class SettingsDialog(QDialog):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(0, 0, 4, 0)
+        from tradebot.gui.theme_picker import ThemePicker
+
         box = QGroupBox("Theme")
-        form = QFormLayout(box)
-        self.theme_box = QComboBox()
-        for key, theme in self.themes.themes.items():
-            self.theme_box.addItem(theme.name, key)
-        self.theme_box.setCurrentIndex(max(self.theme_box.findData(theme_key), 0))
-        self.theme_box.currentIndexChanged.connect(lambda _: self.theme_chosen.emit(self.theme_box.currentData()))
-        form.addRow("Theme", self.theme_box)
+        col = QVBoxLayout(box)
+        # grouped cards with previews, as on Android (#391)
+        self.theme_box = ThemePicker(self.themes, theme_key)
+        self.theme_box.chosen.connect(self.theme_chosen)
+        col.addWidget(self.theme_box)
+        form = QFormLayout()
         form.addRow("Glass motion", self._glass_motion_box())
+        col.addLayout(form)
         lay.addWidget(box)
         lay.addWidget(self._rendering_box())
         lay.addStretch()
@@ -195,9 +197,8 @@ class SettingsDialog(QDialog):
         size_row = QFormLayout()
         size_row.addRow("Interface size", self._ui_scale_box())
         lay.addLayout(size_row)
-        lay.addWidget(QLabel("Auto fits the interface to your monitor's pixel density on Linux, so "
-                             "a 4K monitor left at scale 1 doesn't make it tiny; Windows and macOS "
-                             "scale it themselves. A percentage enlarges the system's size. Applies "
+        lay.addWidget(QLabel("100 % is the size your desktop reports. Change it here to make "
+                             "tradebot larger or smaller without touching other apps. Applies "
                              "after a restart.", objectName="Muted", wordWrap=True))
         self.gpu_box = QCheckBox("GPU rendering (experimental)")
         self.gpu_box.setChecked(bool(load_config().get("gpu_rendering", False)))
@@ -208,23 +209,22 @@ class SettingsDialog(QDialog):
                              objectName="Muted", wordWrap=True))
         return box
 
-    def _ui_scale_box(self) -> QComboBox:
+    def _ui_scale_box(self) -> QSpinBox:
         from tradebot.gui import ui_scale
 
-        box = self.ui_scale_box = QComboBox()
-        for key, text in ui_scale.CHOICES:
-            box.addItem(text, key)
-        saved = str(load_config().get(ui_scale.CONFIG_KEY, ui_scale.DEFAULT)).strip().lower()
-        box.setCurrentIndex(max(box.findData(saved), 0))
-        box.currentIndexChanged.connect(lambda _: self._save_ui_scale(box.currentData()))
+        box = self.ui_scale_box = QSpinBox(minimum=ui_scale.LIMITS[0], maximum=ui_scale.LIMITS[1],
+                                           singleStep=ui_scale.STEP, suffix=" %")
+        box.setValue(ui_scale.percent(load_config()))
+        box.valueChanged.connect(self._save_ui_scale)
         return box
 
-    def _save_ui_scale(self, value: str):
+    def _save_ui_scale(self, value: int):
         from tradebot.gui import ui_scale
 
-        label = dict(ui_scale.CHOICES)[value]
-        if save_config_value(ui_scale.CONFIG_KEY, value):
-            self.message.emit(f"Interface size {label}: restart tradebot to apply")
+        stored = "system" if value == ui_scale.SYSTEM else str(value)
+        if save_config_value(ui_scale.CONFIG_KEY, stored):
+            size = "the desktop's size" if value == ui_scale.SYSTEM else f"{value} %"
+            self.message.emit(f"Interface size {size}: restart tradebot to apply")
         else:
             self.message.emit(f"Interface size not saved: couldn't write {config_path()}")
 

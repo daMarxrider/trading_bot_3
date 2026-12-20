@@ -45,7 +45,7 @@ import kotlin.random.Random
  * rectangles, in the themes that name an [EdgeStyle].
  *
  * One mechanism, four styles. A style says how deep its edge eats into a popup, how each side's edge runs, how its
- * corners go, and what marks (creases, cracks, scanlines, a HUD's grid) its sheet and the panels' tile carry.
+ * corners go, and what marks (halftone, cracks, scanlines, a HUD's noise) its sheet and the panels' tile carry.
  *
  * - [edgeOutline] is a popup's shape. It is seeded by the style and the kind alone and walked in absolute dp along
  *   each side, so a popup that grows keeps the edge it had and gains more of it.
@@ -74,7 +74,7 @@ enum class EdgeStyle(
     /** Put before a dialog's title (a terminal's prompt). */
     val prompt: String,
 ) {
-    /** Torn newsprint (Extra Edition): a ragged edge, two corners torn away, creases and halftone. */
+    /** Torn newsprint (Extra Edition): a ragged edge, two corners torn away, a patch of halftone. */
     Torn(13f, 3f, 3f, null, false, ""),
 
     /** An old card (Letterpress Gazette): straight sides with chips out of them, cracks, foxing, a cup ring. */
@@ -83,7 +83,7 @@ enum class EdgeStyle(
     /** A CRT (Green Phosphor): chamfered, a corner dropped, bands of rows torn sideways, scanlines. */
     Glitch(10f, 3f, 0f, floatArrayOf(40f, 2f, 3f, 2f, 70f, 3f), true, "> "),
 
-    /** A HUD (Neon Cyberdeck): cut corners, notches, a grid of crosses. */
+    /** A HUD (Neon Cyberdeck): cut corners, notches, noise. */
     Notched(7f, 2.5f, 0f, floatArrayOf(28f, 4f, 5f, 4f, 52f, 6f), true, "// "),
     ;
 
@@ -273,22 +273,6 @@ data class EdgeShape(val style: EdgeStyle, val kind: PopupKind) : Shape {
 /** What a style's marks are drawn on: a [w] x [h] dp sheet in [ink], with the sheet's own seeded random numbers. */
 private class Marks(val w: Float, val h: Float, val rng: Random, val ink: Color, val edge: Color)
 
-private fun DrawScope.fold(a: Offset, b: Offset, ink: Color) {
-    val d = b - a
-    val length = d.getDistance().takeIf { it > 0f } ?: 1f
-    val n = Offset(-d.y / length, d.x / length) * 7f
-    val brush = Brush.linearGradient(
-        0f to ink.copy(alpha = 0f),
-        0.42f to ink.copy(alpha = 55 / 255f),
-        0.5f to ink.copy(alpha = 110 / 255f),
-        0.53f to Color.White.copy(alpha = 170 / 255f),
-        0.65f to Color.White.copy(alpha = 60 / 255f),
-        1f to Color.White.copy(alpha = 0f),
-        start = a - n, end = a + n,
-    )
-    drawPath(Path().apply { moveTo((a - n).x, (a - n).y); lineTo((b - n).x, (b - n).y); lineTo((b + n).x, (b + n).y); lineTo((a + n).x, (a + n).y); close() }, brush)
-}
-
 private fun DrawScope.halftone(m: Marks, centre: Offset, r: Float, alpha: Int) {
     val dots = Path()
     val gap = 5f
@@ -311,17 +295,8 @@ private fun DrawScope.halftone(m: Marks, centre: Offset, r: Float, alpha: Int) {
     drawPath(dots, m.ink.copy(alpha = alpha / 255f))
 }
 
+/** A patch of halftone. No fold lines: drawn across a popup they ran through its rows. */
 private fun DrawScope.creases(m: Marks) {
-    repeat(m.rng.nextInt(3, 6)) {
-        // the ends as shares of the sheet: the folds stretch with it as it resizes
-        val a = if (m.rng.nextFloat() < 0.5f) Offset(m.rng.nextFloat() * m.w, 0f) else Offset(0f, m.rng.nextFloat() * m.h)
-        val b = if (m.rng.nextFloat() < 0.5f) Offset(m.rng.nextFloat() * m.w, m.h) else Offset(m.w, m.rng.nextFloat() * m.h)
-        val mid = (a + b) / 2f + Offset(m.rng.uniform(-12f, 12f), m.rng.uniform(-12f, 12f))
-        // the ends run on past the sheet's edge, so a fold ends under the clip, never squarely on the paper
-        fun past(from: Offset, end: Offset) = (end - from).let { d -> end + d / (d.getDistance().takeIf { it > 0f } ?: 1f) * 16f }
-        fold(past(mid, a), mid, m.ink)
-        fold(mid, past(mid, b), m.ink)
-    }
     halftone(m, Offset(m.rng.nextFloat() * m.w, m.rng.nextFloat() * m.h), max(40f, min(m.w, m.h) * 0.5f), 70)
 }
 
@@ -403,19 +378,8 @@ private fun DrawScope.tears(m: Marks) {
 }
 
 /** A HUD's plot: crosses on a grid and noise. */
+/** A HUD's noise. No grid of crosses: it cluttered the rows of a popup. */
 private fun DrawScope.hud(m: Marks) {
-    val crosses = Path()
-    var x = 16.5f
-    while (x < m.w) {
-        var y = 16.5f
-        while (y < m.h) {
-            crosses.moveTo(x - 2.5f, y); crosses.lineTo(x + 2.5f, y)
-            crosses.moveTo(x, y - 2.5f); crosses.lineTo(x, y + 2.5f)
-            y += 32f
-        }
-        x += 32f
-    }
-    drawPath(crosses, m.edge.copy(alpha = 70 / 255f), style = Stroke(1f))
     noise(m, (m.w * m.h / 900).toInt(), 90)
 }
 
