@@ -8,7 +8,7 @@ Picking a card applies the theme at once.
 from __future__ import annotations
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QRadialGradient
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QRadialGradient
 from PyQt6.QtWidgets import QAbstractButton, QButtonGroup, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from tradebot.gui.theme import GlassBackdrop, Theme, ThemeManager, qcolor
@@ -59,13 +59,16 @@ class ThemeCard(QAbstractButton):
         self.setText(theme.name)
         self.setAccessibleName(theme.name)
         self.setToolTip(TIPS.get(key, f"Your theme {theme.name}."))
-        self.setMinimumWidth(130)
 
     def sizeHint(self) -> QSize:
         return QSize(170, PREVIEW_H + 2 * CARD_PAD + self.fontMetrics().height() + 10)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(130, self.sizeHint().height())
+        """Room for the whole name, bold and ticked (a monospace theme's names run wide)."""
+        bold = QFont(self.font())
+        bold.setWeight(QFont.Weight.DemiBold)
+        name = QFontMetrics(bold).horizontalAdvance(self.theme.name)
+        return QSize(max(130, name + 2 * CARD_PAD + 8 + 17 + 4), self.sizeHint().height())
 
     def paintEvent(self, _event):
         ui, t = self.themes.current, self.theme  # the card's frame in the theme in use

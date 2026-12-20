@@ -10,7 +10,7 @@ often than the list itself does, while the strip is on screen) and follows its `
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
@@ -101,6 +101,8 @@ class TickerStrip(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(PILL_GAP)
+        # the strip never widens the window: it shows as many pills as its width holds (count())
+        lay.setSizeConstraint(QHBoxLayout.SizeConstraint.SetNoConstraint)
         for pill in self.pills:
             pill.clicked.connect(self.open_symbol)
             lay.addWidget(pill, 1)
@@ -110,6 +112,9 @@ class TickerStrip(QWidget):
         watchlists.selector.currentTextChanged.connect(lambda _: self.fill())
         themes.changed.connect(lambda _: self.fill())
         self.fill()
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(PILL_WIDTH, super().minimumSizeHint().height())
 
     def count(self) -> int:
         """How many pills fit the strip's width."""
