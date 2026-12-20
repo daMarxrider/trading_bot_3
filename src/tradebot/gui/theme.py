@@ -96,8 +96,9 @@ class Theme:
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
 INTER = "Inter, 'IBM Plex Sans', 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
-#: a narrow newspaper body face from the system, then the bundled ones
-NARROW = "'Liberation Sans Narrow', 'Nimbus Sans Narrow', 'Arial Narrow', Inter, sans-serif"
+#: a narrow newspaper body face from the system, then the bundled ones: IBM Plex Sans first, as
+#: in the other themes (Inter runs wider and cut text off at 1024x640 where no narrow face is)
+NARROW = "'Liberation Sans Narrow', 'Nimbus Sans Narrow', 'Arial Narrow', 'IBM Plex Sans', Inter, sans-serif"
 #: typewriter figures from the system, then the bundled mono
 TYPEWRITER = "'Nimbus Mono PS', 'Courier Prime', 'Liberation Mono', 'Courier New', 'IBM Plex Mono'"
 #: Anton is bundled (OFL): a heavy condensed headline face, as Impact is on Windows

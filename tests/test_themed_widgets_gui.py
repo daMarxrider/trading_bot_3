@@ -213,7 +213,12 @@ def test_buttons_on_a_plot_are_opaque_and_readable_in_every_state(window):
                 if any(_distance(a, b) > 2 for a, b in zip(over_black, over_white, strict=True)):
                     wrong.append(f"{state}: see-through")
                     continue
-                fill = _median(over_black)
+                # the fill from the button without its label: a label can cover most of the
+                # patch (Georgia, the Gazette's serif on Windows), and its median is no fill
+                text = button.text()
+                button.setText("")
+                fill = _median(_pixels(_render(button, QColor("black")), inner, step=1))
+                button.setText(text)
                 label = max(over_black, key=lambda c: _contrast(c, fill))
                 ratio = _contrast(label, fill)
                 if ratio < 3.0:
@@ -382,19 +387,33 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
     # an item row, plain and then hovered (the current item): the top one in view, so a list
     # that scrolls and a list of one are checked too
     row = view.indexAt(QPoint(1, 1))
-    view.selectionModel().clear()
-    QApplication.processEvents()
-    plain = _composite(popup, QColor("black"))
-    view.setCurrentIndex(row)
-    QApplication.processEvents()
-    hovered = _composite(popup, QColor("black"))
+
+    def shots() -> tuple[QImage, QImage]:
+        view.selectionModel().clear()
+        QApplication.processEvents()
+        plain = _composite(popup, QColor("black"))
+        view.setCurrentIndex(row)
+        QApplication.processEvents()
+        return plain, _composite(popup, QColor("black"))
+
+    plain, hovered = shots()
+    # the same rows without their text, for the ground under it: the text can cover most of a
+    # row's few px (Georgia, the Gazette's serif on Windows), and their median is no ground
+    text = box.itemText(row.row())
+    box.blockSignals(True)
+    try:
+        box.setItemText(row.row(), "")
+        bare = shots()
+    finally:
+        box.setItemText(row.row(), text)
+        box.blockSignals(False)
     rect = view.visualRect(row).translated(at)
     rect = QRect(round(rect.x() * dpr), round(rect.y() * dpr), round(rect.width() * dpr),
                  round(rect.height() * dpr)).intersected(inside).adjusted(2, 2, -2, -2)
     fill = None
-    for what, image in (("item", plain), ("hovered item", hovered)):
+    for what, image, under in (("item", plain, bare[0]), ("hovered item", hovered, bare[1])):
         colours = _pixels(image, rect, step=1)
-        ground = _median(colours)
+        ground = _median(_pixels(under, rect, step=1))
         ink = max(colours, key=lambda c: _contrast(c, ground))
         fill = fill or ground
         if _contrast(ink, ground) < 4.5:

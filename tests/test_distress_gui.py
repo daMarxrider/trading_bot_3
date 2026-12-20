@@ -88,7 +88,7 @@ def test_a_tile_that_cannot_be_written_leaves_the_panels_plain(app, monkeypatch,
 def test_the_tile_is_in_the_users_cache_and_quoted(app, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache dir"))
     qss = stylesheet(BUILTIN["extra"])
-    assert f'url("{tmp_path / "cache dir"}' in qss
+    assert f'url("{(tmp_path / "cache dir").as_posix()}' in qss  # forward slashes on Windows too
 
 
 def test_a_user_theme_with_an_unknown_edge_loads_with_plain_edges(app, tmp_path):
