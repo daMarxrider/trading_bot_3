@@ -11,7 +11,7 @@ class NavigationTest {
         // the mockup's five plus Calendar, the phone's home for the desktop's `tradebot calendar`
         assertEquals(listOf("Chart", "Screener", "Scanner", "Pairs", "News", "Calendar"), NavGroup.Markets.pages.map { it.label })
         assertEquals(listOf("Backtest", "Evolve", "Basket", "Scripts"), NavGroup.Strategies.pages.map { it.label })
-        assertEquals(listOf("Bots", "Portfolio", "Journal"), NavGroup.Account.pages.map { it.label })
+        assertEquals(listOf("Portfolio", "Bots", "Journal"), NavGroup.Account.pages.map { it.label })
     }
 
     @Test
@@ -32,7 +32,7 @@ class NavigationTest {
             .selectGroup(NavGroup.Strategies)
             .selectPage(Page.Evolve)
             .selectGroup(NavGroup.Account)
-        assertEquals(Page.Bots, s.page)
+        assertEquals(Page.Portfolio, s.page) // the Account group opens on Portfolio
         assertEquals(Page.Evolve, s.selectGroup(NavGroup.Strategies).page)
         assertEquals(Page.Pairs, s.selectGroup(NavGroup.Markets).page)
     }
@@ -50,6 +50,14 @@ class NavigationTest {
         val restored = NavSelection.fromInts(s.toInts())
         assertEquals(s.group, restored.group)
         NavGroup.entries.forEach { assertEquals(s.pageOf(it), restored.pageOf(it)) }
+    }
+
+    @Test
+    fun aSelectionSavedBeforePortfolioMovedFirstStillRestoresBots() {
+        // saved by an older version: Account open, its last tab Bots; pages are saved by Page.ordinal (10 = Bots),
+        // so the enum keeps its order and only the Account tab list changed (#384)
+        val restored = NavSelection.fromInts(listOf(NavGroup.Account.ordinal, 0, 6, 10))
+        assertEquals(Page.Bots, restored.page)
     }
 
     @Test

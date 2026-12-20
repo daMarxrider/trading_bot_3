@@ -25,7 +25,7 @@ enum class Page(val label: String, val icon: ImageVector, val tip: String) {
 enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Page>) {
     Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
-    Account("Account", TbIcons.Wallet, listOf(Page.Bots, Page.Portfolio, Page.Journal)),
+    Account("Account", TbIcons.Wallet, listOf(Page.Portfolio, Page.Bots, Page.Journal)),
     ;
 
     /** "Pages: Chart, Screener, …", the tooltip of the group's navigation item. */
