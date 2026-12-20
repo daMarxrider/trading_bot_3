@@ -4,6 +4,7 @@
 package io.github.damarxrider.tradebot.backtest
 
 import io.github.damarxrider.tradebot.theme.panel
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,13 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -248,9 +249,9 @@ private fun Kpi(label: String, modifier: Modifier, tip: String?, content: @Compo
     val help = io.github.damarxrider.tradebot.glossary.Glossary.explainLabel(label)
     var open by remember { mutableStateOf(false) }
     if (open && help != null) {
-        androidx.compose.material3.AlertDialog(
+        io.github.damarxrider.tradebot.ui.AlertDialog(
             onDismissRequest = { open = false },
-            title = { Text(label) },
+            title = { DialogTitle(label) },
             text = { Text(help) },
             confirmButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text("OK") } },
         )

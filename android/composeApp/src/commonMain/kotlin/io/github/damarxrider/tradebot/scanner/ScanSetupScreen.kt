@@ -4,6 +4,7 @@
 package io.github.damarxrider.tradebot.scanner
 
 import io.github.damarxrider.tradebot.theme.screenBackground
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,13 +29,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -267,7 +268,7 @@ private fun IndicatorPicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add column") },
+        title = { DialogTitle("Add column") },
         text = {
             Column {
                 SearchField(query, { query = it }, "Search indicators")
@@ -306,7 +307,7 @@ private fun ColumnDialog(
     val form = checkForm(indicator, texts)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(indicator.displayName) },
+        title = { DialogTitle(indicator.displayName) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 indicator.params.forEach { spec ->
@@ -361,7 +362,7 @@ private fun FilterDialog(
     val ordered = low != null && high != null && (!op.twoBounds || low < high)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add filter" else "Edit filter") },
+        title = { DialogTitle(if (initial == null) "Add filter" else "Edit filter") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Menu(column.title, columns.map { it.title }) {

@@ -291,7 +291,8 @@ fun Modifier.panel(
 ): Modifier = composed {
     val colors = LocalTradebotColors.current
     val liquid = LocalLiquid.current
-    if (!colors.liquid || liquid == null) return@composed background(fill ?: colors.surface)
+    // a distressed theme's panels carry its tile (#391): grain and stains, scanlines or a grid
+    if (!colors.liquid || liquid == null) return@composed background(fill ?: colors.surface).edgeTexture(colors)
     val painter = rememberGlassPainter()
     var origin by remember { mutableStateOf(Offset.Zero) }
     onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {

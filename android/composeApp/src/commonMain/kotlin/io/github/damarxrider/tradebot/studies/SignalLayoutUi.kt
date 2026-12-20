@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.studies
 
 import androidx.compose.foundation.clickable
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import io.github.damarxrider.tradebot.ui.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -93,7 +94,7 @@ private fun SignalDialog(current: SignalSpec?, onDismiss: () -> Unit, onChoose: 
     val ok = s != null && checks.values.all { it is ParamCheck.Valid }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(s?.displayName ?: "Signal") },
+        title = { DialogTitle(s?.displayName ?: "Signal") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (s == null) {
@@ -173,7 +174,7 @@ internal fun LayoutsSection(state: StudiesState, chart: ChartSettings?, onMessag
         val replacing = state.layouts.any { it.first == name.trim() }
         AlertDialog(
             onDismissRequest = { naming = false },
-            title = { Text("Save layout") },
+            title = { DialogTitle("Save layout") },
             text = {
                 OutlinedTextField(
                     name, { name = it }, singleLine = true, label = { Text("Name") },
@@ -193,7 +194,7 @@ internal fun LayoutsSection(state: StudiesState, chart: ChartSettings?, onMessag
     deleting?.let { name ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("Delete layout") },
+            title = { DialogTitle("Delete layout") },
             text = { Text("Delete the layout “$name”?") },
             confirmButton = { TextButton(onClick = { state.deleteLayout(name); deleting = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },

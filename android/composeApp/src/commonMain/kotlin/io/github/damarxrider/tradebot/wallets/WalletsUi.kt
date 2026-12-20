@@ -18,11 +18,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.ModalBottomSheet
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.account.money
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
@@ -87,7 +88,7 @@ fun WalletsView(state: WalletsState, modifier: Modifier = Modifier, currency: St
             Column(Modifier.weight(1f)) {
                 val n = state.store.wallets().size
                 Text("Total ($shownIn) · $n wallet${if (n == 1) "" else "s"}", color = colors.muted, style = type.label)
-                Text(if (state.loaded) money(state.total * k) else "–", color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+                Text(if (state.loaded) money(state.total * k) else "–", color = colors.text, style = type.appBarTitle.copy(fontFamily = type.sans, fontWeight = FontWeight.SemiBold))
             }
             if (state.loading) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
             else TipIconButton(TbIcons.Refresh, "Refresh", "Reads the balances of every watched wallet again and updates the prices.", { scope.launch { state.refresh() } })
@@ -186,7 +187,7 @@ private fun AddWalletSheet(state: WalletsState, onDone: () -> Unit) {
     val decoys = chains.filter { store.decoyOn(it) }.sumOf { store.decoyCount(it) }
     ModalBottomSheet(onDismissRequest = { if (!busy) onDone() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
-            Text("Add wallet", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
+            Text(colors.caps("Add wallet"), Modifier.padding(horizontal = 16.dp), color = colors.titleInk, style = type.appBarTitle)
             SubHeader("Chain", tip = "One 0x address is watched on every enabled EVM chain: " + evm.joinToString { it.title } + ".")
             FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 choices.forEach { (title, id) -> FilterChip(title, choice == id, onClick = { choice = id }, tip = if (id == WalletsState.EVM_ENTRY) "One 0x address, watched on: " + evm.joinToString { it.title } else null) }
@@ -239,7 +240,7 @@ private fun WalletSettingsSheet(state: WalletsState, onDone: (String?) -> Unit) 
     var error by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(onDismissRequest = { if (!busy) onDone(null) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
-            Text("Wallet settings", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
+            Text(colors.caps("Wallet settings"), Modifier.padding(horizontal = 16.dp), color = colors.titleInk, style = type.appBarTitle)
             SubHeader("Chains that are off until you switch them on", tip = "Each is read from public explorers when on; some have no keyless history (see the notes under the Wallets list).")
             Chain.entries.filter { it.optional }.forEach { c ->
                 SwitchLine(c.title, enabled.getValue(c), "Watch your 0x address on ${c.title} too.") { enabled[c] = it }

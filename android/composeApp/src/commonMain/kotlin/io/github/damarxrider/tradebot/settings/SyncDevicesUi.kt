@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,10 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -87,7 +88,7 @@ internal fun SyncDevicesScreen(state: SyncDevicesState) {
     removing?.let { d ->
         AlertDialog(
             onDismissRequest = { removing = null },
-            title = { Text("Remove ${d.name}?") },
+            title = { DialogTitle("Remove ${d.name}?") },
             text = { Text("This phone forgets it and can't sync with it until you pair it again. Nothing synced is deleted.") },
             confirmButton = { TextButton(onClick = { state.remove(d); removing = null }) { Text("Remove", color = colors.down) } },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Keep") } },
@@ -121,7 +122,7 @@ private fun PickerDialog(state: SyncDevicesState, step: SyncStep.Picking) {
     val type = LocalTradebotType.current
     AlertDialog(
         onDismissRequest = { state.cancel() },
-        title = { Text("Pick your computer") },
+        title = { DialogTitle("Pick your computer") },
         text = {
             Column {
                 if (step.searching) {
@@ -157,7 +158,7 @@ private fun ScanDialog(state: SyncDevicesState) {
     var problem by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = { state.cancel() },
-        title = { Text("Scan the computer's code") },
+        title = { DialogTitle("Scan the computer's code") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("On the computer: Settings → Sync Devices → Use a QR code instead.", color = colors.muted)
@@ -182,7 +183,7 @@ private fun WaitDialog(state: SyncDevicesState, title: String, text: String, cod
     val type = LocalTradebotType.current
     AlertDialog(
         onDismissRequest = { if (cancellable) state.cancel() },
-        title = { Text(title) },
+        title = { DialogTitle(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (code != null) Text(code, color = colors.text, style = type.title.copy(fontWeight = FontWeight.SemiBold, fontSize = type.title.fontSize * 2))
@@ -207,7 +208,7 @@ private fun ReviewDialog(state: SyncDevicesState, step: SyncStep.Review) {
     val p = step.preview
     AlertDialog(
         onDismissRequest = { state.cancel() },
-        title = { Text("Sync with ${step.desktop.name}") },
+        title = { DialogTitle("Sync with ${step.desktop.name}") },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Changes("This phone gets", p.take)
@@ -265,7 +266,7 @@ private fun DoneDialog(state: SyncDevicesState, step: SyncStep.Done) {
     val colors = LocalTradebotColors.current
     AlertDialog(
         onDismissRequest = { state.cancel() },
-        title = { Text(if (step.failed) "Sync didn't work" else "Sync Devices") },
+        title = { DialogTitle(if (step.failed) "Sync didn't work" else "Sync Devices") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(step.message, color = colors.text)

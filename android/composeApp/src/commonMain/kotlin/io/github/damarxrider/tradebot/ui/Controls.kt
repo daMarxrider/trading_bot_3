@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.Quote
 import io.github.damarxrider.tradebot.data.SymbolInfo
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
+import io.github.damarxrider.tradebot.theme.corner
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 
 /** Mockup `.chip`: 32 dp, 8 dp corners, outline border; selected = accent container, no border. */
@@ -69,7 +71,7 @@ fun FilterChip(
     tip: String? = null,
 ) = Tip(tip, modifier) {
     val colors = LocalTradebotColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(colors.corner(8f).dp)
     val content = if (selected) colors.onAccentContainer else colors.text
     Row(
         Modifier.height(32.dp).clip(shape)
@@ -139,7 +141,7 @@ fun SubHeader(text: String, muted: Boolean = false, tip: String? = null, action:
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Tip(tip, Modifier.weight(1f), title = text) {
-            Text(text, color = if (muted) colors.muted else colors.accent, style = LocalTradebotType.current.tab)
+            Text(colors.caps(text), color = if (muted) colors.muted else colors.accent, style = LocalTradebotType.current.tab)
         }
         action?.invoke()
     }
@@ -248,7 +250,7 @@ fun ScrollTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, mod
                         .drawBehind {
                             if (on) {
                                 val h = 3.dp.toPx()
-                                drawRect(colors.accent, Offset(0f, size.height - h), Size(size.width, h))
+                                drawRect(colors.tabRule, Offset(0f, size.height - h), Size(size.width, h))
                             }
                         }
                         .padding(horizontal = 16.dp),
@@ -276,7 +278,7 @@ fun FixedTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, modi
                         .drawBehind {
                             if (on) {
                                 val h = 3.dp.toPx()
-                                drawRect(colors.accent, Offset(0f, size.height - h), Size(size.width, h))
+                                drawRect(colors.tabRule, Offset(0f, size.height - h), Size(size.width, h))
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -301,4 +303,14 @@ fun TipIconButton(
     tint: Color = LocalTradebotColors.current.text,
 ) = Tip(tip, modifier, description) {
     IconButton(onClick = onClick, enabled = enabled) { Icon(icon, contentDescription = description, tint = tint) }
+}
+
+/**
+ * A table header's label colour: the sorted column in the accent, the others muted; a theme with its own header ink
+ * (Extra Edition's inverted rows, the terminals' lit headers, #391) uses that for all of them.
+ */
+fun headerColor(colors: io.github.damarxrider.tradebot.theme.TradebotColors, sorted: Boolean): androidx.compose.ui.graphics.Color = when {
+    colors.headerFill != null || colors.headerInk != colors.muted -> colors.headerInk
+    sorted -> colors.accent
+    else -> colors.muted
 }

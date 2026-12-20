@@ -32,7 +32,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +61,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import androidx.compose.ui.text.font.FontWeight
+import io.github.damarxrider.tradebot.theme.corner
+import io.github.damarxrider.tradebot.theme.caps
 import io.github.damarxrider.tradebot.ui.Tip
 import io.github.damarxrider.tradebot.ui.TipIconButton
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
@@ -181,9 +184,9 @@ private fun TopAppBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                title,
+                colors.caps(title),
                 Modifier.padding(start = 12.dp).weight(1f),
-                color = colors.text,
+                color = colors.titleInk,
                 style = type.appBarTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -203,7 +206,7 @@ private fun ModeChip(label: String) = Tip(
     title = "Research mode",
 ) {
     val colors = LocalTradebotColors.current
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(colors.corner(6f).dp)
     Text(
         label,
         Modifier.clip(shape).background(colors.surfaceHi).border(1.dp, colors.border, shape)
@@ -231,17 +234,22 @@ private fun PageTabs(pages: List<Page>, selected: Page, onSelect: (Page) -> Unit
                         .drawBehind {
                             if (on) {
                                 val h = 3.dp.toPx()
-                                drawRect(colors.accent, Offset(0f, size.height - h), Size(size.width, h))
+                                drawRect(colors.tabRule, Offset(0f, size.height - h), Size(size.width, h))
                             }
                         }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(page.label, color = if (on) colors.accent else colors.muted, style = type.tab, maxLines = 1)
+                    Text(colors.caps(page.label), color = if (on) colors.accent else colors.muted, style = type.tab, maxLines = 1)
                 } }
             }
         }
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+        // Extra Edition sets the page under a heavy ink rule (#391), the others under a hairline
+        if (colors.pageRule > 0f) {
+            Spacer(Modifier.fillMaxWidth().height(colors.pageRule.dp).background(colors.text))
+        } else {
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(colors.border))
+        }
     }
 }
 
@@ -292,16 +300,16 @@ private fun NavItem(group: NavGroup, on: Boolean, pillWidth: Dp, onClick: () -> 
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
     ) {
         Box(
-            Modifier.size(pillWidth, 32.dp).clip(RoundedCornerShape(16.dp))
+            Modifier.size(pillWidth, 32.dp).clip(RoundedCornerShape(colors.corner(16f).dp))
                 .background(if (on) colors.accentContainer else Color.Transparent),
             contentAlignment = Alignment.Center,
         ) {
             Icon(group.icon, contentDescription = null, tint = if (on) colors.onAccentContainer else colors.muted)
         }
         Text(
-            group.label,
+            colors.caps(group.label),
             color = if (on) colors.text else colors.muted,
-            style = LocalTradebotType.current.navLabel,
+            style = LocalTradebotType.current.navLabel.let { if (on && colors.edge != null) it.copy(fontWeight = FontWeight.Bold) else it },
             maxLines = 1,
         )
     }
@@ -322,7 +330,7 @@ fun PagePlaceholder(page: Page, modifier: Modifier) {
             Box(Modifier.size(72.dp).clip(CircleShape).background(colors.surfaceTop), contentAlignment = Alignment.Center) {
                 Icon(page.icon, contentDescription = null, tint = colors.muted)
             }
-            Text(if (bots) "Bots run on the desktop" else page.label, color = colors.text, style = type.appBarTitle, textAlign = TextAlign.Center)
+            Text(colors.caps(if (bots) "Bots run on the desktop" else page.label), color = colors.titleInk, style = type.appBarTitle, textAlign = TextAlign.Center)
             Text(
                 if (bots) "You can’t create, run or watch bots on a phone. Open tradebot on your computer to manage them." else "This page is not built yet.",
                 color = colors.muted, style = type.body, textAlign = TextAlign.Center,

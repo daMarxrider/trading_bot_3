@@ -31,15 +31,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.Button
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.ModalBottomSheet
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -71,6 +71,7 @@ import io.github.damarxrider.tradebot.studies.ScreenBar
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SubHeader
@@ -265,7 +266,7 @@ fun AlertSheet(state: AlertsState, markets: MarketsState, delivery: AlertDeliver
     if (markets.search != null) return
     ModalBottomSheet(onDismissRequest = { state.editing = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().keepSheetInPlace().verticalScroll(rememberScrollState()).imePadding().padding(bottom = 16.dp)) {
-            Text(if (isNew) "New alert" else "Edit alert", Modifier.padding(horizontal = 16.dp), color = colors.text, style = type.appBarTitle)
+            Text(colors.caps(if (isNew) "New alert" else "Edit alert"), Modifier.padding(horizontal = 16.dp), color = colors.titleInk, style = type.appBarTitle)
             if (a.kind == AlertKind.Scan) {
                 // the desktop's scan alert (#286): a watchlist's symbols, or symbols added one by one
                 SubHeader("Symbols", tip = "The symbols this scan alert checks: a whole watchlist, or symbols added one by one.")

@@ -19,6 +19,11 @@ import io.github.damarxrider.tradebot.glossary.Glossary
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.Color
+import io.github.damarxrider.tradebot.theme.EdgeShape
+import io.github.damarxrider.tradebot.theme.PopupKind
+import io.github.damarxrider.tradebot.theme.edgeSheet
 
 /**
  * Shows [text] when [content] is long-pressed, or hovered with a mouse (Chromebook, DeX), like the desktop's tooltips
@@ -41,12 +46,20 @@ fun Tip(text: String?, modifier: Modifier = Modifier, title: String? = null, con
     androidx.compose.foundation.layout.Box(modifier, propagateMinConstraints = true) { TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = {
+            val edge = colors.edge // a distressed theme (#391): the tooltip is a small torn or chipped slip
             RichTooltip(
-                modifier = Modifier.widthIn(max = 300.dp).border(1.dp, colors.outline, RoundedCornerShape(8.dp)),
+                modifier = if (edge != null) {
+                    Modifier.widthIn(max = 300.dp).edgeSheet(colors, PopupKind.Tip).padding(edge.pad(PopupKind.Tip).dp)
+                } else {
+                    Modifier.widthIn(max = 300.dp).border(1.dp, colors.outline, RoundedCornerShape(8.dp))
+                },
                 title = title?.let { { Text(it, style = type.secondary.copy(fontWeight = FontWeight.SemiBold)) } },
-                shape = RoundedCornerShape(8.dp),
+                shape = if (edge != null) EdgeShape(edge, PopupKind.Tip) else RoundedCornerShape(8.dp),
+                // a shadow would darken the painted sheet: the surface over it is see-through
+                tonalElevation = 0.dp,
+                shadowElevation = if (edge != null) 0.dp else 3.dp, // material's default: elevation level 2
                 colors = TooltipDefaults.richTooltipColors(
-                    containerColor = colors.solid(colors.surfaceTop),
+                    containerColor = if (edge != null) Color.Transparent else colors.solid(colors.surfaceTop),
                     contentColor = colors.text,
                     titleContentColor = colors.text,
                 ),

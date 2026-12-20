@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.chart
 
 import io.github.damarxrider.tradebot.theme.solid
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +22,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import io.github.damarxrider.tradebot.ui.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -156,7 +157,7 @@ fun NoteDialog(initial: String, onDone: (String?) -> Unit) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = { onDone(null) },
-        title = { Text(if (initial.isEmpty()) "New note" else "Edit note") },
+        title = { DialogTitle(if (initial.isEmpty()) "New note" else "Edit note") },
         text = { OutlinedTextField(value = text, onValueChange = { text = it.take(200) }, label = { Text("Note") }) },
         confirmButton = { TextButton(onClick = { onDone(text) }, enabled = text.isNotBlank()) { Text(if (initial.isEmpty()) "Add" else "Save") } },
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
@@ -168,7 +169,7 @@ fun NoteDialog(initial: String, onDone: (String?) -> Unit) {
 fun ClearDrawingsDialog(symbol: String, count: Int, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Clear drawings?") },
+        title = { DialogTitle("Clear drawings?") },
         text = { Text("Removes all $count drawing${if (count == 1) "" else "s"} of $symbol on every timeframe.") },
         confirmButton = { TextButton(onClick = onConfirm) { Text("Clear") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
