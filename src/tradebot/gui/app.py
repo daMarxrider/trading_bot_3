@@ -339,7 +339,7 @@ class MainWindow(QMainWindow):
         for btn, glyph in self._nav_icons:
             ic = QIcon()
             ic.addPixmap(pixmap(glyph, t.muted), QIcon.Mode.Normal, QIcon.State.Off)
-            ic.addPixmap(pixmap(glyph, t.accent), QIcon.Mode.Normal, QIcon.State.On)
+            ic.addPixmap(pixmap(glyph, t.nav_on), QIcon.Mode.Normal, QIcon.State.On)
             btn.setIcon(ic)
 
     def toggle_kill(self, on: bool):

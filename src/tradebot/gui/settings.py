@@ -140,7 +140,7 @@ class SettingsDialog(QDialog):
         scroll.setWidget(content)
         self.pages.addWidget(scroll)
         btn = QPushButton(name.replace("&", "&&"), objectName="Nav", checkable=True)  # "&": not a shortcut
-        bind_icon(btn, icon, self.themes, off="muted", on="accent")
+        bind_icon(btn, icon, self.themes, off="muted", on="nav_on")
         btn.clicked.connect(lambda _, w=scroll: self.pages.setCurrentWidget(w))
         self.nav_group.addButton(btn)
         self.nav.addWidget(btn)
