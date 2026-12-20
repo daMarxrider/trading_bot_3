@@ -2,9 +2,17 @@
     "version": "2.0.0",
     "tasks": [
         {
+            // --inexact: packages beyond the gui extra (gpu's torch, tools you added) stay installed
             "label": "uv sync (gui + dev)",
             "type": "shell",
-            "command": "uv sync --extra gui",
+            "command": "uv sync --inexact --extra gui",
+            "presentation": { "reveal": "silent" },
+            "problemMatcher": []
+        },
+        {
+            "label": "tradebot gui (uv run)",
+            "type": "shell",
+            "command": "uv run tradebot gui",
             "problemMatcher": []
         },
         {
