@@ -281,6 +281,13 @@ QLabel#KpiText {{ font-size: 13px; font-weight: 500; }}
 QLabel#ModeChip[state="bots"] {{ border-color: {warn}; color: {warn}; }}
 QLabel#Muted, QLabel#KpiLabel {{ color: {muted}; }}
 QLabel#KpiNote {{ color: {muted}; font-size: 12px; }}
+/* the ticker strip's pills, in every theme (#373); Liquid's float as lenses */
+QFrame#TickerLens {{ background: {input_bg}; border: 1px solid {panel_border};
+    border-radius: {radius_sm}px; }}
+QFrame#TickerLens:hover {{ background: {selection}; }}
+QFrame#TickerLens QLabel {{ background: transparent; }}
+QLabel#TickerName {{ font-weight: 650; }}
+QLabel#TickerPrice, QLabel#TickerChange {{ font-family: 'IBM Plex Mono'; font-size: 12px; }}
 QLabel#DateTile {{ border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
 QLabel#DateTile[estimated="true"] {{ border-style: dashed; }}
 QFrame#Segmented {{ border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
@@ -458,13 +465,7 @@ QFrame#ToolBarDock, QFrame#ToolDock {{ background: {panel}; border: 1px solid {p
     border-radius: {radius}px; }}
 QFrame#ChartFrame {{ background: transparent; }}
 QFrame#ToolDock QFrame#ToolRail {{ border: none; }}
-QFrame#TickerLens {{ background: {panel}; border: 1px solid {panel_border};
-    border-radius: {radius}px; }}
 QFrame#TickerLens[lensed="true"] {{ background: transparent; border-color: transparent; }}
-QFrame#TickerLens:hover {{ background: {selection}; }}
-QFrame#TickerLens QLabel {{ background: transparent; }}
-QLabel#TickerName {{ font-weight: 650; }}
-QLabel#TickerPrice, QLabel#TickerChange {{ font-family: 'IBM Plex Mono'; font-size: 12px; }}
 QMenu {{ background: transparent; border: none; padding: 6px; }}
 QMenu::item {{ border-radius: 8px; padding: 5px 22px; }}
 QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}

@@ -512,3 +512,21 @@ def test_a_panel_dragged_by_its_grip_swaps_places_and_the_first_keeps_the_sideba
     page.set_grid(1, 1)  # the first panel stays, wherever it was dragged
     assert page.panels == [first] and page.owner is first
     assert not first.grip.isVisibleTo(page)  # one chart: nothing to move
+
+
+@pytest.mark.parametrize("theme", ["graphite", "paper", "extra", "neon"])
+def test_every_theme_has_the_ticker_strip_over_the_charts(env, theme):
+    page = env.make(env.settings(), size=(830, 600))  # the page at the minimum window size
+    env.themes.apply(theme)
+    _settle(env.app)
+    strip, chart = page.ticker, page.active
+    assert strip.isVisibleTo(page) and not page.floating
+    top = _in_page(page, strip)
+    assert top.bottom() < _in_page(page, chart).top()  # above the charts, never over them
+    assert not top.intersects(page.rail_frame.geometry())  # and beside the rail
+    env.themes.apply("liquid")  # floating there, and back in its place after
+    _settle(env.app)
+    assert strip.isVisibleTo(page) and page.floating
+    env.themes.apply(theme)
+    _settle(env.app)
+    assert strip.isVisibleTo(page) and _in_page(page, strip).bottom() < _in_page(page, chart).top()

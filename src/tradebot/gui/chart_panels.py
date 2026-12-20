@@ -207,16 +207,21 @@ class ChartPanels(QWidget):
         body = self._body = QHBoxLayout()
         body.setSpacing(0)
         body.addWidget(self.rail_frame)
-        body.addLayout(self.grid_layout, 1)
+        # the charts with the ticker strip over them; the strip floats instead in Liquid
+        self._centre = QVBoxLayout()
+        self._centre.setSpacing(6)
+        self._centre.addLayout(self.grid_layout, 1)
+        body.addLayout(self._centre, 1)
         self._side_gap = QSpacerItem(SIDE_GAP, 0, *GAP_POLICY)
         body.addItem(self._side_gap)
         body.addWidget(first.sidebar)
         lay.addLayout(body, 1)
         self.floating = False
-        # the Liquid theme's ticker strip: the shown watchlist's first symbols as small lenses
+        # the ticker strip: the shown watchlist's first symbols as pills over the charts, in every
+        # theme; in Liquid they float as small lenses
         self.ticker = TickerStrip(first.watchlists, themes, self)
         self.ticker.open_symbol.connect(lambda symbol: self.active.open_symbol(symbol))
-        self.ticker.hide()
+        self._centre.insertWidget(0, self.ticker)
         first.sidebar.opened.connect(lambda _: QTimer.singleShot(0, self._place_overlays))
         themes.changed.connect(lambda t: self.set_floating(t.liquid))
         self.set_floating(themes.current.liquid)
@@ -234,6 +239,7 @@ class ChartPanels(QWidget):
             lay.removeWidget(self.bar_dock)
             body.removeWidget(self.rail_frame)
             body.removeWidget(sidebar)
+            self._centre.removeWidget(self.ticker)
             self._side_gap.changeSize(0, 0, *GAP_POLICY)
             self.bars.setContentsMargins(10, 8, 10, 8)
             for widget in (self.bar_dock, self.rail_frame, sidebar, self.ticker):
@@ -246,7 +252,8 @@ class ChartPanels(QWidget):
             body.addWidget(sidebar)
             self._side_gap.changeSize(SIDE_GAP, 0, *GAP_POLICY)
             self.bars.setContentsMargins(0, 0, 0, 0)
-            self.ticker.hide()
+            self._centre.insertWidget(0, self.ticker)
+            self.ticker.show()
             for panel in self.panels:
                 panel.set_inset(0)
         self.rail_frame.setObjectName("ToolDock" if on else "ChartFrame")
