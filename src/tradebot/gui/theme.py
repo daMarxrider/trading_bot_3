@@ -75,10 +75,85 @@ class Theme:
     #: lights behind a glass theme's panels, as (x, y, x radius, y radius, colour), the centre and
     #: radii a share of the window's width and height; empty: :attr:`GlassBackdrop.BLOBS`
     lights: tuple[tuple[float, float, float, float, str], ...] = ()
+    #: the edge style of popups, menus, dropdown lists, dialogs and tooltips: a name in
+    #: :data:`tradebot.gui.distress.STYLES` (torn, chipped, ...); empty: plain rectangles (#391)
+    edge: str = ""
+    edge_ink: str = ""  #: the colour of a distressed edge; empty: ``panel_border``
+    headline: str = ""  #: the font stack of titles, navigation and headers; empty: ``font``
+    caps: bool = False  #: titles, navigation and table headers in capitals
+    qss: str = ""  #: the theme's own style rules, appended last (the same tokens as :data:`QSS`)
+    #: the text and icon of the current page's navigation button; empty: ``accent``. A theme
+    #: that fills that button with its accent (Extra Edition's ink block) needs another colour
+    nav_ink: str = ""
+    #: the text size of every widget; 0: :data:`WIDGET_FONT_PX`. A monospace face runs wider and
+    #: needs a smaller size to fit the same labels
+    font_px: int = 0
+
+    @property
+    def nav_on(self) -> str:
+        return self.nav_ink or self.accent
 
 
 PLEX = "'IBM Plex Sans', Inter, 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
 INTER = "Inter, 'IBM Plex Sans', 'Segoe UI', 'SF Pro Text', 'Noto Sans', sans-serif"
+#: a narrow newspaper body face from the system, then the bundled ones: IBM Plex Sans first, as
+#: in the other themes (Inter runs wider and cut text off at 1024x640 where no narrow face is)
+NARROW = "'Liberation Sans Narrow', 'Nimbus Sans Narrow', 'Arial Narrow', 'IBM Plex Sans', Inter, sans-serif"
+#: typewriter figures from the system, then the bundled mono
+TYPEWRITER = "'Nimbus Mono PS', 'Courier Prime', 'Liberation Mono', 'Courier New', 'IBM Plex Mono'"
+#: Anton is bundled (OFL): a heavy condensed headline face, as Impact is on Windows
+ANTON = "Anton, Impact, 'Arial Black', sans-serif"
+
+#: Extra Edition's own rules (#391): ink blocks (the current page, the hovered row, the tables'
+#: headers inverted), heavy rules under the navigation and over the page, red as the spot colour
+EXTRA_QSS = """
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-family: {headline}; font-weight: 400; }}
+QLabel#Title {{ font-size: 22px; }}
+QLabel#Brand {{ font-size: 21px; }}
+QLabel#SidebarTitle {{ font-size: 17px; }}
+QLabel#NavGroup {{ color: {text}; font-weight: 700; padding: 6px 8px 2px 8px; }}
+QPushButton#Nav {{ border-radius: 0; border-bottom: 2px solid {text}; color: {text};
+    font-weight: 600; padding: 2px 10px; margin-bottom: 1px; }}
+QPushButton#Nav:hover {{ background: {selection}; color: {text}; }}
+QPushButton#Nav:checked {{ background: {text}; color: {menu_bg}; font-weight: 700;
+    border-bottom: 2px solid {text}; }}
+QHeaderView::section {{ background: {text}; color: {menu_bg}; font-weight: 700; border: none;
+    border-right: 1px solid {menu_bg}; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected,
+QMenu::item:selected {{ background: {text}; color: {menu_bg}; }}
+QPushButton#Primary {{ background: {live}; border-color: {live}; color: #ffffff; }}
+QTabBar::tab:selected {{ border-bottom: 3px solid {live}; }}
+QWidget#Sidebar, #Root > QStackedWidget {{ border-top: 6px solid {text}; }}
+"""
+
+#: Letterpress Gazette's own rules (#391): its serif runs taller, so the navigation is tighter
+#: to keep every page on the rail at 1024x640
+GAZETTE_QSS = """
+QPushButton#Nav {{ padding: 3px 10px; }}
+QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
+"""
+
+#: IBM Plex Mono is bundled (OFL): a terminal's face for everything, figures and all
+MONO = "'IBM Plex Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace"
+
+#: The terminal themes' own rules (#391): inverse video for the current page and the hovered
+#: row of a list or menu, titles and table headers lit in the accent; the navigation and buttons
+#: tighter, the chart's corner buttons smaller, for the monospace face to fit at 1024x640
+TERMINAL_QSS = """
+QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ color: {accent}; font-weight: 700; }}
+QPushButton#Nav {{ border-radius: 0; padding: 4px 10px; }}
+QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
+QToolButton#ChartCorner {{ font-size: 11px; }}
+QPushButton {{ padding: 6px 10px; }}
+QPushButton#Nav:checked {{ background: {accent}; color: {menu_bg}; font-weight: 700; }}
+QHeaderView::section {{ color: {accent}; font-weight: 700; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected,
+QMenu::item:selected {{ background: {accent}; color: {menu_bg}; }}
+"""
+
+#: an old book face from the system (nothing serif is bundled): Noto Serif, Liberation Serif ...
+SERIF = "'Noto Serif', 'Liberation Serif', 'DejaVu Serif', 'Droid Serif', Georgia, serif"
 
 BUILTIN: dict[str, Theme] = {
     # the #191 redesign: solid warm-graphite panels, one violet accent, blue-teal up / vermilion down
@@ -118,6 +193,53 @@ BUILTIN: dict[str, Theme] = {
         live="#cc2438", series=("#4392f7", "#f48d2f", "#42c070", "#f75c61", "#b59cf5", "#4fc3d6"),
         lights=((0.08, 0.20, 0.60, 0.70, "#3b3fb0"), (0.30, 0.95, 0.50, 0.60, "#9a3d79"),
                 (0.95, 0.10, 0.70, 0.70, "#1d5a73")),
+    ),
+    # #391: a 1920s "EXTRA!" ticker-tape edition. Yellowed newsprint, black ink, blue up and red
+    # down (the accent is the ink itself, so it never reads as either), typewriter figures; popups
+    # are torn, crumpled sheets (.../scratchpad/news/extra-edition.html)
+    "extra": Theme(
+        name="Extra Edition", bg="#d9c582", panel="#ecdca6", panel_border="#9c8650",
+        text="#17130c", muted="#4f4128", accent="#17130c", up="#14407f", down="#961c12",
+        grid="rgba(23, 19, 12, 0.13)", input_bg="#f6edc8", selection="#d8c47e", radius=2,
+        radius_sm=2, font=NARROW, num_font=TYPEWRITER, accent_ink="#f0e2aa", rail="#d9c582",
+        menu="#f0e2aa", warn="#6b4500", live="#b3241a", edge="torn", edge_ink="#17130c",
+        headline=ANTON, caps=True, qss=EXTRA_QSS, nav_ink="#f0e2aa",
+        series=("#14407f", "#b3241a", "#17130c", "#8a5a00", "#2d6a3a", "#6a2c70"),
+    ),
+    # #391: an 1890s letterpress gazette. Aged paper, brown-black ink, green up, oxblood down, a
+    # deep blue accent, a book serif; popups are old cards, cracked and chipped, foxed with age
+    # (.../scratchpad/news/gazette-1890.html)
+    "gazette": Theme(
+        name="Letterpress Gazette", bg="#c8b385", panel="#dccb9f", panel_border="#8a6a3a",
+        text="#2a1f14", muted="#54432c", accent="#1f3a63", up="#23472b", down="#74220f",
+        grid="rgba(42, 31, 20, 0.13)", input_bg="#eadcb0", selection="#cdb98a", radius=3,
+        radius_sm=2, font=SERIF, accent_ink="#f3e9cc", rail="#c8b385", menu="#e8d9ad",
+        warn="#5e3810", live="#8a2c1c", edge="chipped", qss=GAZETTE_QSS,
+        series=("#1f3a63", "#8a2c1c", "#2d5a37", "#8a5a22", "#5a3f6e", "#2f6b6b"),
+    ),
+    # #391: a green phosphor CRT. Near-black glass, phosphor green as accent and up, hot pink
+    # down, pale green text, monospace throughout; scanlines on the panels, and popups whose edges
+    # glitch: chamfered, a corner dropped, bands of rows torn sideways (.../scratchpad/h4x/phosphor.html)
+    "phosphor": Theme(
+        name="Green Phosphor", bg="#030703", panel="#071107", panel_border="#14361a",
+        text="#b6ffc0", muted="#5fb36c", accent="#39ff6a", up="#39ff6a", down="#ff3d6e",
+        grid="rgba(57, 255, 106, 0.09)", input_bg="#0a180b", selection="#0a2610", radius=1,
+        radius_sm=1, font=MONO, num_font="IBM Plex Mono", accent_ink="#030703", rail="#071107",
+        menu="#061006", warn="#e8d44d", live="#b3002d", edge="glitch", edge_ink="#39ff6a",
+        qss=TERMINAL_QSS, nav_ink="#061006", font_px=12,
+        series=("#39ff6a", "#ff3d6e", "#e8d44d", "#4fd8ff", "#b6ffc0", "#c08cff"),
+    ),
+    # #391: a cyberpunk deck. Black, cyan as accent and up, magenta down, cool white text,
+    # monospace in capitals for the titles; a grid on the panels, popups with cut HUD corners,
+    # notched, broken neon borders (.../scratchpad/h4x/neon.html)
+    "neon": Theme(
+        name="Neon Cyberdeck", bg="#06060c", panel="#0d0d18", panel_border="#26264a",
+        text="#e6e6ff", muted="#8a8ab8", accent="#00f0ff", up="#00f0ff", down="#ff2bd6",
+        grid="rgba(0, 240, 255, 0.08)", input_bg="#11112a", selection="#1e1e44", radius=1,
+        radius_sm=1, font=MONO, num_font="IBM Plex Mono", accent_ink="#06060c", rail="#0d0d18",
+        menu="#0b0b16", warn="#ffd166", live="#c0007a", edge="notched", edge_ink="#00f0ff",
+        caps=True, qss=TERMINAL_QSS, nav_ink="#0b0b16", font_px=12,
+        series=("#00f0ff", "#ff2bd6", "#ffd166", "#7dff8a", "#a78bff", "#ff8a3d"),
     ),
     "glass": Theme(
         name="Glass", bg="#0d1022", panel="rgba(255, 255, 255, 0.07)", panel_border="rgba(255, 255, 255, 0.16)",
@@ -360,6 +482,30 @@ QPushButton:hover {{ background: {selection}; border-color: {panel_border}; }}
 """
 
 
+#: Appended for a theme with distressed edges (#391): the popups draw no fill or border of their
+#: own (:mod:`tradebot.gui.distress` paints the sheet under them, shaped) and keep their content
+#: ``edge_pad`` px clear of the torn edge; the panels get a paper tile with its grain and stains.
+EDGE_QSS = """
+QMenu {{ background: transparent; border: none; padding: {edge_pad}px; }}
+QMenu::item {{ background: transparent; padding: 5px 22px; }}
+QMenu::item:selected {{ background: {selection}; }}
+QMenu::separator {{ height: 1px; background: {panel_border}; margin: 4px 10px; }}
+QComboBox QAbstractItemView, QAbstractItemView#SymbolPopup {{ background: transparent; border: none;
+    padding: {edge_pad}px; outline: 0; }}
+QComboBox QAbstractItemView::item:selected, QAbstractItemView#SymbolPopup::item:selected {{
+    background: {selection}; color: {text}; }}
+QToolTip {{ background: transparent; border: none; padding: 6px 10px; }}
+QDialog, QDialog#SymbolDialog, QDialog#StudyDialog {{ background: transparent; border: none; }}
+QFrame#Popover {{ background: transparent; border: none; padding: {edge_pad}px; }}
+QHeaderView::section {{ font-weight: 600; }}
+QToolButton#DistressClose {{ background: transparent; border: none; padding: 0; }}
+QToolButton#DistressClose:hover {{ background: {selection}; }}
+QScrollBar:vertical {{ width: 8px; }}
+QScrollBar:horizontal {{ height: 8px; }}
+QScrollBar::handle {{ margin: 2px; border-radius: 2px; }}
+"""
+
+
 #: The checkbox and radio indicators, appended in every theme but Rune Vibrancy, whose style
 #: draws them as switches (#376): a rule here would take the drawing back from the style.
 CHECK_QSS = """
@@ -433,6 +579,8 @@ def _opaque(color: str, fallback: str) -> str:
 
 def stylesheet(t: Theme, touch: bool = False) -> str:
     extra = (LIQUID_QSS if t.liquid else "") + (RUNE_QSS if t.rune else CHECK_QSS)
+    extra += EDGE_QSS if t.edge else ""
+    extra += _tile_rule(t) + t.qss
     touch_qss = TOUCH_QSS + ("" if t.rune else TOUCH_CHECK)
     menu_bg = t.menu or _opaque(t.panel, "#0e1124" if t.liquid else "#1a1e36")
     return (QSS + extra + (touch_qss if touch else "")).format(
@@ -453,7 +601,33 @@ def stylesheet(t: Theme, touch: bool = False) -> str:
         menu_bg=menu_bg,
         corner_bg=_opaque(t.input_bg, menu_bg),  # a glass theme's input fill is see-through
         alt_row="rgba(255,255,255,0.025)" if t.glass else t.input_bg,
+        **_edge_tokens(t),
     )
+
+
+def _edge_tokens(t: Theme) -> dict[str, str | int]:
+    """EDGE_QSS's tokens for a theme with distressed edges (#391), else none."""
+    if not t.edge:
+        return {}
+    from tradebot.gui import distress
+
+    pad = math.ceil(distress.depth(t.edge, "menu")) + 1  # the popups' content clear of the edge
+    return {"edge_pad": pad}
+
+
+def _tile_rule(t: Theme) -> str:
+    """The panels' paper tile (#391) as a style rule, braces doubled for the template; none
+    without an edge style or if the tile couldn't be written."""
+    if not t.edge:
+        return ""
+    from tradebot.gui import distress
+
+    path = distress.tile(t)
+    if not path:
+        return ""
+    quoted = json.dumps(path).replace("{", "{{").replace("}", "}}")
+    return ("QFrame#Card, QGroupBox, QFrame#Strip, QFrame#ChartSidebar, QWidget#Sidebar, "
+            f"QFrame#DayCard {{{{ background-image: url({quoted}); }}}}\n")
 
 
 #: A chart's own stylesheet in a glass theme: its view is see-through, over the panel. Only the
@@ -551,11 +725,11 @@ WIDGET_FONT_PX = 13  #: the text size of every widget, unless a style rule sets 
 
 def theme_fonts(theme: Theme) -> tuple[QFont, QFont]:
     """The app's default font (the theme's family at the platform's size: what pyqtgraph and painters use)
-    and the font of every widget (the same family at :data:`WIDGET_FONT_PX`)."""
+    and the font of every widget (the same family at :attr:`Theme.font_px`)."""
     default = QFont()
     default.setFamilies([f.strip().strip("'") for f in theme.font.split(",")])
     widget = QFont(default)
-    widget.setPixelSize(WIDGET_FONT_PX)
+    widget.setPixelSize(theme.font_px or WIDGET_FONT_PX)
     return default, widget
 
 
@@ -585,7 +759,7 @@ def figures_font() -> QFont | None:
     key = (t.num_font, widget.key())
     if key not in _FIGURES:
         font = QFont(widget)
-        font.setFamilies([t.num_font])
+        font.setFamilies([f.strip().strip("'") for f in t.num_font.split(",")])
         _FIGURES[key] = font
     return _FIGURES[key]
 
@@ -620,6 +794,13 @@ class ThemeManager(QObject):
                 base = BUILTIN.get(data.pop("base", "dark"), BUILTIN["dark"])
                 if "series" in data:
                     data["series"] = tuple(data["series"])
+                if data.get("edge"):
+                    from tradebot.gui import distress
+
+                    if data["edge"] not in distress.STYLES:
+                        log.warning("theme %s: no edge style %r (there are %s), plain edges",
+                                    path, data["edge"], ", ".join(distress.STYLES))
+                        data["edge"] = ""
                 out[path.stem] = replace(base, **data)
             except Exception:
                 log.exception("invalid theme file %s", path)

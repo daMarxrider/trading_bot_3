@@ -15,8 +15,9 @@ QtWidgets = pytest.importorskip("PyQt6.QtWidgets")
 pg = pytest.importorskip("pyqtgraph")
 theme_mod = pytest.importorskip("tradebot.gui.theme")
 liquid_popups = pytest.importorskip("tradebot.gui.liquid_popups")
+distress = pytest.importorskip("tradebot.gui.distress")
 
-QPoint, QRect = QtCore.QPoint, QtCore.QRect
+QPoint, QPointF, QRect = QtCore.QPoint, QtCore.QPointF, QtCore.QRect
 QColor, QImage, QPainter, QRegion = QtGui.QColor, QtGui.QImage, QtGui.QPainter, QtGui.QRegion
 QAbstractButton, QApplication = QtWidgets.QAbstractButton, QtWidgets.QApplication
 QAbstractSpinBox, QComboBox, QLineEdit = (QtWidgets.QAbstractSpinBox, QtWidgets.QComboBox,
@@ -212,7 +213,12 @@ def test_buttons_on_a_plot_are_opaque_and_readable_in_every_state(window):
                 if any(_distance(a, b) > 2 for a, b in zip(over_black, over_white, strict=True)):
                     wrong.append(f"{state}: see-through")
                     continue
-                fill = _median(over_black)
+                # the fill from the button without its label: a label can cover most of the
+                # patch (Georgia, the Gazette's serif on Windows), and its median is no fill
+                text = button.text()
+                button.setText("")
+                fill = _median(_pixels(_render(button, QColor("black")), inner, step=1))
+                button.setText(text)
                 label = max(over_black, key=lambda c: _contrast(c, fill))
                 ratio = _contrast(label, fill)
                 if ratio < 3.0:
@@ -346,6 +352,9 @@ def _composite(popup: QWidget, under: QColor) -> QImage:
     image = QImage(shot.size(), QImage.Format.Format_ARGB32)
     image.fill(under)
     p = QPainter(image)
+    if not popup.mask().isEmpty():  # grab() ignores the mask; the window shows only what's in it
+        dpr = popup.devicePixelRatioF()
+        p.setClipRegion(QtGui.QTransform.fromScale(dpr, dpr).map(popup.mask()))
     p.drawPixmap(0, 0, shot)
     p.end()
     return image
@@ -371,31 +380,48 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
     inside = QRect(corner, corner, w - 2 * corner, h - 2 * corner)
     seen = sum(_distance(a, b) > 8 for a, b in
                zip(_pixels(dark, inside), _pixels(light, inside), strict=True))
-    if seen:
+    if seen and not t.edge:  # a distressed edge is checked against its outline below
         faults.append(f"see-through ({seen} px show what is under it)")
     view = box.view()
     at = view.mapTo(popup, QPoint(0, 0)) + view.viewport().pos()
     # an item row, plain and then hovered (the current item): the top one in view, so a list
     # that scrolls and a list of one are checked too
     row = view.indexAt(QPoint(1, 1))
-    view.selectionModel().clear()
-    QApplication.processEvents()
-    plain = _composite(popup, QColor("black"))
-    view.setCurrentIndex(row)
-    QApplication.processEvents()
-    hovered = _composite(popup, QColor("black"))
+
+    def shots() -> tuple[QImage, QImage]:
+        view.selectionModel().clear()
+        QApplication.processEvents()
+        plain = _composite(popup, QColor("black"))
+        view.setCurrentIndex(row)
+        QApplication.processEvents()
+        return plain, _composite(popup, QColor("black"))
+
+    plain, hovered = shots()
+    # the same rows without their text, for the ground under it: the text can cover most of a
+    # row's few px (Georgia, the Gazette's serif on Windows), and their median is no ground
+    text = box.itemText(row.row())
+    box.blockSignals(True)
+    try:
+        box.setItemText(row.row(), "")
+        bare = shots()
+    finally:
+        box.setItemText(row.row(), text)
+        box.blockSignals(False)
     rect = view.visualRect(row).translated(at)
     rect = QRect(round(rect.x() * dpr), round(rect.y() * dpr), round(rect.width() * dpr),
                  round(rect.height() * dpr)).intersected(inside).adjusted(2, 2, -2, -2)
     fill = None
-    for what, image in (("item", plain), ("hovered item", hovered)):
+    for what, image, under in (("item", plain, bare[0]), ("hovered item", hovered, bare[1])):
         colours = _pixels(image, rect, step=1)
-        ground = _median(colours)
+        ground = _median(_pixels(under, rect, step=1))
         ink = max(colours, key=lambda c: _contrast(c, ground))
         fill = fill or ground
         if _contrast(ink, ground) < 4.5:
             faults.append(f"{what} {row.data()!r}: text {ink.name()} on {ground.name()} is "
                           f"{_contrast(ink, ground):.1f}:1")
+    if t.edge:  # a distressed edge (#391): checked against the shape the theme declares
+        EDGES_CHECKED.append(box.count() > box.maxVisibleItems())
+        return faults + _shape_faults(popup, t, dark, light)
     if popup.property("liquidPopup"):
         return faults  # glass: its edge is the lens's bevel, drawn by the shader
     EDGES_CHECKED.append(box.count() > box.maxVisibleItems())
@@ -417,6 +443,49 @@ def _list_faults(popup: QWidget, box, t) -> list[str]:
         if odd:
             faults.append(f"a band at its {side} edge ({odd[0].name()} on a {fill.name()} list)")
     return faults
+
+
+def _shape_faults(popup: QWidget, t, dark: QImage, light: QImage) -> list[str]:
+    """A popup in a theme with distressed edges against its declared outline: opaque everywhere
+    well inside it, transparent everywhere well outside it (the edge really is torn), the outline
+    itself no rectangle."""
+    kind = popup.property("liquidPopup")
+    path = distress.outline(t.edge, kind, popup.width(), popup.height())
+    dpr = popup.devicePixelRatioF()
+    faults, holes, solid, outside = [], 0, 0, 0
+    near = [QPointF(dx, dy) for dx in (-1.5, 0, 1.5) for dy in (-1.5, 0, 1.5)]
+    for y in range(0, dark.height(), 2):
+        for x in range(0, dark.width(), 2):
+            at = QPointF((x + 0.5) / dpr, (y + 0.5) / dpr)
+            inside = [path.contains(at + d) for d in near]
+            shows = _distance(dark.pixelColor(x, y), light.pixelColor(x, y)) > 8
+            if all(inside):
+                holes += shows
+            elif not any(inside):
+                outside += 1
+                solid += not shows
+    if holes:
+        faults.append(f"see-through inside its {t.edge} edge ({holes} px)")
+    if solid:
+        faults.append(f"painted outside its {t.edge} edge ({solid} px)")
+    if not outside:
+        faults.append(f"no {t.edge} edge: it fills its whole rectangle")
+    return faults + _buffer_faults(popup, path, near)
+
+
+def _buffer_faults(popup: QWidget, path, near) -> list[str]:
+    """What the window's own buffer holds outside the outline. The platform may ignore the mask
+    (Wayland takes it for input only, as the offscreen platform here does): then this buffer, as
+    Qt painted it, is what the compositor shows, and outside the outline it must be clear."""
+    buffer = popup.screen().grabWindow(popup.winId()).toImage()
+    dpr = buffer.devicePixelRatio()
+    painted = 0
+    for y in range(0, buffer.height(), 2):
+        for x in range(0, buffer.width(), 2):
+            at = QPointF((x + 0.5) / dpr, (y + 0.5) / dpr)
+            if not any(path.contains(at + d) for d in near):
+                painted += buffer.pixelColor(x, y).alpha() > 8
+    return [f"its buffer is painted outside the outline ({painted} px)"] if painted else []
 
 
 def test_every_dropdown_list_is_opaque_edge_clean_and_readable(window):
@@ -522,6 +591,40 @@ def test_no_text_is_cut_off_at_the_smallest_window(window):
 
 
 
+def test_an_edge_themes_rail_shows_every_page_at_the_smallest_window(window):
+    """At 1024x640 a theme with distressed edges (#391) shows every navigation button without
+    scrolling the rail: their heavier rules and faces cost height the older themes' rails don't
+    have to give (those scroll a little there)."""
+    if not _theme(window).edge:
+        pytest.skip("the older themes' rails may scroll at 640 px")
+    window.resize(1024, 640)
+    QApplication.processEvents()
+    rail = next(a for a in window.findChildren(QtWidgets.QScrollArea)
+                if a.widget() is not None and a.widget().findChildren(QPushButton, "Nav"))
+    scrolls = rail.verticalScrollBar().maximum()
+    window.resize(1440, 900)
+    assert scrolls == 0, f"{_theme(window).name}: the rail scrolls by {scrolls} px"
+
+
+def test_the_current_pages_icon_shows_on_its_button(window):
+    """The icon of the current page's navigation button stands out from that button's fill
+    (Extra Edition fills it with ink, the accent, which the icon was drawn in). Checked in the
+    themes with distressed edges (#391); a glass theme's translucent fill over its lights defeats
+    this simple probe."""
+    if not _theme(window).edge:
+        pytest.skip("probed in the #391 themes")
+    current = next(b for b in _pages(window) if b.isChecked())
+    image = current.grab().toImage()
+    size = current.iconSize()
+    # the icon leads the button, inside its left padding (the text, the same colour as the
+    # fill's opposite, starts after it)
+    box = QRect(6, (image.height() - size.height()) // 2, size.width() + 6, size.height())
+    colours = _pixels(image, box, step=1)
+    ground = image.pixelColor(2, image.height() // 2)
+    best = max(_contrast(c, ground) for c in colours)
+    assert best >= 3.0, f"{_theme(window).name}: icon at {best:.1f}:1 on {ground.name()}"
+
+
 def _bot_form_at(win, width: int):
     """The Bot tab's grid, with the window ``width`` wide."""
     _open(win, "Bots")
@@ -568,6 +671,24 @@ def _pairs(t) -> dict[str, tuple[QColor, QColor, float]]:
             "down figures": (QColor(t.down), card, 3.0)}
 
 
+#: the themes held to :func:`test_figures_and_notes_read_on_every_ground` (#391); the older ones
+#: miss it on their selected rows and are not changed here
+READ_ON_EVERY_GROUND = ("extra", "gazette", "phosphor", "neon")
+
+
+@pytest.mark.parametrize("key", READ_ON_EVERY_GROUND)
+def test_figures_and_notes_read_on_every_ground(key):
+    """Up, down and warning figures and muted text at 4.5:1 on the window, on a panel and on a
+    selected row: they are text, the triangle beside a figure doesn't make it readable."""
+    t = BUILTIN[key]
+    bg = QColor(t.bg)
+    grounds = {"bg": bg, "panel": _over(t.panel, bg), "selection": _over(t.selection, _card(t))}
+    weak = [f"{ink} on {name} {_contrast(_over(getattr(t, ink), ground), ground):.1f}:1"
+            for ink in ("up", "down", "warn", "muted") for name, ground in grounds.items()
+            if _contrast(_over(getattr(t, ink), ground), ground) < 4.5]
+    assert not weak, f"{t.name}: " + "; ".join(weak)
+
+
 @pytest.mark.parametrize("key", THEMES)
 def test_every_theme_keeps_its_colour_pairs_readable(key):
     t = BUILTIN[key]
@@ -595,3 +716,86 @@ def test_the_bot_editor_fits_its_pane_at_the_smallest_window(window):
     widest = max(tabs.widget(i).minimumSizeHint().width() for i in range(tabs.count()))
     window.resize(1440, 900)
     assert widest <= tabs.width() - 8, f"{widest} px in a {tabs.width()} px editor"
+
+
+# -- distressed edges (#391) ---------------------------------------------------------------------
+
+EDGE_THEMES = [k for k, t in BUILTIN.items() if t.edge]
+
+
+def _popups(qapp):
+    """One of each popup kind, made and shown: a menu, a tooltip, a dialog, a dropdown's list."""
+    menu = QtWidgets.QMenu()
+    for i in range(5):
+        menu.addAction(f"Item {i}")
+    menu.popup(QPoint(40, 40))
+    dialog = QtWidgets.QDialog()
+    dialog.resize(300, 160)
+    # a child that fills the whole window, as a dialog's own bars do: only the mask keeps it
+    # inside the outline
+    filler = QWidget(dialog, styleSheet="background: #808080;")
+    filler.setAttribute(QtCore.Qt.WidgetAttribute.WA_StyledBackground, True)
+    dialog.show()
+    qapp.processEvents()
+    filler.setGeometry(dialog.rect())
+    filler.lower()
+    holder = QWidget()
+    box = QComboBox(holder)
+    box.addItems(["1D", "1W", "1M", "3M", "Year to date"])
+    holder.show()
+    box.showPopup()
+    qapp.processEvents()
+    QtWidgets.QToolTip.showText(QPoint(60, 60), "A tooltip, long enough to see its edge", holder)
+    for _ in range(3):
+        qapp.processEvents()
+    tip = next(w for w in QApplication.topLevelWidgets()
+               if w.isVisible() and w.windowType() == QtCore.Qt.WindowType.ToolTip)
+    shown = {"menu": menu, "tip": tip, "dialog": dialog, "dropdown list": box.view().window()}
+    return shown, [menu, dialog, holder]
+
+
+@pytest.mark.parametrize("key", EDGE_THEMES)
+def test_every_popup_kind_has_its_themes_distressed_edge(qapp, key, tmp_path):
+    """In a theme with distressed edges no popup is a plain rectangle: its window is masked to
+    the declared outline, and its painted sheet is opaque inside that outline and transparent
+    outside it, at the corners too."""
+    from tradebot.gui.theme import ThemeManager
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply(key)
+    t = themes.current
+    shown, keep = _popups(qapp)
+    wrong = []
+    try:
+        for name, popup in shown.items():
+            mask = popup.mask()
+            if mask.isEmpty() or mask == QRegion(popup.rect()):
+                wrong.append(f"{name}: no mask, a plain rectangle")
+            dark, light = _composite(popup, QColor("black")), _composite(popup, QColor("white"))
+            wrong += [f"{name}: {f}" for f in _shape_faults(popup, t, dark, light)]
+    finally:
+        QtWidgets.QToolTip.hideText()
+        for w in keep:
+            w.close()
+        themes.apply("graphite")  # the next tests' popups in a plain theme
+        qapp.processEvents()
+    assert not wrong, f"{t.name}: " + "; ".join(wrong)
+
+
+def test_a_popup_takes_its_distressed_shape_off_in_a_plain_theme(qapp, tmp_path):
+    """Back in a theme without an edge style the popups are whole rectangles again."""
+    from tradebot.gui.theme import ThemeManager
+
+    themes = ThemeManager(user_dir=tmp_path)
+    themes.apply(EDGE_THEMES[0])
+    menu = QtWidgets.QMenu()
+    menu.addAction("Item")
+    menu.popup(QPoint(40, 40))
+    qapp.processEvents()
+    assert not menu.mask().isEmpty()
+    themes.apply("paper")
+    qapp.processEvents()
+    try:
+        assert menu.mask().isEmpty()
+    finally:
+        menu.close()
