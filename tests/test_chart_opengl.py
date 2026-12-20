@@ -100,3 +100,22 @@ def test_the_portfolio_currency_is_picked_in_settings_and_saved(themes, tmp_path
     dialog.portfolio_currency.setCurrentIndex(dialog.portfolio_currency.findData("USD"))
     assert portfolio_currency() == "USD"
     assert SettingsDialog(themes, "dark").portfolio_currency.currentData() == "USD"
+
+
+def test_an_opengl_canvas_in_a_glass_theme_is_opaque_so_each_frame_replaces_the_last(themes, monkeypatch):
+    """Nothing clears an OpenGL viewport's frame buffer: see-through, every pan and crosshair move
+    was drawn over the last frames. The software canvas stays see-through over the glass."""
+    from PyQt6.QtWidgets import QWidget
+
+    monkeypatch.setattr(chart_mod, "opengl_viewport", QWidget)  # stands in for the GL viewport
+    gl = chart_mod.ChartView(None, themes, ["TEST"], opengl=True)
+    software = chart_mod.ChartView(None, themes, ["TEST"])
+    for key in ("liquid", "rune", "glass", "graphite"):
+        themes.apply(key)
+        assert gl.canvas.backgroundBrush().color().alpha() == 255, key
+        assert gl.canvas.styleSheet() == "", key
+        see_through = themes.current.glass
+        assert (software.canvas.backgroundBrush().style().name == "NoBrush") == see_through, key
+    themes.apply("liquid")
+    fill = chart_mod.glass_fill(themes.current)  # the panel's tint over the window's dark ground
+    assert fill.alpha() == 255 and fill.lightness() < 60

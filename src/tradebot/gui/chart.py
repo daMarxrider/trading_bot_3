@@ -112,6 +112,16 @@ def opengl_viewport():
     return widget
 
 
+def glass_fill(t: Theme) -> QColor:
+    """A glass theme's panel as an opaque colour: the panel's tint over the window's background.
+    An OpenGL canvas gets it instead of a see-through background: nothing clears its frame buffer
+    then, so every frame was drawn over the last ones, a smear of old candles and labels."""
+    panel, bg = qcolor(t.panel), qcolor(t.bg)
+    a = panel.alphaF()
+    return QColor.fromRgbF(*(a * getattr(panel, c)() + (1 - a) * getattr(bg, c)()
+                             for c in ("redF", "greenF", "blueF")))
+
+
 def view_slice(item, x, pad: float = 0.0):
     """``(i0, i1, k)``: the points of the sorted ``x`` inside ``item``'s view (and ``pad`` beyond each edge, plus
     one more point, so lines leave the view instead of ending inside it), and how many of them share a pixel
@@ -1677,9 +1687,9 @@ class ChartView(QWidget):
 
     # -- rendering -------------------------------------------------------------------------------
     def _style(self, t: Theme):
-        bg = None if t.glass else t.panel
-        self.canvas.setBackground(qcolor(bg) if bg else None)
-        self.canvas.setStyleSheet(GLASS_VIEW if t.glass else "")
+        see_through = t.glass and not self.opengl
+        self.canvas.setBackground(None if see_through else glass_fill(t) if t.glass else qcolor(t.panel))
+        self.canvas.setStyleSheet(GLASS_VIEW if see_through else "")
         for plot in [self.price, *self.panes]:
             for name in ("left", "right", "bottom"):
                 ax = plot.getAxis(name)
