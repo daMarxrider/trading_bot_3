@@ -4,7 +4,7 @@
 rectangles, for themes that name an edge style in :attr:`Theme.edge`.
 
 One mechanism, any number of styles. A style is an :class:`EdgeStyle`: how deep its edge eats into
-the window, how each side's edge runs, how its corners go, and what marks (creases, cracks,
+the window, how each side's edge runs, how its corners go, and what marks (halftone, cracks,
 stains) its sheets and its panels' tile carry. :data:`STYLES` maps the names a theme may use.
 
 * :func:`outline` is the declared shape of a popup. It is seeded by the style and the popup's kind
@@ -50,7 +50,6 @@ from PyQt6.QtGui import (
     QColor,
     QFont,
     QImage,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -182,34 +181,9 @@ def _alpha(c: QColor, a: int) -> QColor:
     return c
 
 
-def _fold(p: QPainter, a: QPointF, b: QPointF, ink: QColor):
-    """A fold from ``a`` to ``b``: a shaded valley on one side, a lit ridge on the other, both
-    fading out over a few px, as a crumpled sheet smoothed flat again shows."""
-    dx, dy = b.x() - a.x(), b.y() - a.y()
-    length = math.hypot(dx, dy) or 1.0
-    n = QPointF(-dy / length, dx / length) * 7
-    grad = QLinearGradient(a - n, a + n)
-    grad.setColorAt(0.0, _alpha(ink, 0))
-    grad.setColorAt(0.42, _alpha(ink, 55))
-    grad.setColorAt(0.5, _alpha(ink, 110))
-    grad.setColorAt(0.53, _alpha(QColor("#ffffff"), 170))
-    grad.setColorAt(0.65, _alpha(QColor("#ffffff"), 60))
-    grad.setColorAt(1.0, _alpha(QColor("#ffffff"), 0))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QBrush(grad))
-    p.drawPolygon(QPolygonF([a - n, b - n, b + n, a + n]))
-
-
 def _creases(c: Canvas):
-    """Folds across the sheet and a patch of halftone."""
+    """A patch of halftone. No fold lines: drawn across a popup they ran through its rows."""
     w, h, rng = c.w, c.h, c.rng
-    for _ in range(int(rng.integers(3, 6))):
-        # the ends as shares of the sheet: the folds stretch with it as it resizes
-        a = QPointF(rng.random() * w, 0) if rng.random() < 0.5 else QPointF(0, rng.random() * h)
-        b = QPointF(rng.random() * w, h) if rng.random() < 0.5 else QPointF(w, rng.random() * h)
-        mid = (a + b) / 2 + QPointF(rng.uniform(-12, 12), rng.uniform(-12, 12))
-        _fold(c.p, a, mid, c.ink)
-        _fold(c.p, mid, b, c.ink)
     _halftone(c, QPointF(rng.random() * w, rng.random() * h), max(40.0, min(w, h) * 0.5), 70)
 
 
@@ -335,13 +309,7 @@ def _tears(c: Canvas):
 
 
 def _hud(c: Canvas):
-    """A HUD's plot: crosses on a grid and noise."""
-    p = c.p
-    p.setPen(QPen(_alpha(c.edge, 70), 1))
-    for x in np.arange(16.5, c.w, 32):
-        for y in np.arange(16.5, c.h, 32):
-            p.drawLine(QPointF(x - 2.5, y), QPointF(x + 2.5, y))
-            p.drawLine(QPointF(x, y - 2.5), QPointF(x, y + 2.5))
+    """A HUD's noise. No grid of crosses: it cluttered the rows of a popup."""
     _noise(c, int(c.w * c.h / 900), 90)
 
 
