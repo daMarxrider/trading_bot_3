@@ -4,6 +4,7 @@ package io.github.damarxrider.tradebot.scanner
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import io.github.damarxrider.tradebot.theme.caps
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -275,15 +276,16 @@ private fun HeaderCell(label: String, key: SortKey, sort: TableSort?, width: Dp,
     }
     Box(
         Modifier.width(width).height(40.dp)
+            .then(colors.headerFill?.let { Modifier.background(it) } ?: Modifier)
             .selectable(selected = on, role = Role.Button, onClick = { onTap(key) })
             .semantics { contentDescription = "Sort by $label" + if (on) if (sort!!.descending) ", descending" else ", ascending" else "" }
             .padding(horizontal = 10.dp),
         contentAlignment = if (align == TextAlign.Start) Alignment.CenterStart else Alignment.CenterEnd,
     ) {
         Text(
-            label + arrow,
-            color = if (on) colors.accent else colors.muted,
-            style = LocalTradebotType.current.label.copy(fontWeight = FontWeight.Medium),
+            colors.caps(label) + arrow,
+            color = io.github.damarxrider.tradebot.ui.headerColor(colors, on),
+            style = LocalTradebotType.current.label.copy(fontWeight = if (colors.edge != null) FontWeight.Bold else FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = align,

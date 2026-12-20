@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.scripts
 
 import io.github.damarxrider.tradebot.theme.screenBackground
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -27,10 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -249,9 +250,9 @@ fun ScriptEditor(state: ScriptsState) {
         }
     }
     if (confirmDelete) {
-        androidx.compose.material3.AlertDialog(
+        io.github.damarxrider.tradebot.ui.AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete $file?") },
+            title = { DialogTitle("Delete $file?") },
             text = { Text("Its indicators and strategies disappear from the app. Charts and alerts that use them stop working.") },
             confirmButton = { TextButton(onClick = { state.store.delete(file); state.changed(); confirmDelete = false; close() }) { Text("Delete", color = colors.down) } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },

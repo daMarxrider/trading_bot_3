@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.account
 
 import io.github.damarxrider.tradebot.theme.screenBackground
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import io.github.damarxrider.tradebot.ui.rememberAppScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,12 +22,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -166,7 +167,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
         val real = state.broker?.let { state.isTestnet(it) } != true
         AlertDialog(
             onDismissRequest = { review = null },
-            title = { Text(if (state.side == "buy") "Buy ${r.base}?" else "Sell ${r.base}?") },
+            title = { DialogTitle(if (state.side == "buy") "Buy ${r.base}?" else "Sell ${r.base}?") },
             text = {
                 Text(
                     "${state.side.replaceFirstChar { it.uppercase() }} ${plainDecimal(amount, r.step)} ${r.base} " +
@@ -186,7 +187,7 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
         AlertDialog(
             onDismissRequest = { riskNotice = false },
             icon = { Icon(TbIcons.Alert, null, tint = colors.down) },
-            title = { Text("Trade with real money?") },
+            title = { DialogTitle("Trade with real money?") },
             text = {
                 Column {
                     Text(

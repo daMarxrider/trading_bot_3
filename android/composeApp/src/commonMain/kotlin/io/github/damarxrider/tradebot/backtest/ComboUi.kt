@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.backtest
 
 import androidx.compose.foundation.layout.Arrangement
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,8 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -115,7 +116,7 @@ internal fun SavedComboRow(state: BacktestState, combo: Combo) {
     if (confirm) {
         AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("Delete ${combo.id}?") },
+            title = { DialogTitle("Delete ${combo.id}?") },
             text = { Text("Combos and pools that use it stop working until it is saved again.") },
             confirmButton = { TextButton(onClick = { state.deleteCombo(combo.id); confirm = false }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
@@ -130,7 +131,7 @@ private fun SaveComboDialog(onSave: (String, String) -> String?, onDismiss: () -
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save combo") },
+        title = { DialogTitle("Save combo") },
         text = {
             Column {
                 OutlinedTextField(
@@ -171,7 +172,7 @@ private fun ComboBuilderDialog(onEntry: (String) -> Unit, onExit: (String) -> Un
     )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Combo builder") },
+        title = { DialogTitle("Combo builder") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("Members", style = type.title)

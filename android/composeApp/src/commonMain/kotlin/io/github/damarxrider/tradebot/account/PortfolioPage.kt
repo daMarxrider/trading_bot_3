@@ -29,7 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,6 +61,7 @@ import io.github.damarxrider.tradebot.rememberOpenTextFile
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.ChangeText
 import io.github.damarxrider.tradebot.ui.ScrollTabs
@@ -132,7 +133,7 @@ private fun Holdings(state: PortfolioState, orders: OrderState, onOpenSymbol: (S
                 val brokers = s?.holdings?.map { it.broker }?.distinct()?.size ?: 0
                 Text("Total (${state.currency}) · $brokers broker${if (brokers == 1) "" else "s"}", color = colors.muted, style = type.label)
                 val shown = state.shown
-                Text(money(shown.sumOf { it.value } + state.shownCash), color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+                Text(money(shown.sumOf { it.value } + state.shownCash), color = colors.text, style = type.appBarTitle.copy(fontFamily = type.sans, fontWeight = FontWeight.SemiBold))
                 val day = PortfolioSummary(shown).dayChange
                 val total = shown.sumOf { it.value }
                 if (total > 0 && day != 0.0) {

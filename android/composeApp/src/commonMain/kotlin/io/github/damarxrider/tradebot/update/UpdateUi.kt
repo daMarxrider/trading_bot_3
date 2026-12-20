@@ -2,13 +2,14 @@
 package io.github.damarxrider.tradebot.update
 
 import io.github.damarxrider.tradebot.ui.rememberAppScope
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import io.github.damarxrider.tradebot.ui.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,7 +49,7 @@ fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: Stri
     state.notice?.let { notice ->
         AlertDialog(
             onDismissRequest = { state.notice = null },
-            title = { Text("Update checks are off") },
+            title = { DialogTitle("Update checks are off") },
             text = { Text(notice) },
             confirmButton = { TextButton(onClick = { state.notice = null }) { Text("OK") } },
         )
@@ -73,7 +74,7 @@ fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: Stri
     when (val s = step) {
         Step.Offer -> AlertDialog(
             onDismissRequest = ::close,
-            title = { Text("tradebot ${release.version} is out") },
+            title = { DialogTitle("tradebot ${release.version} is out") },
             text = {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                     Text("You have $current. What's new:", color = colors.muted, style = type.secondary)
@@ -87,7 +88,7 @@ fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: Stri
         )
         Step.Permission -> AlertDialog(
             onDismissRequest = { state.permissionDenied(); step = Step.Offer },
-            title = { Text("Allow tradebot to install the update") },
+            title = { DialogTitle("Allow tradebot to install the update") },
             text = {
                 Text(
                     "Android installs apps from outside the Play Store only for apps you allow. Open the setting, allow " +
@@ -105,7 +106,7 @@ fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: Stri
         )
         Step.Downloading -> AlertDialog(
             onDismissRequest = {},
-            title = { Text("Downloading ${release.version}") },
+            title = { DialogTitle("Downloading ${release.version}") },
             text = {
                 Column {
                     LinearProgressIndicator(progress = { progress }, Modifier.fillMaxWidth())
@@ -116,7 +117,7 @@ fun UpdateDialogs(state: UpdateState, installer: UpdateInstaller?, current: Stri
         )
         is Step.Failed -> AlertDialog(
             onDismissRequest = ::close,
-            title = { Text("The update wasn't installed") },
+            title = { DialogTitle("The update wasn't installed") },
             text = { Text(s.message) },
             confirmButton = { TextButton(onClick = ::download) { Text("Try again") } },
             dismissButton = { TextButton(onClick = ::close) { Text("Later") } },

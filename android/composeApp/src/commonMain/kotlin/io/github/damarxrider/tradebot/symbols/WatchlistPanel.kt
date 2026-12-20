@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.symbols
 
 import io.github.damarxrider.tradebot.theme.solidSurface
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -25,8 +26,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -135,7 +136,7 @@ private fun ListTabs(state: MarketsState, current: Int) {
                             .drawBehind {
                                 if (on) {
                                     val h = 3.dp.toPx()
-                                    drawRect(colors.accent, Offset(0f, size.height - h), Size(size.width, h))
+                                    drawRect(colors.tabRule, Offset(0f, size.height - h), Size(size.width, h))
                                 }
                             }
                             .padding(horizontal = 14.dp),
@@ -176,7 +177,7 @@ private fun NewListDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit, tak
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New watchlist") },
+        title = { DialogTitle("New watchlist") },
         text = {
             OutlinedTextField(
                 value = name,

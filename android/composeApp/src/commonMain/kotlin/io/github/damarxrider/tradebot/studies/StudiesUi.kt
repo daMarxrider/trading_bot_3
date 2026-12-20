@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.studies
 
 import io.github.damarxrider.tradebot.theme.solid
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import io.github.damarxrider.tradebot.theme.solidSurface
 import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.chart.ClearDrawingsDialog
@@ -35,12 +36,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
+import io.github.damarxrider.tradebot.ui.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -80,6 +81,7 @@ import io.github.damarxrider.tradebot.indicators.Category
 import io.github.damarxrider.tradebot.indicators.Indicator
 import io.github.damarxrider.tradebot.indicators.Indicators
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
 import io.github.damarxrider.tradebot.ui.SearchField
@@ -229,9 +231,9 @@ internal fun ScreenBar(title: String, lead: @Composable () -> Unit, actions: @Co
     Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         lead()
         Text(
-            title,
+            LocalTradebotColors.current.caps(title),
             Modifier.weight(1f).padding(start = 4.dp),
-            color = LocalTradebotColors.current.text,
+            color = LocalTradebotColors.current.titleInk,
             style = LocalTradebotType.current.appBarTitle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -409,7 +411,7 @@ private fun SaveLoadoutDialog(suggested: String, taken: List<String>, onDismiss:
     val clean = name.trim()
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Save loadout") },
+        title = { DialogTitle("Save loadout") },
         text = {
             OutlinedTextField(
                 value = name,

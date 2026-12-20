@@ -4,9 +4,12 @@
 package io.github.damarxrider.tradebot.screener
 
 import io.github.damarxrider.tradebot.theme.panel
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import io.github.damarxrider.tradebot.theme.screenBackground
 import io.github.damarxrider.tradebot.ui.BackgroundLoad
 import androidx.compose.foundation.background
+import io.github.damarxrider.tradebot.theme.caps
+import io.github.damarxrider.tradebot.ui.headerColor
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,15 +34,15 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
+import io.github.damarxrider.tradebot.ui.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -288,7 +291,7 @@ private fun ConditionDialog(initial: Condition?, onDismiss: () -> Unit, onSave: 
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add condition" else "Edit condition") },
+        title = { DialogTitle(if (initial == null) "Add condition" else "Edit condition") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Tip(column.tip, Modifier.fillMaxWidth(), column.title) {
@@ -555,12 +558,13 @@ private fun HeaderCell(text: String, column: ScreenColumn?, state: ScreenerState
     val on = column != null && column == state.sortedBy
     val arrow = if (on) (if (state.descending) " ▾" else " ▴") else ""
     Tip(column?.let { "${it.tip} Tap to sort by it; again to flip the order." } ?: "Tap a row to chart the symbol.", title = column?.title ?: text) { Text(
-        text + arrow,
+        colors.caps(text) + arrow,
         Modifier.width(width).height(40.dp)
+            .then(colors.headerFill?.let { Modifier.background(it) } ?: Modifier)
             .then(if (column != null) Modifier.selectable(selected = on, role = Role.Button, onClick = { state.sortBy(column) }) else Modifier)
             .padding(start = if (align == TextAlign.Start) 16.dp else 4.dp, end = 12.dp, top = 12.dp),
-        color = if (on) colors.accent else colors.muted,
-        style = LocalTradebotType.current.label,
+        color = headerColor(colors, on),
+        style = LocalTradebotType.current.label.let { if (colors.edge != null) it.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) else it },
         textAlign = align,
         maxLines = 1,
     ) }

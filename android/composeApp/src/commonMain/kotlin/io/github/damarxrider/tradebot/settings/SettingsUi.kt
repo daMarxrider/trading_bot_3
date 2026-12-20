@@ -6,6 +6,7 @@ import io.github.damarxrider.tradebot.theme.screenBackground
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,10 +28,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -75,6 +76,16 @@ import io.github.damarxrider.tradebot.theme.drawBackdrop
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
+import io.github.damarxrider.tradebot.theme.caps
+import io.github.damarxrider.tradebot.theme.ExtraColors
+import io.github.damarxrider.tradebot.theme.GazetteColors
+import io.github.damarxrider.tradebot.theme.PhosphorColors
+import io.github.damarxrider.tradebot.theme.NeonColors
+import io.github.damarxrider.tradebot.theme.EdgeStyle
+import io.github.damarxrider.tradebot.theme.EdgeShape
+import io.github.damarxrider.tradebot.theme.PopupKind
+import io.github.damarxrider.tradebot.theme.edgeSheet
+import io.github.damarxrider.tradebot.theme.resolveColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.theme.PaperColors
 import io.github.damarxrider.tradebot.theme.ThemeChoice
@@ -185,11 +196,9 @@ internal fun Note(text: String, color: Color = LocalTradebotColors.current.muted
 private fun MainList(settings: AppSettings, deps: SettingsDeps) {
     val version = rememberAppVersion()
     val themeName = when (settings.theme) {
-        ThemeChoice.System -> "Follows the system"
-        ThemeChoice.Graphite -> "Graphite"
-        ThemeChoice.Paper -> "Paper"
         ThemeChoice.Liquid -> "Liquid · glass motion ${settings.glassMotion.label.lowercase()}"
-    } + if (settings.materialYou) " · Material You" else ""
+        else -> settings.theme.title
+    } + if (settings.materialYou && resolveColors(settings.theme, false).edge == null) " · Material You" else ""
     val brokers = deps.keys.connected
     val custom = settings.customFeeds.size
     val cacheBytes = settings.cacheUsage().sumOf { it.third }
@@ -282,6 +291,17 @@ private val THEME_TIPS = mapOf(
     ThemeChoice.Graphite to "Dark grey, easy on the eyes at night.",
     ThemeChoice.Paper to "Light and warm, for daylight.",
     ThemeChoice.Liquid to "Dark glass over coloured light. Panels bend the light behind them; how much it moves is under Glass motion.",
+    ThemeChoice.Extra to "A 1920s special edition: yellowed newsprint, ink-black headlines in capitals, red as the spot colour. Menus and dialogs are torn, creased sheets.",
+    ThemeChoice.Gazette to "An 1890s gazette: aged paper and a book serif. Menus and dialogs are old cards, chipped and cracked, with foxing.",
+    ThemeChoice.Phosphor to "A green CRT terminal in monospace. Menus and dialogs have chamfered edges, a dropped corner, scanline tears and a glowing border.",
+    ThemeChoice.Neon to "A cyan and magenta HUD in monospace. Menus and dialogs have cut and notched corners, a grid of crosses and a glowing border.",
+)
+
+/** The theme cards, in order. */
+private val THEME_CARDS = listOf(
+    ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors, ThemeChoice.Liquid to LiquidColors,
+    ThemeChoice.Extra to ExtraColors, ThemeChoice.Gazette to GazetteColors, ThemeChoice.Phosphor to PhosphorColors,
+    ThemeChoice.Neon to NeonColors,
 )
 
 /**
@@ -294,33 +314,34 @@ private fun ThemeScreen(settings: AppSettings) {
     val type = LocalTradebotType.current
     val follow = settings.theme == ThemeChoice.System
     val shown = if (follow) (if (colors.isDark) ThemeChoice.Graphite else ThemeChoice.Paper) else settings.theme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(ThemeChoice.Graphite to GraphiteColors, ThemeChoice.Paper to PaperColors, ThemeChoice.Liquid to LiquidColors).forEach { (choice, palette) ->
-            val on = shown == choice
-            Tip(THEME_TIPS.getValue(choice), Modifier.weight(1f), choice.name) { Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .border(if (on) 2.dp else 1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(14.dp))
-                    .clickable { settings.chooseTheme(choice) }.padding(8.dp),
-            ) {
-                ThemePreview(palette)
-                Row(Modifier.padding(top = 8.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (on) Icon(TbIcons.Check, null, Modifier.size(18.dp).padding(end = 4.dp), tint = colors.accent)
-                    Text(choice.name, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
-                }
-            } }
-        }
-    }
+    // picked on the decision page (#391): the everyday themes in a row, the period pieces two by two under their own head
+    SubHeader("Everyday", muted = true)
+    ThemeCardRow(THEME_CARDS.take(3), shown, settings)
+    SubHeader("Period pieces · popups with torn, chipped or glitched edges", muted = true)
+    THEME_CARDS.drop(3).chunked(2).forEach { ThemeCardRow(it, shown, settings) }
     SwitchRow("Follow system", "Graphite at night, Paper by day", follow) {
         settings.chooseTheme(if (it) ThemeChoice.System else if (colors.isDark) ThemeChoice.Graphite else ThemeChoice.Paper)
     }
     if (settings.theme == ThemeChoice.Liquid) GlassMotionChoice(settings)
     val supported = dynamicAccent(colors.isDark) != null
+    val ownAccent = colors.edge != null // the distressed themes keep their ink or phosphor
     SwitchRow(
         "Material You colours",
-        if (supported) "Accent from your wallpaper; up / down stay fixed" else "Needs Android 12 or newer",
-        settings.materialYou && supported, enabled = supported,
+        when {
+            !supported -> "Needs Android 12 or newer"
+            ownAccent -> "Off in ${settings.theme.title}: it keeps its own accent"
+            else -> "Accent from your wallpaper; up / down stay fixed"
+        },
+        settings.materialYou && supported && !ownAccent, enabled = supported && !ownAccent,
     ) { settings.chooseMaterialYou(it) }
-    val upDown = if (colors.liquid) "Mint up, rose down" else "Blue-teal up, vermilion down"
+    val upDown = when {
+        colors.liquid -> "Mint up, rose down"
+        colors.edge == EdgeStyle.Torn -> "Blue up, red down"
+        colors.edge == EdgeStyle.Chipped -> "Green up, oxblood down"
+        colors.edge == EdgeStyle.Glitch -> "Phosphor green up, hot pink down"
+        colors.edge == EdgeStyle.Notched -> "Cyan up, magenta down"
+        else -> "Blue-teal up, vermilion down"
+    }
     Row(null, "Up / down colours", "$upDown, always with a triangle") {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Triangle(true, colors.up)
@@ -342,13 +363,40 @@ private fun GlassMotionChoice(settings: AppSettings) {
     }
 }
 
+/** A row of theme cards, each as wide as the others; [shown] is the one ticked. */
+@Composable
+private fun ThemeCardRow(cards: List<Pair<ThemeChoice, TradebotColors>>, shown: ThemeChoice, settings: AppSettings) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        cards.forEach { (choice, palette) ->
+            val on = shown == choice
+            Tip(THEME_TIPS.getValue(choice), Modifier.weight(1f), choice.title) { Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .border(if (on) 2.dp else 1.dp, if (on) colors.accent else colors.border, RoundedCornerShape(14.dp))
+                    .selectable(selected = on, role = androidx.compose.ui.semantics.Role.RadioButton) { settings.chooseTheme(choice) }.padding(8.dp),
+            ) {
+                ThemePreview(palette)
+                Row(Modifier.padding(top = 8.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (on) Icon(TbIcons.Check, null, Modifier.size(18.dp).padding(end = 4.dp), tint = colors.accent)
+                    Text(choice.title, color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            } }
+        }
+    }
+}
+
 @Composable
 private fun ThemePreview(p: TradebotColors) {
     val back = if (p.liquid) Modifier.drawBehind { drawBackdrop(Offset.Zero, size) } else Modifier.background(p.bg)
-    Column(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(8.dp)).then(back).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth(0.5f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.accent))
+    val r = p.radius
+    Column(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape((r ?: 8f).dp)).then(back).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth(0.5f).height(8.dp).clip(RoundedCornerShape((r ?: 4f).dp)).background(p.accent))
+        // a distressed theme's card shows its edge: the panel is one of its sheets in miniature
+        val panel = p.edge?.let { Modifier.clip(EdgeShape(it, PopupKind.Tip)).edgeSheet(p.copy(menu = p.surface), PopupKind.Tip) }
+            ?: Modifier.clip(RoundedCornerShape(6.dp)).background(p.surface)
         Row(
-            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(p.surface).padding(6.dp),
+            Modifier.weight(1f).fillMaxWidth().then(panel).padding(6.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom,
         ) {
             listOf(0.3f, 0.5f, 0.4f, 0.7f, 0.55f, 0.8f, 0.65f).forEachIndexed { i, h ->
@@ -639,7 +687,7 @@ private fun AboutScreen() {
     val type = LocalTradebotType.current
     val uri = LocalUriHandler.current
     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)) {
-        Text("tradebot", color = colors.text, style = type.appBarTitle.copy(fontWeight = FontWeight.SemiBold))
+        Text(colors.caps("tradebot"), color = colors.titleInk, style = type.appBarTitle.copy(fontWeight = if (type.display == type.sans) FontWeight.SemiBold else type.displayWeight))
         Text("Version ${rememberAppVersion()} · GPL-3.0-or-later", color = colors.muted, style = type.secondary)
     }
     Text(
@@ -664,4 +712,5 @@ private const val LICENCES =
         "version 3 or (at your option) any later version. It comes with NO WARRANTY.\n\n" +
         "IBM Plex Sans and IBM Plex Mono: SIL Open Font License 1.1, © IBM Corp.\n\n" +
         "Inter (the Liquid theme): SIL Open Font License 1.1, © The Inter Project Authors.\n\n" +
+        "Anton (the Extra Edition theme's headlines): SIL Open Font License 1.1, © The Anton Project Authors.\n\n" +
         "Kotlin, Jetpack Compose, Ktor and kotlinx: Apache License 2.0."

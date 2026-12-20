@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.evolve
 
 import androidx.compose.foundation.horizontalScroll
+import io.github.damarxrider.tradebot.ui.DialogTitle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import io.github.damarxrider.tradebot.ui.AlertDialog
+import io.github.damarxrider.tradebot.ui.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
+import io.github.damarxrider.tradebot.ui.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -271,7 +272,7 @@ private fun Result(state: EvolveState, r: EvolutionResult, modifier: Modifier) {
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { saving = false },
-            title = { Text("Save as strategy") },
+            title = { DialogTitle("Save as strategy") },
             text = {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it.take(40); err = null }, label = { Text("Name") }, singleLine = true,
