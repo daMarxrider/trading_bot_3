@@ -136,12 +136,12 @@ def test_choosing_a_theme_saves_it_but_starting_up_doesnt(config_file, monkeypat
     assert themes.current.name == "Modern Dark"
     window.show_settings()  # the gear button
     box = window._settings_dialog.theme_box
-    assert box.currentData() == "dark"  # opening the dialog with the current theme writes nothing either
+    assert box.current() == "dark"  # opening the dialog with the current theme writes nothing either
     assert config_file.read_text() == USER_CONFIG
-    box.setCurrentIndex(box.findData("light"))  # the user picks Light
+    box.pick("light")  # the user picks Light
     assert themes.current.name == "Light" and load_config()["theme"] == "light"
     window.show_settings()  # opened again: shows the theme picked last time
-    assert window._settings_dialog.theme_box.currentData() == "light"
+    assert window._settings_dialog.theme_box.current() == "light"
     assert "# set by hand once" in config_file.read_text() and "# keep these" in config_file.read_text()
     window.close()
 
@@ -162,6 +162,6 @@ def test_unknown_configured_theme_falls_back_to_graphite(config_file, monkeypatc
     themes = ThemeManager(user_dir=config_file.parent / "themes")
     window = gui.MainWindow(themes, "deleted-user-theme", Settings(config_file.parent / "settings.json"))
     window.show_settings()
-    assert themes.current.name == "Graphite" and window._settings_dialog.theme_box.currentData() == "graphite"
+    assert themes.current.name == "Graphite" and window._settings_dialog.theme_box.current() == "graphite"
     assert not config_file.exists()  # and nothing written
     window.close()
