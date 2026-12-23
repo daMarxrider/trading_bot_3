@@ -212,6 +212,3 @@ countries. In our ETFs since 2009 the alpha after costs was 0.3% a year (t = 0.1
 1. Paper-trade `ibs_reversion` and `timed_trend` on stock indices from now on: the only truly unseen data.
 2. A ranking backtest across many stocks for `ma_distance` and `trend_tstat.r2`, once there is price data that includes
    delisted stocks.
-3. Volatility sizing counts 365 days a year for daily stock candles instead of 252
-   (`algorithms/sizing.py`, `periods_per_year`), so it overstates their volatility by about 20% and buys too little.
-   Found while reading the code; not changed here.
