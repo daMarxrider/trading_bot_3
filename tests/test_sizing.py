@@ -143,6 +143,24 @@ def test_daily_candles_are_365_and_a_quarter_a_year():
     assert periods_per_year(OHLC.from_frame(frame(50))) == pytest.approx(365.25)
 
 
+@pytest.mark.parametrize("index", [
+    pd.bdate_range("2020-01-01", periods=1500, tz="UTC"),
+    pd.DatetimeIndex([d + pd.Timedelta(hours=h) for d in pd.bdate_range("2020-01-01", periods=300, tz="UTC")
+                      for h in range(14, 21)]),
+], ids=["daily", "hourly"])
+def test_the_vol_model_hits_its_target_on_stock_candles(index):
+    # 5% volatility for a year of this many candles; aiming at 2% must size every position at about 0.4
+    from tradebot.algorithms.sizing import multiplier
+    from tradebot.core.series import OHLC
+
+    years = (index[-1] - index[0]).days / 365.25
+    per_candle = 0.05 / (len(index) / years) ** 0.5
+    close = 100 * np.exp(np.cumsum(np.where(np.arange(len(index)) % 2, 1, -1) * per_candle))
+    df = pd.DataFrame({k: close for k in ("open", "high", "low", "close")}, index=index)
+    size = multiplier("vol", OHLC.from_frame(df), np.ones(len(df)), {"size.target_vol": 0.02, "size.window": 20})
+    assert size[30:] == pytest.approx(0.4, rel=0.01)
+
+
 def test_an_unknown_sizing_model_is_refused_in_the_size_calculation():
     from tradebot.algorithms.sizing import multiplier
     from tradebot.core.series import OHLC
