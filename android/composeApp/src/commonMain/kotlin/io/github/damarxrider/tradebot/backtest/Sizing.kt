@@ -49,15 +49,6 @@ enum class SizingModel(val key: String, val label: String, val description: Stri
     }
 }
 
-/** Candles per year from the candle times (252 without them), as the sizing models count them. */
-fun sizingPeriodsPerYear(o: Ohlc): Double {
-    val t = o.time ?: return 252.0
-    if (t.size < 2) return 252.0
-    val diffs = DoubleArray(t.size - 1) { t[it + 1] - t[it] }.sorted()
-    val step = if (diffs.size % 2 == 1) diffs[diffs.size / 2] else (diffs[diffs.size / 2 - 1] + diffs[diffs.size / 2]) / 2
-    return if (step > 0) 365.25 * 86400 / step else 252.0
-}
-
 /** The size 0..1 per candle of [model] with parameters [p] for the signal [pos] (desktop `multiplier`). */
 fun sizeMultiplier(model: SizingModel, o: Ohlc, pos: DoubleArray, p: Map<String, Double>): DoubleArray {
     val n = pos.size
@@ -67,7 +58,7 @@ fun sizeMultiplier(model: SizingModel, o: Ohlc, pos: DoubleArray, p: Map<String,
         SizingModel.Fixed -> DoubleArray(n) { p.getValue("fraction") }
         SizingModel.Vol -> {
             val w = p.getValue("window").toInt()
-            val ppy = sizingPeriodsPerYear(o)
+            val ppy = o.time?.let(::periodsPerYear) ?: 252.0 // as the metrics count them: no weekends or nights for stocks
             val vol = rollingStd(ret, w)
             DoubleArray(n) { if (vol[it].isNaN()) 1.0 else p.getValue("target_vol") / max(vol[it] * sqrt(ppy), 1e-9) }
         }

@@ -63,12 +63,14 @@ DESCRIPTIONS = {
 
 
 def periods_per_year(o: OHLC) -> float:
-    """Candles per year, from the candle times (252 without them)."""
+    """Candles per year as the metrics count them: how many there really are, so stocks get no weekends or nights
+    (252 without candle times). Measured over the candles given, so it needs a few dozen to be accurate."""
+    from tradebot.backtest.metrics import infer_periods_per_year  # the backtest package imports the algorithms
+
     if o.time is None:
         return 252.0
     t = o.time.detach().cpu().numpy() if ops.is_torch(o.time) else np.asarray(o.time)
-    step = float(np.median(np.diff(t))) if len(t) > 1 else 0.0
-    return 365.25 * 86400 / step if step > 0 else 252.0
+    return infer_periods_per_year(pd.to_datetime(t, unit="s"))
 
 
 def _at_last_entry(value, pos):
