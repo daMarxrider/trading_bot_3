@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-from tradebot.algorithms import combo, elliott, pool  # noqa: F401  (register the Elliott wave strategy, pool, combo)
+from tradebot.algorithms import combo, elliott, pool, research  # noqa: F401  (register them)
 from tradebot.algorithms.base import ALGORITHMS, BaseAlgorithm
 from tradebot.algorithms.builtin import VotingEnsemble, build_algorithm
 

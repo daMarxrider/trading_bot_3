@@ -50,6 +50,7 @@ bots, a desktop app (PyQt6) and a terminal CLI. It is licensed under the GNU GPL
 
 **Concepts**
 
+* [Research](../RESEARCH.md): strategies and indicators from papers, and how they did in our own tests
 * [Strategies](strategies.md): the built-in strategies, `vote`, `pool`, the combo builder, Elliott waves, halving cycle
 * [Metrics](metrics.md): what every number in the results means
 * [How the optimizers work](optimizers.md): GA, PSO, walk-forward, meta-search, pool, slippage, baselines

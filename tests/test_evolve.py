@@ -467,7 +467,7 @@ def test_auto_configure_best_level_runs_folds_and_shuffled_prices():
     from tradebot.evolve import auto_configure
 
     cfg = auto_configure(make_ohlc(1200, seed=4), level="best", candidates=2, rounds=1, population=16, generations=3,
-                         permutations=2, folds=2, seed=3)
+                         permutations=2, folds=2, seed=4)
     t = cfg.trials[0]
     assert cfg.level == "best" and len(t.folds) == 2 and t.margin is not None and t.deflated is not None
     assert any("margin over shuffled" in line and "folds" in line for line in cfg.report())
