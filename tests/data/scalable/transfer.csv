@@ -1,0 +1,5 @@
+date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
+2025-03-02;08:00:00;Executed;M4;Example Moved;Security;Security transfer;DE00TEST0080;25;11,00;275,00;;;EUR
+2025-03-01;14:00:00;Executed;M3;Example Moved;Security;Security transfer;DE00TEST0080;-25;11,00;-275,00;;;EUR
+2025-03-01;09:00:00;Executed;M2;Example Moved;Security;Savings plan;DE00TEST0080;5;10,00;-50,00;0,00;;EUR
+2025-01-01;09:00:00;Executed;M1;Example Moved;Security;Buy;DE00TEST0080;20;10,00;-200,00;0,99;;EUR

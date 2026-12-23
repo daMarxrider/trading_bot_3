@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Golden values for the phone's sync records and merge (#336, #345), from the desktop's
 ``tradebot.sync`` and ``tradebot.sync_settings``: the key and digest of made-up fills and
-documents, the plan of a few merges, canonical JSON, the settings' defaults, and settings values
-the phone must keep to the byte (or know it can't). The phone must compute the same keys and digests, or the two devices would see every
+documents, the plan of a few merges, canonical JSON, the settings' defaults, settings values
+the phone must keep to the byte (or know it can't), and the documents rebuilt from what an import
+kept (#407). The phone must compute the same keys and digests, or the two devices would see every
 record as changed.
 
     PYTHONPATH=$PWD/src .venv/bin/python android/tools/sync_goldens.py
@@ -11,9 +12,23 @@ record as changed.
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
-from tradebot.sync import DELETED, digest, fill_data, fill_key, pack, plan
+from tradebot.brokers.scalable_csv import parse_scalable
+from tradebot.dividends import ShareChange, distributions, share_changes
+from tradebot.ledger import Ledger, ledger_events
+from tradebot.sync import (
+    DELETED,
+    digest,
+    fill_data,
+    fill_key,
+    millis,
+    pack,
+    plan,
+    rebuilt_export,
+    rebuilt_trades,
+)
 from tradebot.sync_server import commitment, pairing_code
 from tradebot.sync_settings import canonical, defaults, setting
 
@@ -97,6 +112,43 @@ CANNOT_KEEP = [
 ]
 
 
+#: a trades file as the phone keeps it: its share changes
+TRADES = [ShareChange(date(2024, 1, 10), "SAP.DE", "SAP.DE", 2.0),
+          ShareChange(date(2024, 2, 1), "Example, Inc", "Example, Inc", 1e-05),
+          ShareChange(date(2024, 3, 5), "SAP.DE", "SAP.DE", -0.5)]
+
+
+def _changes(changes) -> list:
+    return [[c.day.isoformat(), c.isin, c.name, c.shares] for c in changes]
+
+
+def rebuild_goldens() -> list[dict]:
+    """The made-up exports, what the phone keeps of their import (its stored JSON) and the export
+    rebuilt from that; a trades file's share changes and the file rebuilt from them."""
+    out = []
+    for name in ("export", "patterns", "rebuild", "transfer"):
+        csv = (ROOT / "tests/data/scalable" / f"{name}.csv").read_text(encoding="utf-8")
+        rows = parse_scalable(csv)
+        events, dists = ledger_events(rows), distributions(rows)
+        sales, changes = Ledger(rows).realisations, share_changes(rows)
+        text = rebuilt_export(events, dists, sales, changes)
+        assert text is not None, f"{name} doesn't read back"
+        out.append({
+            "name": name, "csv": csv,
+            "ledger": [[millis(e.time), e.kind, e.cash, e.external, e.isin, e.name, e.shares,
+                        e.price, e.fee] for e in events],
+            "distributions": [[d.day.isoformat(), d.isin, d.name, d.paid, d.tax, d.fee,
+                               d.currency] for d in dists],
+            "realised": [[x.day.isoformat(), x.isin, x.name, x.shares, x.proceeds, x.cost]
+                         for x in sales],
+            "changes": _changes(changes), "text": text, "digest": digest({"text": text}),
+        })
+    text = rebuilt_trades(TRADES)
+    out.append({"name": "trades", "changes": _changes(TRADES), "text": text,
+                "digest": digest({"text": text})})
+    return out
+
+
 def settings_goldens() -> dict:
     return {
         "canonical": [{"json": json.dumps(v, ensure_ascii=False), "text": canonical(v)}
@@ -125,7 +177,7 @@ def main():
                 "commit": commitment(p)}
                for p, d in (("0" * 32, "1" * 32), ("a1b2c3", "d4e5f6"))]
     data = {"fills": fills, "docs": docs, "merges": merges, "pairing": pairing,
-            "settings": settings_goldens()}
+            "settings": settings_goldens(), "rebuilt": rebuild_goldens()}
     OUT.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"wrote {OUT.relative_to(ROOT)}")
 

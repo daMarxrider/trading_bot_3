@@ -204,6 +204,27 @@ date;time;status;reference;description;assetType;type;isin;shares;price;amount;f
     }
 
     @Test
+    fun aRebuiltExportFromASyncLeavesTheHoldingsThatAreHere() = runTest {
+        val lines = EXPORT.lines()
+        val rebuilt = (listOf(lines.first() + ";rebuilt") + lines.drop(1).map { "$it;1" }).joinToString("\n", postfix = "\n")
+        val own = "symbol;quantity;avg_cost\nSXR8.DE;3;470\n"
+        suspend fun synced(holdings: String?, text: String): PortfolioState {
+            val store = MapStore()
+            val market = Market()
+            val journal = JournalState(Journal(store))
+            val http = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) })
+            val portfolio = PortfolioState(market, store, BrokerKeys(store, store), http, journal.journal) { 0L }
+            holdings?.let { portfolio.importHoldings(ManualBroker.Scalable, it) }
+            assertNull(importSynced(ImportState(store, market, portfolio, journal, http), "scalable", "transactions", text))
+            assertTrue(portfolio.ledger.isNotEmpty() && portfolio.distributions.isNotEmpty(), "the history is imported")
+            return portfolio
+        }
+        assertEquals(own, synced(own, rebuilt).holdingsText(ManualBroker.Scalable))
+        assertEquals(3, parseHoldings(synced(null, rebuilt).holdingsText(ManualBroker.Scalable)!!).size, "none here: the file's")
+        assertEquals(3, parseHoldings(synced(own, EXPORT).holdingsText(ManualBroker.Scalable)!!).size, "a real export replaces them")
+    }
+
+    @Test
     fun aHoldingsFileGoesToTheChosenBroker() = runTest {
         val store = MapStore()
         val market = Market()

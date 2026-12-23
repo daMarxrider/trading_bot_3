@@ -75,8 +75,11 @@ passwords, wallets or settings. There is no cloud or relay; the phone talks to t
   dividends are rebuilt rather than copied. Files travel compressed.
 * **Where received files go.** A broker file from the phone is written to the `sync` folder beside the config, and
   that broker's setting under *Integrations* points at it. Your own file is left as it was.
-* **On the phone**, a Scalable export imported before Sync Devices existed has to be imported once more before it
-  can be sent; the phone keeps it, compressed, from then on.
+* **On the phone**, a Scalable export imported before Sync Devices existed wasn't kept. The phone sends one rebuilt
+  from what that import left (trades, dividends, realised gains, cash), which this computer reads like a real one. A
+  different export here or a later import on the phone replaces it. A phone that already has Scalable holdings keeps
+  them when it receives a rebuilt file, since its average costs can differ. When the rebuilt file wouldn't read back the
+  same, nothing is sent and Sync Devices on the phone asks for the export once more. The same goes for a trades file.
 
 ## Other buttons
 
