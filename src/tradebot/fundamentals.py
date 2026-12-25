@@ -30,10 +30,13 @@ import numpy as np
 import pandas as pd
 
 from tradebot.config import load_config, os_cache_dir
+from tradebot.data.currency import SUBUNITS, split_subunit
 
 log = logging.getLogger(__name__)
 
 CACHE_SECONDS = 24 * 3600
+#: format of a cached file; before 2 the dividend rate and yield of a pence listing were 100 times too small (#418)
+CACHE_VERSION = 2
 KINDS = ("earnings", "split", "dividend")
 
 #: fundamentals fields shown and screened: name -> (label, kind of number: "ratio" | "pct" | "money" | "text")
@@ -65,7 +68,8 @@ class Fundamentals:
     revenue_growth: float | None = None
     earnings_growth: float | None = None
     dividend_yield: float | None = None  #: fraction of the price per year (0.02 = 2 %)
-    dividend_rate: float | None = None  #: expected dividend per share over the next year (#324)
+    #: expected dividend per share over the next year (#324), in the price's unit (pence for London), as the payments are
+    dividend_rate: float | None = None
     market_cap: float | None = None
     quote_type: str = ""  #: Yahoo's: EQUITY, ETF, MUTUALFUND, CRYPTOCURRENCY, ... (#285)
 
@@ -130,8 +134,16 @@ def _day(v) -> date | None:
 def parse_info(info: dict) -> Fundamentals:
     """yfinance's ``Ticker.info`` -> :class:`Fundamentals`; missing or non-numeric entries stay None."""
     price = _num(info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose"))
-    rate = _num(info.get("dividendRate") or info.get("trailingAnnualDividendRate"))
-    dy = rate / price if rate and price else _num(info.get("trailingAnnualDividendYield"))
+    # Yahoo's rates are in a main unit where the price is in pence (#418): dividendRate in the listing's currency, the
+    # trailing rate (and the yield made from it) in the currency of the accounts, no use when that is another one
+    unit, factor = split_subunit(str(info.get("currency") or ""))
+    expected = _num(info.get("dividendRate"))
+    expected = expected / factor if expected else expected
+    same = str(info.get("financialCurrency") or unit).upper() == unit
+    trailing, trailing_yield = ((_num(info.get(k)) if same else None)
+                                for k in ("trailingAnnualDividendRate", "trailingAnnualDividendYield"))
+    rate = expected or (trailing / factor if trailing else None)
+    dy = rate / price if rate and price else trailing_yield / factor if trailing_yield else trailing_yield
     pe = _num(info.get("trailingPE"))
     return Fundamentals(
         name=str(info.get("longName") or info.get("shortName") or ""),
@@ -145,7 +157,7 @@ def parse_info(info: dict) -> Fundamentals:
         revenue_growth=_num(info.get("revenueGrowth")),
         earnings_growth=_num(info.get("earningsGrowth")),
         dividend_yield=dy,
-        dividend_rate=_num(info.get("dividendRate")),
+        dividend_rate=expected,
         market_cap=_num(info.get("marketCap")),
         quote_type=str(info.get("quoteType") or ""),
     )
@@ -203,7 +215,7 @@ def _path(symbol: str):
 
 
 def _encode(s: Snapshot) -> dict:
-    return {"symbol": s.symbol, "fetched": s.fetched, "fundamentals": asdict(s.fundamentals),
+    return {"version": CACHE_VERSION, "symbol": s.symbol, "fetched": s.fetched, "fundamentals": asdict(s.fundamentals),
             "events": [[e.day.isoformat(), e.kind, e.label, e.value] for e in s.events],
             "dividend_pay": s.dividend_pay.isoformat() if s.dividend_pay else None}
 
@@ -212,7 +224,11 @@ def _decode(d: dict) -> Snapshot:
     f = Fundamentals(**{k: v for k, v in d.get("fundamentals", {}).items() if k in Fundamentals.__dataclass_fields__})
     ev = [Event(date.fromisoformat(a), b, c, v) for a, b, c, v in d.get("events", [])]
     pay = d.get("dividend_pay")
-    return Snapshot(d["symbol"], f, ev, float(d.get("fetched", 0)),
+    fetched = float(d.get("fetched", 0))
+    if d.get("version", 1) < CACHE_VERSION and f.currency in SUBUNITS:
+        f.dividend_rate = f.dividend_yield = None  # wrong by 100 (#418): fetched again, unknown until then
+        fetched = 0.0
+    return Snapshot(d["symbol"], f, ev, fetched,
                     dividend_pay=date.fromisoformat(pay) if pay else None)
 
 

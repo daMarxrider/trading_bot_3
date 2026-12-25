@@ -142,6 +142,74 @@ class SyncClientTest {
     }
 
     @Test
+    fun aRebuiltExportIsSentOnceAndTheComputersOwnReplacesIt() = runTest {
+        val store = Store()
+        store.put("portfolio.ledger.scalable", """[[0,"deposit",100.0,true,"","",0.0,null,0.0]]""")
+        val imported = mutableListOf<String>()
+        val side = PhoneSide(Journal(store), store, { T0 }) { _, _, text -> imported += text; null }
+        val key = docKey("scalable", "transactions")
+
+        /** One sync with a computer that has [theirs]; what it was sent, and the new base. */
+        suspend fun sync(theirs: Record?, base: Map<String, String>): Pair<JsonArray, Map<String, String>> {
+            val desk = FakeDesktop(
+                "/sync/start" to """{"session":"s1"}""",
+                "/sync/status" to buildJsonObject { put("state", "accepted"); put("digests", buildJsonObject { theirs?.let { put(it.key, it.digest) } }) }.toString(),
+                "/sync/records" to buildJsonObject { put("records", JsonArray(listOfNotNull(theirs?.let { SyncClient.recordJson(it) }))) }.toString(),
+                "/sync/apply" to """{"ok":true,"errors":[]}""",
+            )
+            val c = SyncClient(desk.client, "h", 1, { FP }, poll = {})
+            val (session, preview) = c.start("tok", "desk", side.records(), base)!!
+            assertTrue(preview.conflicts.isEmpty())
+            val rebuilt = desk.bodyOf("/sync/start")["rebuilt"]!!.jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(side.records().values.filter { it.rebuilt }.map { it.key }, rebuilt, "the computer is told, for its count")
+            val (newBase, errors) = c.finish("tok", session, preview, emptySet(), side, base)
+            assertEquals(emptyList(), errors)
+            return desk.bodyOf("/sync/apply")["records"]!!.jsonArray to newBase
+        }
+
+        val (sent, base) = sync(null, emptyMap())
+        val received = SyncClient.recordOf(sent.single())
+        assertEquals(key, received.key)
+        val (again, sameBase) = sync(received, base)
+        assertTrue(again.isEmpty() && imported.isEmpty(), "a second sync does nothing")
+        assertEquals(base, sameBase)
+        val own = Record(key, mapOf("packed" to pack("the real export")))
+        val (none, ownBase) = sync(own, base)
+        assertTrue(none.isEmpty(), "the computer's own export isn't written over")
+        assertEquals(listOf("the real export"), imported)
+        assertEquals(mapOf(key to own.digest), ownBase)
+        assertTrue(!side.records().getValue(key).rebuilt, "kept from now on")
+    }
+
+    @Test
+    fun aRealExportReplacesARebuiltOneOnTheComputer() = runTest {
+        val store = Store()
+        saveDocument(store, "scalable", "transactions", "the real export")
+        val imported = mutableListOf<String>()
+        val side = PhoneSide(Journal(store), store, { T0 }) { _, _, text -> imported += text; null }
+        val key = docKey("scalable", "transactions")
+        val mine = side.records().getValue(key)
+        val theirs = Record(key, mapOf("packed" to pack("$SCALABLE_HEADER;rebuilt\n")))
+        // never synced (a conflict otherwise), and changed on the computer only (taken otherwise)
+        for (base in listOf(emptyMap(), mapOf(key to mine.digest))) {
+            val desk = FakeDesktop(
+                "/sync/start" to """{"session":"s1"}""",
+                "/sync/status" to buildJsonObject { put("state", "accepted"); put("digests", buildJsonObject { put(key, theirs.digest) }) }.toString(),
+                "/sync/records" to buildJsonObject { put("records", JsonArray(listOf(SyncClient.recordJson(theirs)))) }.toString(),
+                "/sync/apply" to """{"ok":true,"errors":[]}""",
+            )
+            val c = SyncClient(desk.client, "h", 1, { FP }, poll = {})
+            val (session, preview) = c.start("tok", "desk", side.records(), base)!!
+            assertEquals(listOf(key), preview.give.map { it.key })
+            assertTrue(preview.take.isEmpty() && preview.conflicts.isEmpty())
+            val (newBase, _) = c.finish("tok", session, preview, emptySet(), side, base)
+            assertEquals(mapOf(key to mine.digest), newBase)
+        }
+        assertTrue(imported.isEmpty())
+        assertEquals(mine.digest, side.records().getValue(key).digest)
+    }
+
+    @Test
     fun aDocumentThePhoneCouldNotImportKeepsItsOldBase() = runTest {
         val store = Store()
         val side = PhoneSide(Journal(store), store, { T0 }) { _, _, _ -> "can't read it" }

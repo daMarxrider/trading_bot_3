@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.data
 
 import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.account.unitOf
 import io.github.damarxrider.tradebot.ui.formatFixed
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -48,7 +49,7 @@ data class Fundamentals(
     /** Fraction of the price per year (0.02 = 2 %). */
     val dividendYield: Double? = null,
     val marketCap: Double? = null,
-    /** Expected dividend per share over the next year (desktop `DividendInfo.forward_annual`). */
+    /** Expected dividend per share over the next year (desktop `DividendInfo.forward_annual`), in the price's unit: pence for London. */
     val dividendRate: Double? = null,
     /** Paid per share during the last 12 months (`DividendInfo.trailing_annual`). */
     val trailingDividendRate: Double? = null,
@@ -66,6 +67,23 @@ data class Fundamentals(
 
     val hasData: Boolean get() = fields.any { it.second != null }
 }
+
+/** One of a fund's largest holdings; [weight] is a fraction of the fund. */
+data class FundHolding(val symbol: String, val name: String, val weight: Double)
+
+/** A fund's largest holdings, as Yahoo lists them (usually ten; desktop `xray.Fund`, #421). */
+data class Fund(val symbol: String, val holdings: List<FundHolding>, val fetched: Long = 0)
+
+internal fun writeFund(f: Fund): String = buildJsonObject {
+    put("t", f.fetched.toString())
+    put("h", buildJsonArray { f.holdings.forEach { h -> add(buildJsonArray { add(JsonPrimitive(h.symbol)); add(JsonPrimitive(h.name)); add(JsonPrimitive(h.weight)) }) } })
+}.toString()
+
+internal fun readFund(symbol: String, text: String): Fund? = runCatching {
+    val o = Json.parseToJsonElement(text).jsonObject
+    Fund(symbol, o.getValue("h").jsonArray.map { val a = it.jsonArray; FundHolding(a[0].jsonPrimitive.content, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content.toDouble()) },
+        o.getValue("t").jsonPrimitive.content.toLong())
+}.getOrNull()
 
 /** An earnings, split or ex-dividend date (desktop `fundamentals.Event`). */
 data class CorporateEvent(val day: Day, val kind: String, val label: String, val value: Double? = null)
@@ -114,13 +132,20 @@ object FundamentalsParser {
         val ks = r.module("defaultKeyStatistics")
         val pr = r.module("price")
         val price = fd?.get("currentPrice").raw() ?: pr?.get("regularMarketPrice").raw() ?: sd?.get("previousClose").raw()
-        val rate = sd?.get("dividendRate").raw()?.takeIf { it != 0.0 } ?: sd?.get("trailingAnnualDividendRate").raw()?.takeIf { it != 0.0 }
-        val dy = if (rate != null && price != null && price != 0.0) rate / price else sd?.get("trailingAnnualDividendYield").raw()
+        // Yahoo's rates are in a main unit where the price is in pence (#418): dividendRate in the listing's currency, the
+        // trailing rate (and the yield made from it) in the currency of the accounts, no use when that is another one
+        val currency = r.text("price", "currency").orEmpty()
+        val (unit, divisor) = unitOf(currency)
+        val same = (r.text("financialData", "financialCurrency") ?: unit).uppercase() == unit
+        val trailing = sd?.get("trailingAnnualDividendRate").raw()?.takeIf { same }?.times(divisor)
+        val rate = sd?.get("dividendRate").raw()?.takeIf { it != 0.0 }?.times(divisor) ?: trailing?.takeIf { it != 0.0 }
+        val dy = if (rate != null && price != null && price != 0.0) rate / price
+        else sd?.get("trailingAnnualDividendYield").raw()?.takeIf { same }?.times(divisor)
         val pe = sd?.get("trailingPE").raw()
         return Fundamentals(
             name = r.text("price", "longName") ?: r.text("price", "shortName").orEmpty(),
             sector = r.text("assetProfile", "sector").orEmpty(),
-            currency = r.text("price", "currency").orEmpty(),
+            currency = currency,
             pe = pe?.takeIf { it > 0 }, // a loss-making company has no meaningful P/E
             forwardPe = sd?.get("forwardPE").raw() ?: ks?.get("forwardPE").raw(),
             ps = sd?.get("priceToSalesTrailing12Months").raw(),
@@ -131,7 +156,7 @@ object FundamentalsParser {
             dividendYield = dy,
             marketCap = sd?.get("marketCap").raw() ?: pr?.get("marketCap").raw(),
             dividendRate = rate,
-            trailingDividendRate = sd?.get("trailingAnnualDividendRate").raw(),
+            trailingDividendRate = trailing,
             quoteType = r.text("price", "quoteType").orEmpty(),
         )
     }
@@ -151,6 +176,17 @@ object FundamentalsParser {
 
     /** The next dividend's payment date from quoteSummary's calendarEvents (Yahoo's `dividendDate`). */
     fun parseDividendPay(r: JsonObject): Day? = r.module("calendarEvents")?.get("dividendDate").raw()?.let { dayOf(it) }
+
+    /** A fund's largest holdings from quoteSummary's module topHoldings; empty without them. */
+    fun parseHoldings(r: JsonObject?): List<FundHolding> =
+        (r?.module("topHoldings")?.get("holdings") as? JsonArray).orEmpty().mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val weight = o["holdingPercent"].raw()?.takeIf { it > 0 && it <= 1 } ?: return@mapNotNull null
+            fun text(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+            val symbol = text("symbol")
+            val name = text("holdingName")
+            if (symbol.isEmpty() && name.isEmpty()) null else FundHolding(symbol, name, weight)
+        }
 
     /** Splits and dividends from the chart endpoint's `events` (events=div,splits). */
     fun parseChartEvents(events: JsonObject?): List<CorporateEvent> {
@@ -255,12 +291,13 @@ class FundamentalsClient(
         (cookie to crumb).also { session = it }
     }
 
-    private suspend fun summary(symbol: String): JsonObject {
+    /** quoteSummary's answer for [modules]; null when Yahoo has none of them for [symbol] (its 404), a throw when it fails. */
+    private suspend fun summary(symbol: String, modules: String): JsonObject? {
         for (attempt in 0..1) {
             val (cookie, crumb) = session(renew = attempt > 0)
             val url = URLBuilder(baseUrl).apply {
                 appendPathSegments("v10", "finance", "quoteSummary", symbol)
-                parameters.append("modules", "price,summaryDetail,financialData,defaultKeyStatistics,assetProfile,calendarEvents,earnings")
+                parameters.append("modules", modules)
                 parameters.append("crumb", crumb)
             }.build()
             val response = try {
@@ -272,6 +309,7 @@ class FundamentalsClient(
             }
             if (response.status.value == 401 && attempt == 0) continue // the crumb expired
             val text = response.bodyAsText()
+            if (response.status.value == 404) return null
             if (!response.status.isSuccess()) throw MarketDataException("$SOURCE: HTTP ${response.status.value} for $symbol")
             return runCatching { Json.parseToJsonElement(text).jsonObject["quoteSummary"]!!.jsonObject["result"]!!.jsonArray[0].jsonObject }
                 .getOrElse { throw MarketDataException("$SOURCE: no data for $symbol") }
@@ -302,7 +340,8 @@ class FundamentalsClient(
         if (!FundamentalsParser.supported(symbol)) return Snapshot(symbol, error = "No fundamentals for crypto, indices or ratios")
         if (!refresh) read(symbol)?.takeIf { now() - it.fetched < CACHE_MILLIS }?.let { return it }
         return try {
-            val r = summary(symbol)
+            val r = summary(symbol, "price,summaryDetail,financialData,defaultKeyStatistics,assetProfile,calendarEvents,earnings")
+                ?: throw MarketDataException("$SOURCE: HTTP 404 for $symbol")
             val chart = runCatching { chartEvents(symbol) }.getOrNull()
             val snap = Snapshot(
                 symbol,
@@ -318,21 +357,38 @@ class FundamentalsClient(
         }
     }
 
+    /**
+     * The largest holdings of a fund (desktop `xray.load`, #421), kept a week; empty for one Yahoo lists none for. When
+     * Yahoo can't be reached, the kept ones however old, else null. Never throws; main-safe.
+     */
+    suspend fun fund(symbol: String): Fund? = withContext(Dispatchers.Default) {
+        val kept = store.get(FUND_KEY + symbol)?.let { readFund(symbol, it) }
+        if (kept != null && now() - kept.fetched < FUND_MILLIS) return@withContext kept
+        try {
+            Fund(symbol, FundamentalsParser.parseHoldings(summary(symbol, "topHoldings")), now()).also { store.put(FUND_KEY + symbol, writeFund(it)) }
+        } catch (e: MarketDataException) {
+            kept
+        }
+    }
+
     private fun read(symbol: String): Snapshot? = runCatching {
         val o = Json.parseToJsonElement(store.get(KEY + symbol) ?: return null).jsonObject
         val f = o.getValue("f").jsonObject
         fun n(k: String) = (f[k] as? JsonPrimitive)?.content?.toDoubleOrNull()
         fun s(k: String) = (f[k] as? JsonPrimitive)?.content.orEmpty()
+        // before version 2 the dividend figures of a pence listing were 100 times too small (#418): unknown until fetched again
+        val wrong = (o["v"] as? JsonPrimitive)?.content?.toIntOrNull().let { it == null || it < CACHE_VERSION } && unitOf(s("currency")).second != 1.0
+        fun dividend(k: String) = if (wrong) null else n(k)
         Snapshot(
             symbol,
             Fundamentals(s("name"), s("sector"), s("currency"), n("pe"), n("forwardPe"), n("ps"), n("profitMargin"), n("operatingMargin"),
-                n("revenueGrowth"), n("earningsGrowth"), n("dividendYield"), n("marketCap"),
-                n("dividendRate"), n("trailingDividendRate"), s("quoteType")),
+                n("revenueGrowth"), n("earningsGrowth"), dividend("dividendYield"), n("marketCap"),
+                dividend("dividendRate"), dividend("trailingDividendRate"), s("quoteType")),
             o.getValue("e").jsonArray.map {
                 val a = it.jsonArray
                 CorporateEvent(Day.parse(a[0].jsonPrimitive.content)!!, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content, a[3].jsonPrimitive.content.toDoubleOrNull())
             },
-            o.getValue("t").jsonPrimitive.content.toLong(),
+            if (wrong) 0L else o.getValue("t").jsonPrimitive.content.toLong(),
             dividendPay = (o["p"] as? JsonPrimitive)?.content?.let { Day.parse(it) },
         )
     }.getOrNull()
@@ -340,6 +396,7 @@ class FundamentalsClient(
     private fun write(s: Snapshot) {
         val f = s.fundamentals
         store.put(KEY + s.symbol, buildJsonObject {
+            put("v", CACHE_VERSION)
             put("f", buildJsonObject {
                 put("name", f.name); put("sector", f.sector); put("currency", f.currency); put("quoteType", f.quoteType)
                 listOf("pe" to f.pe, "forwardPe" to f.forwardPe, "ps" to f.ps, "profitMargin" to f.profitMargin,
@@ -356,6 +413,9 @@ class FundamentalsClient(
     companion object {
         const val SOURCE = "Yahoo fundamentals"
         const val KEY = "fund."
+        const val FUND_KEY = "fund.holdings:" // no symbol has a colon here, so a snapshot's key never meets it
+        const val FUND_MILLIS = 7 * 24 * 3_600_000L
+        const val CACHE_VERSION = 2
         const val CACHE_MILLIS = 24 * 3_600_000L
     }
 }

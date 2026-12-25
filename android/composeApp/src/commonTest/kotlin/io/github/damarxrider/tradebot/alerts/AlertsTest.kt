@@ -3,6 +3,7 @@ package io.github.damarxrider.tradebot.alerts
 
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.MarketData
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.OrderBook
@@ -174,4 +175,44 @@ class AlertsTest {
         assertEquals(0, state.list.single().lastRun)
         assertEquals(1, state.changes)
     }
+
+    // Weekly alerts at each close (#419): candles run from Monday, the epoch's first day was a Thursday.
+
+    /** [hourOfDay] UTC on a day of December 2026; the 14th and 21st are Mondays. */
+    private fun december(day: Int, hourOfDay: Int = 0) = Day(2026, 12, day).epochDay * 24 * hour + hourOfDay * hour
+
+    private val weekly = price.copy(timeframe = Timeframe.W1, every = null, lastRun = december(16))
+
+    @Test
+    fun aWeeklyAlertIsDueOnMonday() = assertTrue(isDue(weekly, december(21)))
+
+    @Test
+    fun aWeeklyAlertIsNotDueOnThursday() = assertFalse(isDue(weekly, december(17)))
+
+    @Test
+    fun aWeeklyAlertIsNotDueBeforeTheWeekEnds() = assertFalse(isDue(weekly, december(21) - 1))
+
+    @Test
+    fun aDailyAlertIsStillDueAtMidnight() = assertTrue(isDue(weekly.copy(timeframe = Timeframe.D1), december(17)))
+
+    /** Whether "close above 15" holds on Monday the 21st, just after midnight, for weeks that closed at 10, [last] and (so far) [forming]. */
+    private fun holdsOnMonday(last: Double, forming: Double, mondayStamp: Long): Boolean {
+        val week = Timeframe.W1.millis
+        val bars = listOf(10.0, last, forming).mapIndexed { i, c -> Candle(mondayStamp + (i - 2) * week, c, c, c, c, 1.0) }
+        val above = Alert("w", AlertKind.Indicator, "X", Timeframe.W1, indicatorId = "sma", params = mapOf("period" to 1.0),
+            filter = ScanFilter(0, 0, "value", FilterOp.Above, 15.0), every = null)
+        return evaluate(above, bars, december(21) + 60_000).second != null
+    }
+
+    @Test
+    fun theWeekThatJustEndedCountsInNewYork() = assertTrue(holdsOnMonday(last = 20.0, forming = 5.0, mondayStamp = december(21, 5)))
+
+    @Test
+    fun theWeekThatJustEndedCountsInFrankfurt() = assertTrue(holdsOnMonday(last = 20.0, forming = 5.0, mondayStamp = december(20, 23)))
+
+    @Test
+    fun theWeekThatJustEndedCountsForCrypto() = assertTrue(holdsOnMonday(last = 20.0, forming = 5.0, mondayStamp = december(21)))
+
+    @Test
+    fun theNewWeekDoesNotCountYet() = assertFalse(holdsOnMonday(last = 5.0, forming = 20.0, mondayStamp = december(20, 23)))
 }

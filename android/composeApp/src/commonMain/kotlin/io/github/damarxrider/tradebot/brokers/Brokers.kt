@@ -113,6 +113,12 @@ fun splitSymbol(symbol: String): Pair<String, String> {
     return parts[0] to parts[1]
 }
 
+/** Pionex buys at market for an amount of the quote currency, which is worked out from the last price. */
+fun BrokerKind.spendsQuote(side: String, type: String): Boolean = this == BrokerKind.Pionex && side == "buy" && type == "market"
+
+fun BrokerKind.needsPrice(symbol: String): String =
+    "$title needs the current price of $symbol for a market buy, and it couldn't be loaded. Open the ticket again, or use a limit order."
+
 /** An exchange's rules for one market: the lot [step], smallest amount, price [tick] and smallest order value. */
 data class MarketRules(val symbol: String, val base: String, val quote: String, val step: Double, val minAmount: Double, val tick: Double, val minNotional: Double) {
     fun roundDown(v: Double, inc: Double): Double = if (inc <= 0) v else kotlin.math.floor(v / inc + 1e-9) * inc
@@ -272,6 +278,7 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
         val qty = rules.roundAmount(amount)
         val px = price?.let { rules.roundPrice(it) }
         rules.check(qty, px ?: lastPrice)?.let { throw BrokerException(it) }
+        if (kind.spendsQuote(side, type) && !(lastPrice > 0 && lastPrice.isFinite())) throw BrokerException(kind.needsPrice(rules.symbol))
         val qtyText = plainDecimal(qty, rules.step)
         val pxText = px?.let { plainDecimal(it, rules.tick) }
         return when (kind) {

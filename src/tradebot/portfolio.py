@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Callable
 
@@ -20,6 +20,7 @@ import pandas as pd
 from tradebot.core.models import AssetClass, Position
 
 log = logging.getLogger(__name__)
+#: assets worth one US dollar each (no euro stablecoin among them: those are priced as coins)
 STABLECOINS = {"USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD"}
 
 #: what a holding is, for the allocation and the tables (#285): key -> label
@@ -94,6 +95,13 @@ class PortfolioSummary:
     #: transaction export; part of the value and of the allocation
     cash: float = 0.0
     currency: str = "EUR"  #: what every amount is in (#347)
+    #: what is left out of the total for want of a price or an exchange rate (#418): name -> why
+    missing: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def missing_note(self) -> str:
+        """The sentence naming :attr:`missing`, "" when everything has a price."""
+        return f"No price for {', '.join(self.missing)}: left out of the total." if self.missing else ""
 
     @property
     def total_value(self) -> float:
@@ -120,25 +128,25 @@ class PortfolioSummary:
 
     def allocation(self, by: str = "symbol") -> pd.Series:
         """Weights by ``symbol`` or ``asset_class``."""
-        s = pd.Series({h.symbol: h.value for h in self.holdings}, dtype=float)
-        if by == "asset_class":  # stocks, ETFs and funds, crypto (#285)
-            s = pd.Series([h.value for h in self.holdings], index=[h.kind for h in self.holdings]).groupby(level=0).sum()
+        # summed: one symbol may be held at several brokers (#418); by class: stocks, ETFs and funds, crypto (#285)
+        names = [h.kind if by == "asset_class" else h.symbol for h in self.holdings]
+        s = pd.Series([h.value for h in self.holdings], index=names, dtype=float).groupby(level=0, sort=False).sum()
         if self.cash > 0:
             s = pd.concat([s, pd.Series({"cash" if by == "asset_class" else CASH: self.cash})])
         total = s.sum()
         return (s / total).sort_values(ascending=False) if total else s
 
     def to_frame(self) -> pd.DataFrame:
-        alloc = self.allocation()
+        total = self.total_value
         cash = [{"symbol": CASH, "type": CASH, "quantity": self.cash, "price": 1.0,
-                 "value": self.cash, "weight": alloc.get(CASH, 0.0), "avg_cost": None,
+                 "value": self.cash, "weight": self.cash / total if total else 0.0, "avg_cost": None,
                  "current_yield": 0.0, "annual_yield": 0.0, "yield_on_cost": None,
                  "annual_income": 0.0}] if self.cash > 0 else []
         return pd.DataFrame(
             cash + [
                 {
                     "symbol": h.symbol, "type": KINDS.get(h.kind, h.kind), "quantity": h.quantity, "price": h.price, "value": h.value,
-                    "weight": alloc.get(h.symbol, 0.0), "avg_cost": h.avg_cost,
+                    "weight": h.value / total if total else 0.0, "avg_cost": h.avg_cost,
                     "current_yield": h.current_yield, "annual_yield": h.annual_yield,
                     "yield_on_cost": h.yield_on_cost, "annual_income": h.annual_income,
                 }
@@ -184,16 +192,19 @@ def build_portfolio(
     price: Callable[[str], float],
     dividends: Callable[[str], DividendInfo] = cached_dividends,
     describe: Callable[[str], tuple[str, str]] | None = None,
+    dollar: Callable[[], float] = lambda: 1.0,
 ) -> PortfolioSummary:
     """``describe(symbol)`` -> (Yahoo's quote type, name) tells ETFs from stocks; without it a stock
-    holding counts as a stock (see :func:`security_kind`, :func:`yf_describe`)."""
-    holdings = []
+    holding counts as a stock (see :func:`security_kind`, :func:`yf_describe`). ``dollar()`` is what a stablecoin is
+    worth in the currency of the prices. A position without a price is left out and named in ``missing``."""
+    holdings, missing = [], {}
     for pos in positions:
         sym = price_symbol(pos)
         try:
-            px = 1.0 if pos.symbol in STABLECOINS else price(sym)
+            px = dollar() if pos.symbol in STABLECOINS else price(sym)
         except Exception as exc:
             log.warning("no price for %s: %s", sym, exc)
+            missing[pos.symbol] = str(exc) or type(exc).__name__
             continue
         try:
             div = dividends(pos.symbol) if pos.asset_class is AssetClass.STOCK else DividendInfo()
@@ -208,4 +219,4 @@ def build_portfolio(
                 log.warning("no description of %s: %s", pos.symbol, exc)
         kind = security_kind(pos.asset_class, quote_type, name)
         holdings.append(Holding(pos.symbol, pos.quantity, px, pos.avg_cost, div, pos.asset_class, kind))
-    return PortfolioSummary(holdings)
+    return PortfolioSummary(holdings, missing=missing)

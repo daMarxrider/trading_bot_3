@@ -170,7 +170,8 @@ class PaperBroker(BaseBroker):
         else:
             self.positions.pop(base, None)
         now = datetime.now(timezone.utc)
-        oid = f"paper-{len(self.orders) + 1}"
+        # with the time, so an id isn't used again after a reset: the sync knows a fill by it (#419)
+        oid = f"paper-{int(now.timestamp() * 1_000_000)}-{len(self.orders) + 1}"
         self.orders.append({"id": oid, "time": now.isoformat(), "symbol": symbol, "side": side.value, "amount": amount,
                             "price": px, "fee": fee, "profit": profit})
         self.save()

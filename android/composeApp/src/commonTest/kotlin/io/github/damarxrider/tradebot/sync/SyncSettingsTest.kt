@@ -121,11 +121,15 @@ class SyncSettingsTest {
     }
 
     @Test
-    fun aScalableLedgerWithoutItsExportAsksForTheExport() {
+    fun aScalableLedgerWithoutItsExportAsksForTheExportOnlyWhenItCantBeRebuilt() {
         val store = MapStore()
         assertTrue(!scalableExportMissing(store), "nothing imported: nothing to ask")
+        store.put("portfolio.ledger.scalable", "[]")
+        assertTrue(!scalableExportMissing(store), "an export with nothing in it: nothing to ask")
         store.put("portfolio.ledger.scalable", "[[0,\"deposit\",100.0,true,\"\",\"\",0.0,null,0.0]]")
-        assertTrue(scalableExportMissing(store), "imported before v2.46.0: no export kept")
+        assertTrue(!scalableExportMissing(store), "imported before v2.46.0: the export is rebuilt (#407)")
+        store.put("portfolio.ledger.scalable", "[[500,\"deposit\",100.0,true,\"\",\"\",0.0,null,0.0]]")
+        assertTrue(scalableExportMissing(store), "an export can't say half a second: not rebuilt, so asked for")
         saveDocument(store, "scalable", "transactions", "the export")
         assertTrue(!scalableExportMissing(store))
     }

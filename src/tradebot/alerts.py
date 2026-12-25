@@ -9,7 +9,8 @@ headless ``tradebot watch``; ``$TRADEBOT_ALERTS`` overrides the path):
 * ``indicator``: ``AAPL`` with ``rsi < 30`` (any scanner filter on an indicator's outputs or alerts).
 * ``scan``: a scanner run over several symbols; only matches that are new since the last run are reported.
 
-Every alert has ``every``: minutes between checks, or ``"close"`` for once per finished candle of its timeframe.
+Every alert has ``every``: minutes between checks, or ``"close"`` for once per finished candle of its timeframe;
+the candle forming at the check is then left out (:func:`closed_candles`).
 A price or indicator alert fires on the edge (the condition turns true) and then waits until it was false
 again (``repeat``) or disables itself (default). Delivery uses :mod:`tradebot.notify`, kind ``alert`` for
 price/indicator alerts and ``scanner`` for scan runs.
@@ -33,16 +34,18 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pandas as pd
+
 from tradebot import scanner
 from tradebot.config import os_config_dir
 from tradebot.core.models import canonical_symbol
+from tradebot.core.timeframes import to_timedelta
+from tradebot.data.stream import candle_start
 
 log = logging.getLogger(__name__)
 
 KINDS = ("price", "indicator", "scan")
 PRICE_OPS = (">=", "<=", ">", "<")
-TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400,
-              "1d": 86400, "1w": 7 * 86400, "1mo": 30 * 86400}  #: candle length; "close" aligns to the epoch
 _io = threading.Lock()
 
 
@@ -207,9 +210,20 @@ def is_due(a: Alert, now: float) -> bool:
     if not a.enabled:
         return False
     if a.every == "close":
-        step = TF_SECONDS[a.timeframe]
-        return a.last_run == 0 or now // step > a.last_run // step
+        # weeks from Monday, months from the first (#419)
+        return a.last_run == 0 or candle_start(now * 1000, a.timeframe) > candle_start(a.last_run * 1000, a.timeframe)
     return now - a.last_run >= int(a.every) * 60
+
+
+def closed_candles(df: pd.DataFrame, timeframe: str, now: float) -> pd.DataFrame:
+    """``df`` without the candles still forming at ``now`` (epoch seconds). Daily and longer candles are stamped with
+    their exchange's midnight, up to 12 hours off the UTC one: they count by calendar day, or New York's last day
+    would seem open until 05:00 UTC, after the check that waits for it."""
+    step, opened = to_timedelta(timeframe), pd.DatetimeIndex(df.index)
+    if step >= pd.Timedelta(days=1):
+        opened = (opened + pd.Timedelta(hours=12)).normalize()
+    closes = opened + (pd.DateOffset(months=1) if timeframe == "1mo" else step)
+    return df[closes <= pd.Timestamp(now, unit="s", tz="UTC")]
 
 
 def _price_hit(a: Alert, price: float) -> bool:
@@ -219,6 +233,14 @@ def _price_hit(a: Alert, price: float) -> bool:
 def check(a: Alert, fetch: Callable | None, notify_fn: Callable, now: float) -> dict:
     """Evaluate one alert; returns the state fields to store. ``notify_fn(kind, title, text)`` delivers."""
     fetch = fetch or scanner.default_fetch
+    if a.every == "close":  # the candle that just closed, not the one that just opened (#419)
+        fetch_all = fetch
+
+        def fetch(symbol: str, timeframe: str) -> pd.DataFrame:
+            df = closed_candles(fetch_all(symbol, timeframe), timeframe, now)
+            if df.empty:
+                raise ValueError(f"no closed {timeframe} candle yet for {symbol}")
+            return df
     state: dict = {"last_run": now}
     if a.kind == "scan":
         res = scanner.scan(a.symbols, a.indicator, a.params, a.timeframe, a.filters, fetch=fetch)

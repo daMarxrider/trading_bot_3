@@ -25,7 +25,7 @@ from tradebot.portfolio import DividendInfo, Holding, PortfolioSummary
 
 log = logging.getLogger(__name__)
 
-VERSION = 1
+VERSION = 2  #: 2: pence dividends and stablecoins valued right (#418)
 
 
 @dataclass

@@ -132,4 +132,86 @@ class FundamentalsTest {
         assertTrue(snap.error.isNotEmpty())
         assertFalse(snap.fundamentals.hasData)
     }
+
+    /** Yahoo's figures of 2026-12-25: `dividendRate` in the listing's main unit, the trailing rate in the accounts' currency (#418). */
+    private fun quoted(currency: String, accounts: String, price: Double, rate: Double?, trailing: Double, trailingYield: Double) = Json.parseToJsonElement(
+        """{"price": {"currency": "$currency", "longName": "X"}, "financialData": {"currentPrice": {"raw": $price}, "financialCurrency": "$accounts"},
+            "summaryDetail": {"trailingPE": {"raw": 13.9}, ${if (rate == null) "" else """"dividendRate": {"raw": $rate},"""}
+            "trailingAnnualDividendRate": {"raw": $trailing}, "trailingAnnualDividendYield": {"raw": $trailingYield}}}""",
+    ).jsonObject
+
+    private fun assertDividend(rate: Double, share: Double, summary: kotlinx.serialization.json.JsonObject) {
+        val f = FundamentalsParser.parseFundamentals(summary)
+        assertEquals(rate, f.dividendRate!!, 1e-9)
+        assertEquals(share, f.dividendYield!!, 5e-5)
+    }
+
+    @Test
+    fun aLondonDividendIsInPence() = assertDividend(156.0, 0.0305, quoted("GBp", "EUR", 5111.0, 1.56, 1.886, 0.0003679)) // ULVR.L
+
+    @Test
+    fun aJohannesburgDividendIsInCents() = assertDividend(648.0, 0.0088, quoted("ZAc", "USD", 73551.0, 6.48, 0.0, 0.0)) // NPN.JO
+
+    @Test
+    fun aTelAvivDividendIsInAgorot() = assertDividend(290.0, 0.0383, quoted("ILA", "ILS", 7580.0, 2.9, 2.89, 0.000385)) // POLI.TA
+
+    @Test
+    fun aDollarDividendIsNotScaled() = assertDividend(2.0, 0.02, quoted("USD", "USD", 100.0, 2.0, 1.9, 0.019))
+
+    @Test
+    fun aEuroDividendIsNotScaled() = assertDividend(13.0, 0.026, quoted("EUR", "EUR", 500.0, 13.0, 13.0, 0.026))
+
+    @Test
+    fun aListingInWholePoundsIsNotScaled() = assertDividend(2.0, 0.02, quoted("GBP", "GBP", 100.0, 2.0, 1.9, 0.019))
+
+    @Test
+    fun theTrailingRateStandsInForAMissingOneInTheSameCurrency() =
+        assertDividend(289.0, 0.0381, quoted("ILA", "ILS", 7580.0, null, 2.89, 0.000385))
+
+    @Test
+    fun aTrailingRateInAnotherCurrencyIsNotUsed() {
+        val f = FundamentalsParser.parseFundamentals(quoted("GBp", "EUR", 5111.0, null, 1.886, 0.0003679)) // euros against pence
+        assertEquals(listOf(null, null, null), listOf(f.dividendRate, f.trailingDividendRate, f.dividendYield))
+    }
+
+    /** A snapshot of an hour ago as it was stored before the fix, read while Yahoo is down. */
+    private suspend fun cachedBeforeTheFix(currency: String): Snapshot {
+        val store = MapStore()
+        store.put(FundamentalsClient.KEY + "X", """{"f":{"name":"X","sector":"","currency":"$currency","quoteType":"EQUITY","pe":13.9,"dividendYield":0.000305,"dividendRate":1.56,"trailingDividendRate":1.886},"e":[],"t":"1799996400000"}""")
+        return FundamentalsClient(HttpClient(MockEngine { respond("", HttpStatusCode.ServiceUnavailable) }), store, { 1_800_000_000_000L }).load("X")
+    }
+
+    @Test
+    fun aPenceDividendCachedBeforeTheFixIsUnknownAndAskedForAgain() = runTest {
+        val s = cachedBeforeTheFix("GBp")
+        assertTrue(s.error.isNotEmpty(), "Yahoo was not asked")
+        assertEquals(listOf(null, null, null), s.fundamentals.let { listOf(it.dividendRate, it.trailingDividendRate, it.dividendYield) })
+    }
+
+    @Test
+    fun theOtherFiguresOfAnOldPenceSnapshotAreKept() = runTest { assertEquals(13.9, cachedBeforeTheFix("GBp").fundamentals.pe) }
+
+    @Test
+    fun aDollarDividendCachedBeforeTheFixIsStillUsed() = runTest {
+        val s = cachedBeforeTheFix("USD")
+        assertEquals("" to 1.56, s.error to s.fundamentals.dividendRate)
+    }
+
+    @Test
+    fun aPenceDividendCachedNowIsNotFetchedAgain() = runTest {
+        val pence = """{"quoteSummary":{"result":[${quoted("GBp", "EUR", 5111.0, 1.56, 1.886, 0.0003679)}]}}"""
+        var summaries = 0
+        val http = HttpClient(MockEngine { request ->
+            when {
+                request.url.host == "fc.yahoo.com" -> respond("", headers = headersOf(HttpHeaders.SetCookie, "A3=abc"))
+                request.url.encodedPath.endsWith("getcrumb") -> respond("crumb")
+                "quoteSummary" in request.url.encodedPath -> { summaries++; respond(pence) }
+                else -> respond("{}")
+            }
+        })
+        val client = FundamentalsClient(http, MapStore(), { 1000L })
+        client.load("ULVR.L")
+        assertEquals(156.0, client.load("ULVR.L").fundamentals.dividendRate!!, 1e-9)
+        assertEquals(1, summaries)
+    }
 }

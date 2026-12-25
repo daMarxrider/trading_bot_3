@@ -103,10 +103,11 @@ fun PortfolioPage(
     BackgroundLoad("portfolio", state, walletRevision) { if (state.summary == null || walletRevision > 0) state.load() }
     Column(modifier) {
         ScrollTabs(
-            listOf("Holdings", "Allocation", "Performance", "Dividends", "Wallets"), tab, onSelect = { tab = it },
+            listOf("Holdings", "Allocation", "X-ray", "Performance", "Dividends", "Wallets"), tab, onSelect = { tab = it },
             tips = listOf(
                 "What you own at every broker, with today's value, gains and the brokers' sync status.",
                 "How your money is split, by holding or by asset class.",
+                "The companies inside your funds, and how much the funds have in common.",
                 "How the portfolio did against a benchmark over a period, its risk shares, and a rebalancing plan.",
                 "Dividends received, coming up and expected, their history and growth.",
                 "Crypto wallets you watch by their public address: balances in euro, the optional decoy queries and explorer keys.",
@@ -115,8 +116,9 @@ fun PortfolioPage(
         when (tab) {
             0 -> Holdings(state, orders, onOpenSymbol) { scope.launch { state.load(refreshWallets = true) } }
             1 -> Allocation(state)
-            2 -> PerformanceView(state, markets)
-            3 -> DividendsView(state, onOpenSymbol, onOpenAt)
+            2 -> XRayPage(state, onOpenSymbol)
+            3 -> PerformanceView(state, markets)
+            4 -> DividendsView(state, onOpenSymbol, onOpenAt)
             else -> state.wallets?.let { io.github.damarxrider.tradebot.wallets.WalletsView(it, currency = state.currency, perEuro = state.eurToBase) }
         }
     }

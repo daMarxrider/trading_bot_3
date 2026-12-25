@@ -179,7 +179,10 @@ class SyncClient(
     /** Asks the desktop to sync; once accepted there, the plan against [mine] and the [base] of the last sync. */
     suspend fun start(token: String, desktop: String, mine: Map<String, Record>, base: Map<String, String>): Pair<String, SyncPreview>? {
         val digests = JsonObject(mine.mapValues { JsonPrimitive(it.value.digest) })
-        val session = post("/sync/start", token, buildJsonObject { put("digests", digests) }).str("session")
+        val session = post("/sync/start", token, buildJsonObject {
+            put("digests", digests)
+            put("rebuilt", JsonArray(mine.values.filter { it.rebuilt }.map { JsonPrimitive(it.key) })) // for the computer's own count ([yieldRebuilt])
+        }).str("session")
         var theirs: Map<String, String>
         while (true) {
             val r = get("/sync/status?session=$session", token)
@@ -192,13 +195,14 @@ class SyncClient(
             }
             poll()
         }
-        val p = plan(mine.mapValues { it.value.digest }, theirs, base)
+        val p = plan(yieldRebuilt(mine, theirs).mapValues { it.value.digest }, theirs, base)
         val fetched = records(token, session, p.take + p.conflicts)
+        val replace = fetched.values.filter { replacesRebuilt(mine[it.key], it) }.map { it.key }.toSet()
         val preview = SyncPreview(
             desktop,
-            take = p.take.mapNotNull { fetched[it] },
-            give = p.give.map { mine.getValue(it) },
-            conflicts = p.conflicts.mapNotNull { k -> fetched[k]?.let { k to (mine.getValue(k) to it) } }.toMap(),
+            take = (p.take - replace).mapNotNull { fetched[it] },
+            give = (p.give + replace).map { mine.getValue(it) },
+            conflicts = (p.conflicts - replace).mapNotNull { k -> fetched[k]?.let { k to (mine.getValue(k) to it) } }.toMap(),
             mine = mine.mapValues { it.value.digest },
             theirs = theirs,
         )

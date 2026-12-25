@@ -11,7 +11,8 @@ from typer.testing import CliRunner
 
 from tradebot.brokers.crypto import BinanceBroker
 from tradebot.cli.main import app
-from tradebot.journal import Journal, fifo_lots, unrealised, yearly_summary
+from tradebot.core.models import Order, OrderStatus, OrderType, Side, Ticker
+from tradebot.journal import Journal, fifo_lots, order_fee, unrealised, yearly_summary
 from tradebot.live import TradingBot
 
 from .test_brokers_data import FakeExchange
@@ -128,3 +129,112 @@ def test_cli_show_note_export(tmp_path, monkeypatch):
     path = tmp_path / "lots.csv"
     out = r.invoke(app, ["journal", "export", str(path), "--lots", "--year", "2024"])
     assert out.exit_code == 0 and "1 lots" in out.output and path.exists()
+
+
+# -- fees in the quote currency (#419) -------------------------------------------------------------------
+
+class Exchange:
+    """Prices of other assets, as a broker's ticker gives them."""
+
+    name = "binance"
+
+    def __init__(self, **prices):
+        self.prices = {k.replace("_", "/"): v for k, v in prices.items()}
+
+    def get_ticker(self, symbol):
+        if symbol not in self.prices:
+            raise LookupError(f"no market {symbol}")
+        return Ticker(symbol, self.prices[symbol])
+
+
+def bought(raw, symbol="BTC/USDT"):
+    return Order("1", symbol, Side.BUY, OrderType.MARKET, 0.5, 100_000.0, OrderStatus.CLOSED, 0.5, T0, raw=raw)
+
+
+def test_a_fee_in_the_coin_is_booked_at_the_fill_price():
+    order = bought({"fee": {"cost": 0.0005, "currency": "BTC"}})
+    assert order_fee(Exchange(), order) == pytest.approx(50.0)
+
+
+def test_a_fee_in_the_quote_currency_is_booked_as_it_is():
+    order = bought({"fee": {"cost": 12.5, "currency": "USDT"}})
+    assert order_fee(Exchange(), order) == 12.5
+
+
+def test_a_fee_without_a_currency_is_taken_as_the_quote_currency():
+    assert order_fee(Exchange(), bought({"fee": {"cost": 12.5, "currency": None}})) == 12.5
+
+
+def test_a_fee_in_a_discount_token_is_booked_at_its_price():
+    order = bought({"fee": {"cost": 0.05, "currency": "BNB"}})
+    assert order_fee(Exchange(BNB_USDT=600.0), order) == pytest.approx(30.0)
+
+
+def test_a_fee_in_a_token_without_a_price_is_logged_and_not_taken_as_quote(caplog):
+    order = bought({"fee": {"cost": 0.05, "currency": "XYZ"}})
+    assert order_fee(Exchange(), order) == 0.0
+    assert "fee of 0.05 XYZ for BTC/USDT not counted" in caplog.text
+
+
+def test_fees_in_two_currencies_are_added_up():
+    order = bought({"fee": None, "fees": [{"cost": 0.0001, "currency": "BTC"}, {"cost": 0.05, "currency": "BNB"}]})
+    assert order_fee(Exchange(BNB_USDT=600.0), order) == pytest.approx(40.0)
+
+
+def test_a_fee_reported_in_both_fields_counts_once():
+    fee = {"cost": 12.5, "currency": "USDT"}
+    assert order_fee(Exchange(), bought({"fee": fee, "fees": [fee]})) == 12.5
+
+
+def test_an_inverse_contracts_fee_is_booked_at_the_fill_price():
+    order = bought({"fee": {"cost": 0.0005, "currency": "BTC"}}, symbol="BTC/USD:BTC")
+    assert order_fee(Exchange(), order) == pytest.approx(50.0)
+
+
+def test_a_coin_fee_lowers_the_realised_profit(j):
+    j.record_order(bought({"fee": {"cost": 0.0005, "currency": "BTC"}}), Exchange(), mode="live")
+    j.record("BTC/USDT", "sell", 0.5, 101_000, mode="live", time=T0 + timedelta(days=1))
+    assert j.summary("live")["realised"] == pytest.approx(450.0)  # 0.5 x 1000 - 50
+
+
+# -- paper order ids that began again after a reset (#419) -----------------------------------------------
+
+def paper_fill(j, symbol, day, order_id="paper-1", broker="paper"):
+    return j.record(symbol, "buy", 1, 10, broker=broker, order_id=order_id, time=T0 + timedelta(days=day))
+
+
+def reopened_ids(j):
+    again = Journal(j.path)
+    ids = {f["symbol"]: f["order_id"] for f in again.fills()}
+    again.close()
+    return ids
+
+
+def test_an_older_paper_fill_with_a_used_id_gets_its_own(j):
+    paper_fill(j, "OLD", 0)
+    paper_fill(j, "NEW", 1)
+    assert reopened_ids(j)["OLD"] == f"paper-1@{int(T0.timestamp() * 1000)}"
+
+
+def test_the_newest_paper_fill_keeps_the_id_the_other_device_knows(j):
+    paper_fill(j, "OLD", 0)
+    paper_fill(j, "NEW", 1)
+    assert reopened_ids(j)["NEW"] == "paper-1"
+
+
+def test_paper_fills_with_their_own_ids_are_left_alone(j):
+    paper_fill(j, "A", 0, "paper-1")
+    paper_fill(j, "B", 1, "paper-2")
+    assert reopened_ids(j) == {"A": "paper-1", "B": "paper-2"}
+
+
+def test_two_fills_of_one_exchange_order_keep_its_id(j):
+    paper_fill(j, "A", 0, "77", broker="binance")
+    paper_fill(j, "B", 1, "77", broker="binance")
+    assert reopened_ids(j) == {"A": "77", "B": "77"}
+
+
+def test_opening_the_journal_again_changes_nothing_more(j):
+    paper_fill(j, "OLD", 0)
+    paper_fill(j, "NEW", 1)
+    assert reopened_ids(j) == reopened_ids(j)

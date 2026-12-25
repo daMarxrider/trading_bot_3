@@ -453,17 +453,20 @@ def analyse(get_close, summary, fills: list[dict], benchmark: str = "", targets:
                                           base=getattr(rules, "base", "EUR"))
     notes = dict(rules.notes) if rules else {}
     out["price_notes"] = {s: "; ".join(filter(None, [notes.get(s), rebased.get(s)])) for s in notes.keys() | rebased.keys()}
-    held = {sym_of(h): h for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
+    values: dict[str, float] = {}  # summed: one symbol may be held at several brokers (#418)
+    for h in summary.holdings:
+        values[sym_of(h)] = values.get(sym_of(h), 0.0) + h.value
+    held = {sym_of(h) for h in summary.holdings if h.value > 0 and h.symbol not in {"USD", "USDT", "USDC"}}
     hc = {s: c for s in held if (c := close(s)) is not None}
     if len(hc) >= 2:
         out["correlation"] = correlation(hc)
-        total = sum(held[s].value for s in hc)
-        out["risk"] = risk_contributions(hc, {s: held[s].value / total for s in hc})
+        total = sum(values[s] for s in hc)
+        out["risk"] = risk_contributions(hc, {s: values[s] / total for s in hc})
     if targets:
-        values = {sym_of(h): h.value for h in summary.holdings}
         prices = {sym_of(h): h.price for h in summary.holdings}
         for s in targets:
-            if s not in prices and (c := close(s)) is not None and len(c):
+            # a target not held yet: its close in the portfolio currency, as the holdings' values are (#418)
+            if s not in prices and (c := priced(s)) is not None and len(c):
                 prices[s] = float(c.iloc[-1])
         out["rebalance"] = rebalance(values, prices, targets, tolerance)
     return out

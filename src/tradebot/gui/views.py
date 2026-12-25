@@ -60,7 +60,7 @@ from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, load_config, save_config_value, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.names import NAMES
-from tradebot.portfolio import KINDS
+from tradebot.portfolio import CASH, KINDS
 from tradebot.gui import dialogs
 from tradebot.gui.wallets import WalletsView
 from tradebot.core.timeframes import TIMEFRAMES
@@ -1096,6 +1096,8 @@ class PortfolioView(QWidget):
             pf = value_holdings(positions, self.engine, rules)
             cash = cash_of(names, self.engine)  # sales kept as cash count (#309)
             pf.cash = rules.amount(cash, "EUR") or 0.0
+            if cash and not pf.cash:
+                pf.missing[CASH] = f"no {rules.base} rate for EUR"
             return self._add_wallets(pf)
 
         run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
@@ -1115,13 +1117,16 @@ class PortfolioView(QWidget):
             if p.listed and p.price is not None:
                 pf.holdings.append(Holding(p.symbol, p.amount, p.price, None, DividendInfo(),
                                            AssetClass.CRYPTO, "crypto"))
+            elif p.listed:
+                pf.missing[p.symbol] = "no price"
         return pf
 
     def _loaded(self, pf):
         self._kept = None
         self._show_holdings(pf)
         self.kpis["total"].set(DASH, "reading the transactions …")
-        self.status.emit(f"portfolio: {len(pf.holdings)} holdings")
+        # what the total leaves out is named, as on the phone (#418)
+        self.status.emit(f"portfolio: {len(pf.holdings)} holdings" + (f". {pf.missing_note}" if pf.missing else ""))
         brokers = [n for n, cb in self.checks.items() if cb.isChecked()]
         self._total = None
         self._keep()
@@ -1233,9 +1238,10 @@ class PortfolioView(QWidget):
             self.dividends.set_data(pf, snaps, dists, timeline=timeline)
             self._show_total_return(pf, sales, dv.in_currency(dists, rules))
             if failed:
-                self.status.emit("transactions: " + "; ".join(failed))
+                self.status.emit("; ".join(["transactions: " + "; ".join(failed), *left_out]))
 
-        run_async(work, done, lambda e: self.status.emit(f"dividends failed: {e}"))
+        left_out = [pf.missing_note] if pf.missing else []  # this line replaces the one that named them
+        run_async(work, done, lambda e: self.status.emit("; ".join([f"dividends failed: {e}", *left_out])))
 
 
 # -- backtest lab -----------------------------------------------------------------------------------------

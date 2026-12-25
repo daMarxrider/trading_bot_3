@@ -16,6 +16,7 @@ from tradebot.algorithms.combo import check
 from tradebot.backtest import backtest
 from tradebot.brokers.crypto import BinanceBroker
 from tradebot.data import stream as st
+from tradebot.core.timeframes import candle_close
 from tradebot.data.stream import MarketStream, Tick, YahooStreamClient, candle_start, open_stream
 from tradebot.live import RiskLimits, TradingBot
 from tradebot.live.bot import exit_levels
@@ -77,6 +78,17 @@ def collect(stream):
     stream.on_tick(ticks.append)
     stream.on_state(lambda s, note: states.append(s))
     return ticks, states
+
+
+def test_candle_close_follows_the_calendar():
+    def close(at, tf):
+        return pd.Timestamp(candle_close(pd.Timestamp(at, tz="UTC").timestamp(), tf), unit="s")
+
+    assert close("2026-12-26 12:00", "1w") == pd.Timestamp("2026-12-28")  # Saturday -> Monday, not Thursday
+    assert close("2026-12-28 00:00", "1w") == pd.Timestamp("2027-01-04")
+    assert close("2026-02-10 05:00", "1mo") == pd.Timestamp("2026-03-01")
+    assert close("2026-12-31 23:59", "1mo") == pd.Timestamp("2027-01-01")
+    assert close("2026-12-26 13:20", "4h") == pd.Timestamp("2026-12-26 16:00")
 
 
 def test_candle_start():

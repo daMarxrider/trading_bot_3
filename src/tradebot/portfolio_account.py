@@ -129,8 +129,9 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
                    dividends=None):
     """The :class:`~tradebot.portfolio.PortfolioSummary` of ``positions`` (broker -> its positions)
     with every amount in the portfolio currency (#347): the price by its quote currency, the cost
-    by the currency the broker booked it in, the dividends per share by the listing's. A holding
-    whose currency has no rate is left out and logged, not valued at a guess. ``describe``
+    by the currency the broker booked it in, the dividends per share by the listing's, a stablecoin
+    as one US dollar. A holding without a price or whose currency has no rate is left out and named
+    in ``missing``, not valued at a guess. ``describe``
     defaults to Yahoo's quote type and name (:func:`~tradebot.portfolio.yf_describe`)."""
     from dataclasses import replace
 
@@ -144,11 +145,14 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
 
     dividends, describe = dividends or cached_dividends, describe or yf_describe
 
-    def price(sym: str) -> float:
-        px = rules.amount(engine.latest_price(sym), rules.quote_of(sym))
+    def in_base(value: float, currency: str) -> float:
+        px = rules.amount(value, currency)
         if px is None:
-            raise LookupError(f"no {rules.base} rate for {rules.quote_of(sym)}")
+            raise LookupError(f"no {rules.base} rate for {currency}")
         return px
+
+    def price(sym: str) -> float:
+        return in_base(engine.latest_price(sym), rules.quote_of(sym))
 
     def dividends_of(sym: str) -> DividendInfo:
         d = dividends(sym)
@@ -161,7 +165,7 @@ def value_holdings(positions: dict[str, list], engine, rules: PriceRules, descri
         for p in held:
             cost = rules.amount(p.avg_cost, rules.booked_in(price_symbol(p), broker))
             converted.append(replace(p, avg_cost=cost))
-    pf = build_portfolio(converted, price, dividends_of, describe)
+    pf = build_portfolio(converted, price, dividends_of, describe, dollar=lambda: in_base(1.0, "USD"))
     pf.currency = rules.base
     return pf
 

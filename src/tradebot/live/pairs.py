@@ -24,6 +24,10 @@ and what filled counts. A partly filled first leg shrinks the second to keep the
 leaves the rest open and the bot closes it at the next candle whatever the signal says. Anything whose outcome
 the bot can't know (a timeout while placing an order, a failed undo, an order that can't be cancelled) halts
 the bot with the pending trade kept in the file.
+
+Kill switch: read before each step, as the single-symbol bots do. While it is on (and until the bot is restarted)
+no pair is opened and an open one is left alone, both legs. It never splits a trade: one that already began is
+finished, including the rest of a partly filled close.
 """
 
 from __future__ import annotations
@@ -48,9 +52,9 @@ from tradebot.analysis.reversion import check_filter, reversion
 from tradebot.backtest.pairs import next_side
 from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, OrderStatus, Side
-from tradebot.core.timeframes import to_timedelta
+from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.risk import check_stake
+from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
 
 log = logging.getLogger(__name__)
 STATE_VERSION = 1
@@ -192,11 +196,15 @@ class PairBot:
         if self.method not in ("rolling", "kalman"):
             raise ValueError("method must be rolling or kalman")
         self.legs = (str(self.legs[0]), str(self.legs[1]))
+        self.guard = RiskGuard(RiskLimits(), self.stake, self._risk_trigger)  # no limits: only the kill switch
         if self.state_path is not None:
             if self.dry_run:
                 raise ValueError("the pair state is only kept for live trading")
             self.state_path = Path(self.state_path)
             self._resume()
+
+    def _risk_trigger(self, e: RiskEvent) -> None:
+        notify.notify("risk", f"Risk guard: {self.name} {e.kind}", e.message)
 
     @property
     def name(self) -> str:
@@ -444,7 +452,10 @@ class PairBot:
                           f"candles, below {self.min_probability:.1%}" if prob == prob else
                           "not opened: the chance to close is unknown (the gap shows no reversion over the last "
                           f"{2 * self.window} candles, or there are fewer than {3 * self.window + 2})")
-        if new != self.side:
+        killed = self.guard.check()
+        if killed and not self.closing:  # a close that began before the switch is finished: no leg is left alone
+            event.note = f"halted: {killed.message}"
+        elif new != self.side:
             try:
                 if self.side != 0.0:  # close what is open: the reverse of the entry, same amounts
                     event.action, (event.amount_a, event.amount_b) = "close", self.amounts
@@ -476,7 +487,6 @@ class PairBot:
         """Evaluate once per candle close until interrupted (or ``max_steps`` reached). A halt (an outcome the
         bot can't know) ends the loop with :class:`PairStateError`."""
         self.reconcile()
-        step = to_timedelta(self.timeframe).total_seconds()
         n = 0
         while max_steps is None or n < max_steps:
             try:
@@ -488,4 +498,5 @@ class PairBot:
             n += 1
             if max_steps is not None and n >= max_steps:
                 break
-            time.sleep(step - time.time() % step + 2)  # wake just after the next candle closes
+            now = time.time()
+            time.sleep(candle_close(now, self.timeframe) - now + 2)  # wake just after the next candle closes

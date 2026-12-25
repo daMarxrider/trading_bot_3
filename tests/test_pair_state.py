@@ -310,3 +310,85 @@ def test_ccxt_futures_positions_and_open_market_orders():
     assert o.status is OrderStatus.OPEN and o.filled == 0
     got = b.get_order(o.id, o.symbol)
     assert got.status is OrderStatus.CLOSED and got.filled == pytest.approx(0.123) and got.side.value == "sell"
+
+
+# -- the kill switch (#416) ------------------------------------------------------------------------------------------
+@pytest.fixture
+def kill(monkeypatch):
+    from tradebot.live import risk
+
+    box = {"on": False}
+    monkeypatch.setattr(risk, "kill_file", lambda: type("F", (), {"exists": lambda self: box["on"]})())
+    return box
+
+
+def test_the_kill_switch_stops_a_new_pair(tmp_path, broker, signal, kill):
+    bot = make(broker, tmp_path / "pair.json")
+    kill["on"], signal["side"] = True, 1.0
+    ev = bot.step()
+    assert broker.orders == [] and bot.side == 0
+    assert ev.action == "hold" and ev.note == "halted: manual kill switch is on"
+
+
+def test_a_pair_bot_halted_by_the_kill_switch_stays_halted_when_it_goes_off(tmp_path, broker, signal, kill):
+    bot = make(broker, tmp_path / "pair.json")
+    kill["on"], signal["side"] = True, 1.0
+    bot.step()
+    kill["on"] = False
+    assert bot.step().note == "halted: manual kill switch is on" and broker.orders == []
+
+
+def test_a_pair_bot_restarted_after_the_kill_switch_went_off_trades(tmp_path, broker, signal, kill):
+    kill["on"], signal["side"] = True, 1.0
+    make(broker, tmp_path / "pair.json").step()
+    kill["on"] = False
+    assert make(broker, tmp_path / "pair.json").step().action == "open long"
+
+
+def test_with_the_kill_switch_off_a_pair_opens_and_closes(tmp_path, broker, signal, kill):
+    bot = make(broker, tmp_path / "pair.json")
+    signal["side"] = 1.0
+    bot.step()
+    signal["side"] = 0.0
+    bot.step()
+    assert [(s, side) for s, side, *_ in broker.orders] == [
+        (LEGS[0], "buy"), (LEGS[1], "sell"), (LEGS[1], "buy"), (LEGS[0], "sell")]
+
+
+def test_the_kill_switch_leaves_an_open_pair_alone(tmp_path, broker, signal, kill):
+    bot = make(broker, tmp_path / "pair.json")
+    signal["side"] = 1.0
+    bot.step()
+    before = dict(broker.pos)
+    kill["on"], signal["side"] = True, 0.0
+    assert bot.step().action == "hold"
+    assert broker.pos == before and bot.side == 1.0 and len(broker.orders) == 2
+
+
+def test_the_kill_switch_between_the_legs_does_not_leave_one_open(tmp_path, broker, signal, kill):
+    place = broker.place_order
+
+    def switch_on_after_the_first(*a, **k):
+        order = place(*a, **k)
+        kill["on"] = True
+        return order
+
+    broker.place_order = switch_on_after_the_first
+    bot = make(broker, tmp_path / "pair.json")
+    signal["side"] = 1.0
+    bot.step()
+    assert len(broker.orders) == 2 and all(broker.pos.values())
+
+
+def test_a_half_finished_close_is_completed_despite_the_kill_switch(tmp_path, broker, signal, kill):
+    bot = make(broker, tmp_path / "pair.json")
+    signal["side"] = 1.0
+    bot.step()
+    signal["side"] = 0.0
+    broker.fail[(LEGS[0], "sell")] = RuntimeError("rejected")  # the short leg is bought back, the long one stays
+    with pytest.raises(RuntimeError):
+        bot.step()
+    assert broker.pos[LEGS[0]] > 0 and broker.pos[LEGS[1]] == pytest.approx(0)
+    kill["on"] = True
+    bot.step()
+    assert broker.pos[LEGS[0]] == pytest.approx(0) and bot.side == 0

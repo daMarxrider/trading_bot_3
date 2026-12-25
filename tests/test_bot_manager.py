@@ -498,3 +498,390 @@ def test_a_trading_bot_refuses_a_ratio(tmp_path):
 
     with pytest.raises(ValueError, match="nobody can buy a ratio"):
         TradingBot(object(), object(), "BTC/USD:ETH/USD")
+
+
+# -- order safety (#415): the shared daily loss counts only today ------------------------------------------------------
+import signal  # noqa: E402
+import threading  # noqa: E402
+
+DAY = 86400.0
+NOON = datetime(2026, 12, 15, 12, tzinfo=timezone.utc).timestamp()
+
+
+class Desk:
+    """Bots a and b (dry, stake 100) under a shared daily limit of 50 with close_on_halt, and a clock."""
+
+    def __init__(self, tmp_path, algos, **saved):
+        self.tmp_path, self.algos, self.now = tmp_path, algos, [NOON]
+        self.broker = FakeBroker({"A/USDT": 100.0, "B/USDT": 100.0, "C/USDT": 100.0})
+        (tmp_path / "state").mkdir()
+        for name, state in saved.items():
+            data = {"name": name, "symbol": f"{name.upper()}/USDT", "mode": "dry", "state": "stopped", **state}
+            (tmp_path / "state" / f"{name}.json").write_text(json.dumps(data))
+        self.open_app()
+        for n in "abc":
+            algos[n] = Scripted()
+            algos[n].next = 1.0
+
+    def open_app(self):
+        s = BotSet([BotSpec(n, f"{n.upper()}/USDT", "x", timeframe="1d") for n in "abc"],
+                   AccountLimits(max_daily_loss=50, close_on_halt=True))
+        self.m = manager(s, self.broker, self.tmp_path, clock=lambda: self.now[0])
+
+    def step(self, name):
+        return self.m._step(self.m._runners[name])
+
+
+def test_a_bot_that_joins_does_not_bring_its_older_loss(tmp_path, algos):
+    d = Desk(tmp_path, algos, b={"realized": -80})
+    d.m.start("a")
+    assert d.step("a").action == "buy"
+    d.m.start("b")
+    assert d.step("b").action == "buy"
+    assert d.step("a").action == "hold" and d.m.guard.halted is None
+
+
+def test_a_position_that_fell_before_today_is_not_todays_loss(tmp_path, algos):
+    d = Desk(tmp_path, algos, b={"position": 1, "fraction": 1, "entry": 200, "last": 200, "day": "2026-12-01"})
+    d.m.start("b")
+    assert d.step("b").action == "hold" and d.m.guard.halted is None  # 200 -> 100 happened while it was off
+
+
+def test_what_a_resumed_position_loses_after_its_start_counts(tmp_path, algos):
+    d = Desk(tmp_path, algos, b={"position": 1, "fraction": 1, "entry": 200, "last": 200, "day": "2026-12-01"})
+    d.m.start("b")
+    d.step("b")  # today starts at 100
+    d.broker.price["B/USDT"] = 45.0
+    ev = d.step("b")
+    assert (ev.action, ev.note) == ("sell", "halted: all bots lost 55.00 today (shared limit 50)")
+
+
+def test_a_loss_below_the_shared_limit_does_not_halt(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start("a")
+    d.step("a")
+    d.broker.price["A/USDT"] = 51.0  # 49 of the allowed 50
+    assert d.step("a").action == "hold" and d.m.guard.halted is None
+
+
+def test_winners_that_leave_do_not_look_like_a_loss(tmp_path, algos):
+    d = Desk(tmp_path, algos, b={"realized": 80}, c={"realized": 90})
+    d.m.start_all()
+    for n in "abc":
+        d.step(n)
+    d.m.stop("b")
+    d.m.stop("c")
+    assert d.step("a").action == "hold" and d.m.guard.halted is None
+
+
+def test_todays_losses_of_bots_that_left_still_count(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start_all()
+    for n in "abc":
+        d.step(n)
+    d.broker.price.update({"B/USDT": 70.0, "C/USDT": 75.0})
+    d.step("b")
+    d.m.stop("b")  # 30 lost
+    d.step("c")  # 25 more: together above 50
+    assert "all bots lost 55.00 today" in d.m.guard.halted
+    assert d.step("a").action == "sell"
+
+
+def test_stopping_and_starting_a_bot_does_not_count_its_loss_twice(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start_all()
+    d.step("a")
+    d.step("b")
+    d.broker.price["B/USDT"] = 70.0
+    d.step("b")
+    d.m.stop("b")
+    d.m.start("b")
+    d.step("b")
+    d.m.stop("b")
+    d.m.start("b")
+    d.step("b")
+    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    d.broker.price["B/USDT"] = 49.0
+    assert "all bots lost 51.00 today" in d.step("b").note
+
+
+def test_restarting_the_app_keeps_todays_loss(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start("a")
+    d.m.start("b")
+    d.step("a")
+    d.step("b")
+    d.broker.price["B/USDT"] = 70.0
+    d.step("b")
+    d.m.shutdown()
+    d.open_app()
+    d.m.start("a")  # b, 30 down today, stays off
+    assert d.step("a").action == "hold"
+    d.broker.price["A/USDT"] = 79.0
+    assert "all bots lost 51.00 today" in d.step("a").note
+
+
+def test_a_new_day_forgets_the_losses_of_a_bot_that_left(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start("a")
+    d.m.start("b")
+    d.step("a")
+    d.step("b")
+    d.broker.price["B/USDT"] = 60.0
+    d.step("b")
+    d.m.stop("b")  # 40 lost
+    d.now[0] += DAY
+    d.broker.price["A/USDT"] = 85.0
+    d.step("a")
+    d.broker.price["A/USDT"] = 60.0
+    assert d.step("a").action == "hold" and d.m.guard.halted is None  # 25 today
+
+
+def test_opening_the_app_the_next_day_starts_a_new_allowance(tmp_path, algos):
+    d = Desk(tmp_path, algos)
+    d.m.start("a")
+    d.m.start("b")
+    d.step("b")
+    d.broker.price["B/USDT"] = 60.0
+    d.step("b")  # 40 lost
+    d.m.shutdown()
+    d.now[0] += DAY
+    d.open_app()
+    d.m.start("a")
+    d.step("a")
+    d.broker.price["A/USDT"] = 80.0  # 20 today
+    assert d.step("a").action == "hold" and d.m.guard.halted is None
+
+
+# -- order safety (#415): a position stays on the account it was bought on --------------------------------------------
+class Account(FakeBroker):
+    simulated = False
+
+
+def live(tmp_path, accounts, sandbox=False, broker="binance"):
+    s = BotSet([BotSpec("x", "ETH/USDT", "x", mode="live", sandbox=sandbox, broker=broker, timeframe="1d")])
+    return BotManager(s, broker_factory=lambda n, sb: accounts[n, sb], allow_live=True, state_path=tmp_path / "state")
+
+
+@pytest.mark.parametrize("sandbox, broker, where", [(False, "binance", "real"), (True, "kraken", "another broker")])
+def test_a_position_is_not_sold_on_another_account(tmp_path, algos, sandbox, broker, where):
+    accounts = {("binance", True): Account(), (broker, sandbox): Account()}
+    other = accounts[broker, sandbox]
+    other.held = {"ETH": 5.0}  # the user's own coins
+    m = live(tmp_path, accounts, sandbox=True)
+    m.start("x")
+    algos["x"].next = 1.0
+    m.tick()
+    m.shutdown()
+    m = live(tmp_path, accounts, sandbox, broker)
+    m.start("x")
+    algos["x"].next = 0.0
+    m.tick()
+    assert other.orders == [], where
+    events = m.snapshot()[0].events
+    assert events[0]["note"] == "saved position not carried over: 1 ETH/USDT (live, binance testnet)"
+
+
+@pytest.mark.parametrize("sandbox", [False, True])
+def test_a_live_position_resumes_on_the_same_account(tmp_path, algos, sandbox):
+    accounts = {("binance", sandbox): Account()}
+    m = live(tmp_path, accounts, sandbox)
+    m.start("x")
+    algos["x"].next = 1.0
+    m.tick()
+    m.shutdown()
+    m = live(tmp_path, accounts, sandbox)
+    m.start("x")
+    algos["x"].next = 0.0
+    m.tick()
+    assert accounts["binance", sandbox].orders == [("ETH/USDT", Side.BUY, 1.0), ("ETH/USDT", Side.SELL, 1.0)]
+
+
+def test_a_live_position_of_unknown_origin_is_refused_with_the_way_out(tmp_path, algos):
+    accounts = {("binance", False): Account()}
+    path = tmp_path / "state" / "x.json"
+    path.parent.mkdir()
+    old = {"name": "x", "symbol": "ETH/USDT", "mode": "live", "state": "stopped", "position": 3, "fraction": 1, "entry": 90}
+    path.write_text(json.dumps(old))
+    m = live(tmp_path, accounts)
+    with pytest.raises(ValueError, match='add "broker": "binance", "sandbox": false to .*x.json'):
+        m.start("x")
+    assert json.loads(path.read_text()) == old and m.running() == []
+
+
+def test_a_live_position_resumes_once_the_user_names_its_account(tmp_path, algos):
+    path = tmp_path / "state" / "x.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"name": "x", "symbol": "ETH/USDT", "mode": "live", "state": "stopped", "position": 3,
+                                "fraction": 1, "entry": 90, "broker": "binance", "sandbox": False}))
+    m = live(tmp_path, {("binance", False): Account()})
+    m.start("x")
+    assert m._runners["x"].bot.holding == 3
+
+
+def test_old_state_files_without_a_live_position_still_resume(tmp_path, algos):
+    (tmp_path / "state").mkdir()
+    for name, mode, held in (("x", "live", 0), ("d", "dry", 2), ("p", "paper", 2)):
+        (tmp_path / "state" / f"{name}.json").write_text(json.dumps(
+            {"name": name, "symbol": "ETH/USDT", "mode": mode, "state": "stopped", "position": held, "realized": 7}))
+    s = BotSet([BotSpec("x", "ETH/USDT", "x", mode="live"), BotSpec("d", "ETH/USDT", "x"),
+                BotSpec("p", "ETH/USDT", "x", mode="paper")])
+    m = manager(s, FakeBroker(), tmp_path, allow_live=True)
+    assert m.start_all() == {}
+    assert {r.name: (r.position, r.realized) for r in m.snapshot()} == {"x": (0, 7), "d": (2, 7), "p": (2, 7)}
+
+
+# -- order safety (#415): stopping in the middle of a step --------------------------------------------------------------
+class Slow(FakeBroker):
+    """Waits at ``at`` ("candles" or "order") until the test lets it go on."""
+
+    def __init__(self, at):
+        super().__init__()
+        self.at, self.reached, self.go = at, threading.Event(), threading.Event()
+
+    def _wait(self, where):
+        if where == self.at:
+            self.reached.set()
+            assert self.go.wait(10)
+
+    def get_klines(self, *a):
+        if threading.current_thread() is not threading.main_thread():
+            self._wait("candles")
+        return super().get_klines(*a)
+
+    def place_order(self, *a, **k):
+        order = super().place_order(*a, **k)
+        self._wait("order")
+        return order
+
+
+def mid_step(tmp_path, algos, at):
+    broker = Slow(at)
+    m = manager(one_bot(mode="paper"), broker, tmp_path)
+    m.start("b1")
+    algos["b1"].next = 1.0
+    t = threading.Thread(target=m.tick)
+    t.start()
+    assert broker.reached.wait(10)
+    return m, broker, t
+
+
+def saved_state(tmp_path):
+    return json.loads((tmp_path / "state" / "b1.json").read_text())
+
+
+def test_stopping_during_an_order_keeps_the_purchase(tmp_path, algos):
+    m, broker, t = mid_step(tmp_path, algos, "order")
+    m.stop("b1")  # returns although the order is still out
+    assert m.running() == [] and t.is_alive()
+    with pytest.raises(ValueError, match="still finishing its last step"):
+        m.start("b1")
+    broker.go.set()
+    t.join(10)
+    assert saved_state(tmp_path)["position"] == 1.0 and saved_state(tmp_path)["state"] == "stopped"
+    m.start("b1")
+    m.tick()
+    assert len(broker.orders) == 1  # it knows what it holds, so it doesn't buy again
+
+
+def test_a_bot_stopped_before_its_order_does_not_send_it(tmp_path, algos):
+    m, broker, t = mid_step(tmp_path, algos, "candles")
+    m.stop("b1")
+    broker.go.set()
+    t.join(10)
+    assert broker.orders == [] and saved_state(tmp_path)["position"] == 0
+    assert saved_state(tmp_path)["events"][-1]["note"] == "stopped before the order was sent"
+
+
+def test_a_bot_edited_or_removed_during_an_order_saves_what_it_bought(tmp_path, algos):
+    m, broker, t = mid_step(tmp_path, algos, "order")
+    m.reload(BotSet([]))
+    m.reload(BotSet([BotSpec("b1", "SOL/USDT", "x", mode="paper", timeframe="1d")]))
+    with pytest.raises(ValueError, match="still finishing"):
+        m.start("b1")
+    broker.go.set()
+    t.join(10)
+    assert (saved_state(tmp_path)["symbol"], saved_state(tmp_path)["position"]) == ("ETH/USDT", 1.0)
+    assert m._leaving == []
+
+
+def test_shutdown_waits_for_an_order_already_sent(tmp_path, algos):
+    broker = Slow("order")
+    m = manager(one_bot(mode="paper"), broker, tmp_path)
+    m.start("b1")
+    algos["b1"].next = 1.0
+    m.start_loop()
+    assert broker.reached.wait(10)
+    threading.Timer(0.3, broker.go.set).start()
+    m.shutdown(timeout=0.01)
+    assert saved_state(tmp_path)["position"] == 1.0 and saved_state(tmp_path)["state"] == "stopped"
+
+
+def test_shutdown_does_not_wait_for_slow_data(tmp_path, algos):
+    broker = Slow("candles")
+    m = manager(one_bot(mode="paper"), broker, tmp_path)
+    m.start("b1")
+    algos["b1"].next = 1.0
+    m.start_loop()
+    assert broker.reached.wait(10)
+    m.shutdown(timeout=0.01)
+    assert m._thread.is_alive() and saved_state(tmp_path)["state"] == "stopped"
+    broker.go.set()
+    m._thread.join(10)
+    assert broker.orders == []
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_ctrl_c_during_an_order_keeps_the_purchase(tmp_path, algos, sig):
+    class Interrupted(FakeBroker):
+        def place_order(self, *a, **k):
+            order = super().place_order(*a, **k)
+            signal.raise_signal(sig)
+            return order
+
+    before = signal.getsignal(sig)
+    if sig == signal.SIGTERM:  # without the fix the default would end the test run itself
+        signal.signal(sig, signal.default_int_handler)
+    m = manager(one_bot(mode="paper"), Interrupted(), tmp_path)
+    m.start("b1")
+    algos["b1"].next = 1.0
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            m.run(poll=0)
+    finally:
+        m.shutdown()
+        signal.signal(sig, before)
+    assert saved_state(tmp_path)["position"] == 1.0
+
+
+def test_ctrl_c_between_two_steps_ends_the_loop_at_once(tmp_path, algos):
+    m = manager(one_bot(), FakeBroker(), tmp_path)
+    m.start("b1")
+    m._stop.wait = lambda poll: signal.raise_signal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt):
+        m.run()
+
+
+def test_the_loop_gives_the_signal_handlers_back(tmp_path, algos):
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    m = manager(one_bot(), FakeBroker(), tmp_path)
+    m.start("b1")
+    m.run(max_ticks=1)
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+def test_a_daily_bot_still_wakes_at_midnight(tmp_path, algos):
+    m = manager(one_bot(), FakeBroker(), tmp_path, clock=lambda: NOON)
+    m.start("b1")
+    m.tick()
+    due = datetime.fromtimestamp(m._runners["b1"].next_due, timezone.utc)
+    assert due == datetime(2026, 12, 16, 0, 0, 2, tzinfo=timezone.utc)
+
+
+def test_a_weekly_bot_wakes_on_monday(tmp_path, algos):
+    saturday = datetime(2026, 12, 26, 12, tzinfo=timezone.utc).timestamp()
+    m = manager(BotSet([BotSpec("w", "ETH/USDT", "x", timeframe="1w")]), FakeBroker(), tmp_path, clock=lambda: saturday)
+    m.start("w")
+    m.tick()
+    due = datetime.fromtimestamp(m._runners["w"].next_due, timezone.utc)
+    assert due == datetime(2026, 12, 28, 0, 0, 2, tzinfo=timezone.utc)
