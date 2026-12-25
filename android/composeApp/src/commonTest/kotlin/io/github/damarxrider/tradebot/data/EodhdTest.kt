@@ -134,5 +134,10 @@ class EodhdTest {
         assertNull(choosePrice(tradegate, Quote("X", 120.0, 0.0, "Yahoo", "USD"))!!.disagree)
         assertEquals("Yahoo", choosePrice(Quote(ISIN, 1.0, 0.0, "Tradegate", "USD"), Quote("X.DE", 1.0, 0.0, "Yahoo", "EUR"))!!.quote.source)
         assertNull(choosePrice(null, null))
+        // an old quote is neither compared nor preferred, and used only when it is all there is (#413)
+        val old = Quote("X.F", 60.0, 0.0, "Yahoo", "EUR", old = true)
+        assertEquals("Tradegate" to null, choosePrice(tradegate, old)!!.let { it.quote.source to it.disagree })
+        assertEquals("Yahoo", choosePrice(tradegate.copy(old = true), Quote("X", 60.0, 0.0, "Yahoo", "USD"))!!.quote.source)
+        assertEquals(60.0, choosePrice(null, old)!!.quote.price)
     }
 }

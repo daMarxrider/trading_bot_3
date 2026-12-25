@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 private const val KLINES = """[
@@ -97,6 +98,8 @@ class BinanceClientTest {
     }
 }
 
+private const val NOW = 1_798_200_000_000L
+
 class YahooClientTest {
     @Test
     fun candlesSkipBarsWithGapsAndConvertSecondsToMillis() = runTest {
@@ -156,6 +159,39 @@ class YahooClientTest {
         val quote = YahooClient(api.client).quote("AAPL")
         assertEquals(228.14, quote.price)
         assertEquals((228.14 / 228.85 - 1) * 100, quote.changePercent, 1e-9)
+    }
+
+    /** A chart whose metadata is [metaAge] days old at [NOW] and whose two last daily bars closed at 100 and 110, the newest [barAge] days old. */
+    private fun frozen(metaAge: Int, barAge: Int): YahooClient {
+        fun ago(days: Int) = NOW / 1000 - days * 86_400L
+        val chart = """{"chart":{"result":[{"meta":{"currency":"EUR","regularMarketPrice":50.0,"chartPreviousClose":40.0,"regularMarketTime":${ago(metaAge)}},
+          "timestamp":[${ago(barAge + 1)},${ago(barAge)}],
+          "indicators":{"quote":[{"open":[1,1],"high":[1,1],"low":[1,1],"close":[100.0,110.0],"volume":[1,1]}]}}],"error":null}}"""
+        return YahooClient(FakeApi("chart" to (HttpStatusCode.OK to chart)).client, now = { NOW })
+    }
+
+    @Test
+    fun frozenMetadataGivesWayToTheCandles() = runTest { // #413: VGWL.F's metadata stopped on 2023-06-30
+        val quote = frozen(metaAge = 1200, barAge = 2).quote("VGWL.F")
+        assertEquals(110.0, quote.price)
+        assertEquals(10.0, quote.changePercent, 1e-9)
+        assertEquals("EUR", quote.currency)
+        assertFalse(quote.old)
+    }
+
+    @Test
+    fun aQuoteFromBeforeALongWeekendIsCurrent() = runTest {
+        val quote = frozen(metaAge = 5, barAge = 5).quote("SAP.DE")
+        assertEquals(50.0, quote.price)
+        assertFalse(quote.old)
+    }
+
+    @Test
+    fun aListingWithoutRecentTradesIsMarkedOld() = runTest {
+        val dead = frozen(metaAge = 1200, barAge = 1200).quote("DEAD.F")
+        assertEquals(50.0 to true, dead.price to dead.old)
+        val thin = frozen(metaAge = 1200, barAge = 20).quote("THIN.F")
+        assertEquals(110.0 to true, thin.price to thin.old)
     }
 
     @Test
