@@ -51,9 +51,10 @@ enum class Timeframe(
 
 /**
  * Last price and its change in percent: over 24 h for crypto, against the previous close for the rest. [source]: where
- * the price came from ("Yahoo", "Tradegate"); [currency]: what it is in, "" when unknown.
+ * the price came from ("Yahoo", "Tradegate"); [currency]: what it is in, "" when unknown; [old]: the
+ * source has had no trade for days (#413), so the price says little about today's.
  */
-data class Quote(val symbol: String, val price: Double, val changePercent: Double, val source: String = "", val currency: String = "")
+data class Quote(val symbol: String, val price: Double, val changePercent: Double, val source: String = "", val currency: String = "", val old: Boolean = false)
 
 data class BookLevel(val price: Double, val amount: Double)
 
