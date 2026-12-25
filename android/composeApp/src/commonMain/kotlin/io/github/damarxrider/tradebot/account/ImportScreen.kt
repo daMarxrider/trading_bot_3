@@ -84,6 +84,8 @@ class ImportState(
     var resolving by mutableStateOf(false)
         private set
     var addToJournal by mutableStateOf(true)
+    /** Leaves Scalable's holdings as they are when there are any: set for a rebuilt export from a sync, whose costs can differ (#407). */
+    var keepHoldings = false
     var error by mutableStateOf<String?>(null)
     var done by mutableStateOf<String?>(null)
         private set
@@ -223,7 +225,8 @@ class ImportState(
                     if (unsettled[it.isin]?.trim() != t) store.put("isin.v5.${it.isin}", "1")
                 }
                 forgotten.filter { tickers[it].isNullOrBlank() }.forEach { store.remove("isin.$it") }
-                if (s.holdings.isNotEmpty()) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
+                val keep = keepHoldings && !portfolio.holdingsText(ManualBroker.Scalable).isNullOrBlank()
+                if (s.holdings.isNotEmpty() && !keep) portfolio.importHoldings(ManualBroker.Scalable, holdingsFile(s.holdings, tickers))?.let { error = it; return }
                 val received = distributions(s.rows)
                 portfolio.saveDistributions(received) // the whole export: replaces the last import's
                 // the dividend history needs every security ever held, sold ones too (#270): their tickers are looked up

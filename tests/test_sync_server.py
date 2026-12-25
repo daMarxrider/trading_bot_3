@@ -15,7 +15,17 @@ from datetime import UTC, datetime
 import pytest
 
 from tradebot.journal import Journal
-from tradebot.sync import DesktopSide, SyncState, digest, fill_data, fill_key, pack, plan
+from tradebot.sync import (
+    REBUILT,
+    SCALABLE_HEADER,
+    DesktopSide,
+    SyncState,
+    digest,
+    fill_data,
+    fill_key,
+    pack,
+    plan,
+)
 from tradebot.sync_server import (
     DISCOVERY_ASK,
     Identity,
@@ -181,6 +191,33 @@ def test_a_sync_end_to_end(desk):
     assert (desk.tmp / "sync" / "traderepublic-holdings.csv").read_text() == "symbol\nAAPL\n"
     assert phone.call("POST", "/sync/apply", {"session": session, "records": [], "base": {}})[0] \
         == 404, "a session is applied once"
+
+
+def test_a_rebuilt_export_is_counted_as_the_phone_will_sync_it(desk):
+    """#407: the first sync takes it, the second does nothing, and against the user's own export
+    it is no conflict: the phone takes that one."""
+    phone = paired(desk)
+    key, text = "doc:scalable:transactions", "date;type\n"
+    start = {"digests": {key: digest({"text": text})}, "rebuilt": [key]}
+    session = phone.call("POST", "/sync/start", start)[1]["session"]
+    assert desk.asked[-1].preview == {"give": 0, "take": 1, "conflicts": 0}
+    desk.asked[-1].accept()
+    phone.call("POST", "/sync/apply", {"session": session, "base": start["digests"],
+                                       "records": [{"key": key, "data": {"packed": pack(text)}}]})
+    phone.call("POST", "/sync/start", start)
+    assert desk.asked[-1].preview == {"give": 0, "take": 0, "conflicts": 0}, "a no-op"
+    own = desk.tmp / "own.csv"
+    own.write_text("date;type;isin\n")
+    desk.brokers["scalable"]["transactions_csv"] = str(own)
+    desk.state.bases.clear()
+    phone.call("POST", "/sync/start", start)
+    assert desk.asked[-1].preview == {"give": 1, "take": 0, "conflicts": 0}
+    # the other way round: a phone's real export replaces a rebuilt one here, also one changed since
+    own.write_text(f"{SCALABLE_HEADER};{REBUILT}\n")
+    for base in ({}, {key: "real"}):
+        desk.state.bases[phone.device] = base
+        phone.call("POST", "/sync/start", {"digests": {key: "real"}, "rebuilt": []})
+        assert desk.asked[-1].preview == {"give": 0, "take": 1, "conflicts": 0}
 
 
 def test_bad_input_is_refused_not_crashed_on(desk):

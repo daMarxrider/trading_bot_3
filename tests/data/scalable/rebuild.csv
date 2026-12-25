@@ -1,0 +1,19 @@
+date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency
+2024-07-31;10:00:00;Executed;E20;Interest;Cash;Interest;;;;0,00;;0,12;EUR
+2024-07-25;10:00:00;Executed;E19;Example Split;Security;Sell;DE00TEST0070;4;13,00;52,00;0,99;0,30;EUR
+2024-07-21;02:00:00;Executed;E18;Example Split;Security;Security transfer;DE00TEST0070;4;12,00;48,00;;;EUR
+2024-07-20;02:00:00;Executed;E17;Example Split;Security;Security transfer;DE00TEST0070;-9;12,00;-108,00;;;EUR
+2024-07-10;10:00:00;Executed;E16;Example Split;Security;Sell;DE00TEST0070;3;12,01;36,03;0,00;2,20;EUR
+2024-07-10;10:00:00;Executed;E15;Example Split;Security;Sell;DE00TEST0070;3;12,00;36,00;0,99;1,10;EUR
+2024-07-01;15:00:00;Executed;E14;Example Split;Security;Buy;DE00TEST0070;5;11,00;-55,00;0,99;;EUR
+2024-07-01;09:00:00;Executed;E13;Example Split;Security;Buy;DE00TEST0070;10;10,00;-100,00;0,99;;EUR
+2024-06-03;10:00:00;Executed;E11;Interest;Cash;Interest;;;;1,23;;0,32;EUR
+2024-06-03;09:00:00;Executed;E10;"Example ""Growth""; Fund";Security;Sell;DE00TEST0040;4;12,50;50,00;0,99;1,20;EUR
+2024-05-20;02:00:00;Executed;E9;"Example ""Growth""; Fund";Cash;Distribution;DE00TEST0040;;;2,10;0,00;0,40;EUR
+2024-05-02;02:00:00;Executed;E8;Example Transfer Co;Security;Security transfer;DE00TEST0050;-2;30,00;-60,00;;;EUR
+2024-04-15;12:00:00;Executed;E7;"Example ""Growth""; Fund";Cash;Taxes;DE00TEST0040;;;-0,55;;;EUR
+2024-04-10;02:00:00;Executed;E6;Example Transfer Co;Security;Security transfer;DE00TEST0050;2;25,00;50,00;;;EUR
+2024-04-01;09:00:00;Executed;E5;"Example ""Growth""; Fund";Security;Buy;DE00TEST0040;3;10,00;-30,00;0,99;;EUR
+2024-03-15;09:00:00;Cancelled;E4;Example Other;Security;Buy;DE00TEST0060;1;10,00;-10,00;0,99;;EUR
+2024-03-01;08:00:00;Executed;E3;Example Lent;Security;Lending;DE00TEST0060;1;;;;;EUR
+2024-03-01;08:00:00;Executed;E2;"Top-up; March";Cash;Deposit;;;;100,00;;;EUR

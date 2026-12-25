@@ -60,10 +60,18 @@ internal fun SyncDevicesScreen(state: SyncDevicesState) {
             "is written.",
     )
     if (state.scalableExportMissing) {
-        // #345: imported before the phone kept exports, so the computer gets no dividend history or cash ledger yet
+        // #345, #407: imported before the phone kept exports, and the export rebuilt from that import doesn't read back the same
         Note(
-            "Your Scalable dividends and cash history can't reach the computer yet: this phone imported the export before it " +
-                "kept a copy to sync. Import the transactions export once more on the Portfolio page (Scalable Capital row), then sync.",
+            "Your Scalable dividends, realised gains and cash history can't be sent to the computer yet. This phone kept no copy " +
+                "of the export and can't rebuild it exactly. Import the transactions export once more on the Portfolio page " +
+                "(Scalable Capital row), then sync.",
+            colors.text,
+        )
+    }
+    state.tradesFilesMissing.forEach { broker ->
+        Note(
+            "Your $broker trades file can't be sent to the computer yet. This phone kept no copy of it and can't rebuild it " +
+                "exactly. Import the trades file once more on the Portfolio page ($broker row), then sync.",
             colors.text,
         )
     }

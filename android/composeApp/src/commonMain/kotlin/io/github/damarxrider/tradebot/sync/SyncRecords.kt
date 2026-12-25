@@ -4,6 +4,7 @@ package io.github.damarxrider.tradebot.sync
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.account.Fill
 import io.github.damarxrider.tradebot.account.Journal
+import io.github.damarxrider.tradebot.account.PortfolioState
 import io.github.damarxrider.tradebot.account.pyFloat
 import io.github.damarxrider.tradebot.sha256
 import io.github.damarxrider.tradebot.zlibCompress
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -76,9 +78,10 @@ fun docDigest(text: String): String = digest(mapOf("text" to text))
 
 /**
  * A record; [data] null is a tombstone. A document's data is `{"packed": …}` and its digest the plain text's,
- * taken from [known] when the side already has it (the phone keeps it with the packed text).
+ * taken from [known] when the side already has it (the phone keeps it with the packed text). [rebuilt]: a document
+ * rebuilt from what an import kept, here ([rebuiltDocument]) or on another phone, which yields to the computer's file.
  */
-data class Record(val key: String, val data: Map<String, String>?, private val known: String? = null) {
+data class Record(val key: String, val data: Map<String, String>?, private val known: String? = null, val rebuilt: Boolean = false) {
     val digest: String by lazy {
         when {
             data == null -> DELETED
@@ -120,15 +123,32 @@ fun plan(mine: Map<String, String>, theirs: Map<String, String>, base: Map<Strin
 }
 
 /**
+ * [mine] without the documents rebuilt here that the computer has another file of: the computer's is taken, as when this
+ * phone had none (before #407), so a rebuilt file never replaces an export nor stands against one as a conflict.
+ */
+fun yieldRebuilt(mine: Map<String, Record>, theirs: Map<String, String>): Map<String, Record> =
+    mine.filterNot { (key, r) -> r.rebuilt && theirs[key].let { it != null && it != r.digest } }
+
+/** True when the computer's version of a document, [theirs], is a rebuilt export and [mine] a real one: this phone's is sent, whatever the plan said. */
+fun replacesRebuilt(mine: Record?, theirs: Record): Boolean =
+    mine != null && !mine.rebuilt && theirs.key == docKey("scalable", "transactions") && packedRebuilt(theirs.data?.get("packed"))
+
+private fun packedRebuilt(packed: String?): Boolean = packed != null && runCatching { isRebuilt(unpack(packed)) }.getOrDefault(false)
+
+/**
  * Where the phone keeps a document: the holdings file as plain text where the Portfolio reads it, the others only
  * for a sync, packed with their digest ([saveDocument]).
  */
 fun documentStoreKey(broker: String, kind: String): String = if (kind == "holdings") "holdings.$broker" else "sync.doc.$broker.$kind"
 
-/** Keeps an imported transactions or trades file for the next sync: packed, with its digest. */
+/** Keeps an imported transactions or trades file for the next sync: packed, with its digest, and marked when it is a rebuilt export ([isRebuilt]), which never passes for a real one. */
 fun saveDocument(store: KeyValueStore, broker: String, kind: String, text: String) {
-    store.put(documentStoreKey(broker, kind), buildJsonObject { put("digest", docDigest(text)); put("packed", pack(text)) }.toString())
+    store.put(documentStoreKey(broker, kind), buildJsonObject { put("digest", docDigest(text)); put("packed", pack(text)); if (isRebuilt(text)) put("rebuilt", true) }.toString())
 }
+
+/** True when the kept transactions file is a rebuilt export another device sent ([saveDocument]). */
+private fun keptIsRebuilt(store: KeyValueStore, broker: String, kind: String): Boolean = kind == "transactions" &&
+    runCatching { Json.parseToJsonElement(store.get(documentStoreKey(broker, kind)).orEmpty()).jsonObject["rebuilt"]?.jsonPrimitive?.booleanOrNull }.getOrNull() == true
 
 /** The packed document and its digest as [saveDocument] kept it (or a holdings file, packed here); null without one. */
 fun loadDocument(store: KeyValueStore, broker: String, kind: String): Pair<String, String>? {
@@ -140,11 +160,19 @@ fun loadDocument(store: KeyValueStore, broker: String, kind: String): Pair<Strin
 }
 
 /**
- * True when a Scalable export was imported here before the phone kept exports for a sync (v2.46.0): its ledger and
- * dividends are here, but there is no file to send, so the computer can't rebuild them until it is imported again.
+ * True when a Scalable export was imported here before the phone kept exports for a sync (v2.46.0) and the export
+ * rebuilt from its ledger and dividends ([rebuiltDocument]) wouldn't read back the same: there is no file to send, so
+ * the computer can't have that history until the export is imported again.
  */
 fun scalableExportMissing(store: KeyValueStore): Boolean =
-    !store.get(io.github.damarxrider.tradebot.account.PortfolioState.KEY_LEDGER).isNullOrBlank() && loadDocument(store, "scalable", "transactions") == null
+    hasScalableImport(store) && (loadDocument(store, "scalable", "transactions") == null || keptIsRebuilt(store, "scalable", "transactions")) &&
+        rebuiltDocument(store, "scalable", "transactions") == null
+
+/** The brokers whose trades file was imported here before the phone kept it, and can't be rebuilt from its share changes: their titles, for the same message. */
+fun tradesFilesMissing(store: KeyValueStore): List<String> = DOCUMENTS.keys.filter { broker ->
+    store.get(PortfolioState.KEY_TRADES + broker).let { !it.isNullOrBlank() && it != "[]" } &&
+        loadDocument(store, broker, "trades") == null && rebuiltDocument(store, broker, "trades") == null
+}.map { BROKER_TITLES[it] ?: it }
 
 /** Deleted fills' keys -> when, in the store, so a deletion reaches the desktop. */
 class Tombstones(private val store: KeyValueStore) {
@@ -167,7 +195,8 @@ class Tombstones(private val store: KeyValueStore) {
 }
 
 /**
- * The phone's records: the journal's fills and tombstones, and the broker documents imported here. Applying writes
+ * The phone's records: the journal's fills and tombstones, and the broker documents imported here (rebuilt from the
+ * parsed data when an import before v2.46.0 didn't keep the file, #407). Applying writes
  * the journal, and hands a received document to [importDocument] (the app's own import: holdings, ledger and
  * dividends rebuilt from it), which returns an error message or null.
  */
@@ -191,8 +220,10 @@ class PhoneSide(
         }
         for (key in tombstones.all().keys) if (key !in out) out[key] = Record(key, null)
         for ((broker, kinds) in DOCUMENTS) for (kind in kinds) {
-            val (packed, digest) = loadDocument(store, broker, kind) ?: continue
-            out[docKey(broker, kind)] = Record(docKey(broker, kind), mapOf("packed" to packed), digest)
+            val key = docKey(broker, kind)
+            val kept = loadDocument(store, broker, kind)
+            if (kept != null) out[key] = Record(key, mapOf("packed" to kept.first), kept.second, keptIsRebuilt(store, broker, kind))
+            else rebuiltDocument(store, broker, kind)?.let { out[key] = Record(key, mapOf("packed" to pack(it)), docDigest(it), rebuilt = true) }
         }
         settings?.let { out.putAll(settingRecords(it(), held.load(), base)) }
         return out
@@ -214,7 +245,9 @@ class PhoneSide(
                         errors[r.key] = "${r.key}: ${e.message}"
                         continue
                     }
-                    val error = importDocument(broker, kind, text)
+                    // a rebuilt export can have another cost than the import it came from: over an import of its own this phone
+                    // keeps what it has, and the file only as what the computer has, so the next sync is a no-op
+                    val error = if (isRebuilt(text) && hasScalableImport(store)) null else importDocument(broker, kind, text)
                     if (error != null) errors[r.key] = error else if (kind != "holdings") saveDocument(store, broker, kind, text)
                 }
             }

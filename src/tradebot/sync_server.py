@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from tradebot.sync import DesktopSide, Record, SyncState, plan
+from tradebot.sync import DesktopSide, Record, SyncState, plan, yield_rebuilt
 from tradebot.sync_settings import with_defaults
 
 log = logging.getLogger(__name__)
@@ -260,7 +260,12 @@ class SyncService:
             raise ApiError(400, "digests missing")
         base = with_defaults(self.state.bases.get(device, {}))  # settings at their defaults (#345)
         mine = self.side.records(base)
-        p = plan({k: r.digest for k, r in mine.items()}, theirs, base)
+        digests = {k: r.digest for k, r in mine.items()}
+        # counted as the phone will sync: a rebuilt export yields to a real one on either side
+        rebuilt = body.get("rebuilt")  # absent from a phone before #407
+        phones = rebuilt if isinstance(rebuilt, list) else []
+        own = [k for k, r in mine.items() if r.rebuilt and k not in phones]
+        p = plan(yield_rebuilt(digests, own, theirs), yield_rebuilt(theirs, phones, digests), base)
         name = self.state.devices[device].get("name", "")
         preview = {"give": len(p.give), "take": len(p.take), "conflicts": len(p.conflicts)}
         request = Request("sync", device, name, preview=preview)
