@@ -177,3 +177,22 @@ def test_summary_values_an_unpriceable_holding_at_cost(make):
 
     data.latest_price = offline
     assert b.summary()["positions_value"] == pytest.approx(200.0)
+
+
+def test_an_order_id_is_not_used_again_after_a_reset(make):
+    mk, _ = make
+    broker = mk()
+    before = broker.place_order("BTC/USDT", Side.BUY, 1).id
+    broker.reset()
+    assert broker.place_order("BTC/USDT", Side.BUY, 1).id != before
+
+
+def test_an_account_from_an_older_version_keeps_its_order_ids(make):
+    mk, _ = make
+    old = mk()
+    old.place_order("BTC/USDT", Side.BUY, 1)
+    old.orders[0]["id"] = "paper-1"
+    old.save()
+    again = mk()
+    again.place_order("BTC/USDT", Side.BUY, 1)
+    assert again.orders[0]["id"] == "paper-1"

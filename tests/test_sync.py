@@ -172,3 +172,45 @@ def test_a_document_travels_packed():
         unpack("not base64 at all!")
     with pytest.raises(ValueError):
         unpack("aGVsbG8=")  # base64, but not zlib
+
+
+# -- paper fills after a reset (#419) --------------------------------------------------------------------
+
+def paper_record(symbol, day, order_id="paper-1"):
+    data = fill_data({"time": datetime(2026, 3, day, tzinfo=UTC), "mode": "paper", "broker": "paper", "symbol": symbol,
+                      "side": "buy", "amount": 1, "price": 10, "order_id": order_id})
+    return Record(fill_key(data), data)
+
+
+@pytest.fixture
+def reset_journal(tmp_path):
+    """A journal of an older version: two paper accounts whose first orders are both ``paper-1``."""
+    j = Journal(tmp_path / "old.sqlite")
+    j.record("OLD", "buy", 1, 10, broker="paper", order_id="paper-1", time=datetime(2026, 3, 2, tzinfo=UTC))
+    j.record("NEW", "buy", 1, 10, broker="paper", order_id="paper-1", time=datetime(2026, 3, 9, tzinfo=UTC))
+    j.close()
+    j = Journal(tmp_path / "old.sqlite")
+    yield j
+    j.close()
+
+
+def test_both_paper_fills_that_shared_an_id_are_records(reset_journal, tmp_path):
+    assert sorted(r.data["symbol"] for r in side(reset_journal, tmp_path).records().values()) == ["NEW", "OLD"]
+
+
+def test_the_other_device_is_given_only_the_fill_it_lacks(reset_journal, tmp_path):
+    mine = side(reset_journal, tmp_path).records()
+    theirs = {r.key: r.digest for r in [paper_record("NEW", 9)]}  # what an older version sent
+    todo = plan(digests(mine), theirs, theirs)
+    assert [mine[k].data["symbol"] for k in todo.give] == ["OLD"]
+    assert (todo.take, todo.conflicts) == ([], [])
+
+
+def test_a_second_sync_after_the_ids_were_separated_has_nothing_to_do(reset_journal, tmp_path):
+    mine = side(reset_journal, tmp_path).records()
+    phone_journal = Journal(tmp_path / "phone.sqlite")
+    phone = side(phone_journal, tmp_path / "phone")
+    phone.apply(list(mine.values()))
+    assert not plan(digests(mine), digests(phone.records()), {})
+    assert len(phone_journal.fills()) == 2
+    phone_journal.close()

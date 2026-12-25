@@ -86,7 +86,7 @@ def test_indicator_alert(path):
     flat_down = lambda s, tf: pd.DataFrame(  # noqa: E731
         {"open": 1.0, "high": 1.0, "low": 1.0, "close": [100 - i for i in range(60)], "volume": 1.0},
         index=pd.date_range("2020-01-01", periods=60, tz="UTC"))
-    lines = alerts.run_due(flat_down, sink, now=10**6, path=path)
+    lines = alerts.run_due(flat_down, sink, now=ts("2020-03-01"), path=path)
     assert lines and sink.sent[0][1] == "Indicator alert AAA"
 
 
@@ -236,3 +236,118 @@ def test_price_conditions_that_are_understood(text, expected):
 def test_price_conditions_that_are_rejected_show_the_format(text):
     with pytest.raises(ValueError, match="use '>=100000'"):
         alerts.parse_price(text)
+
+
+# -- once per finished candle (#419) ---------------------------------------------------------------------
+
+def ts(text):
+    return pd.Timestamp(text, tz="UTC").timestamp()
+
+
+def candles(closes, start, freq):
+    idx = pd.date_range(pd.Timestamp(start, tz="UTC"), periods=len(closes), freq=freq)
+    return pd.DataFrame({"open": closes, "high": closes, "low": closes, "close": closes, "volume": 1.0}, index=idx)
+
+
+def level_alert(path, timeframe, every="close", value=100):
+    return alerts.add(alerts.Alert("price", ["X"], timeframe, op=">=", value=value, every=every, repeat=True), path)
+
+
+def sent_at(path, df, now):
+    sink = Sink()
+    alerts.run_due(lambda s, tf: df, sink, now=now, path=path)
+    return sink.sent
+
+
+def cross_feed(now):
+    """Hourly candles whose fast average crosses the slow one on the 11:00 candle; the candle that opens at each
+    full hour starts at the last close, which hides the cross if it is taken for the last candle."""
+    closes = [120 - i / 3 for i in range(60)] + [130.0] * 10
+    df = candles(closes, "2026-12-22 23:00", "h")  # candle 60 opens on the 25th at 11:00
+    df = df[df.index <= pd.Timestamp(now, unit="s", tz="UTC")]
+    if df.index[-1] + pd.Timedelta(hours=1) > pd.Timestamp(now, unit="s", tz="UTC"):
+        df = df.copy()
+        df.iloc[-1, :4] = df["close"].iloc[-2]
+    return df
+
+
+def cross_alert(path):
+    return alerts.add(alerts.Alert("indicator", ["X"], "1h", indicator="ma_cross", params={"fast": 5, "slow": 20},
+                                   filters=[{"alert": "cross_up"}], every="close", repeat=True), path)
+
+
+def test_a_cross_on_the_candle_that_just_closed_fires(path):
+    cross_alert(path)
+    now = ts("2026-12-25 12:00:05")
+    assert [s[1] for s in sent_at(path, cross_feed(now), now)] == ["Indicator alert X"]
+
+
+def test_no_cross_is_sent_while_its_candle_is_forming(path):
+    cross_alert(path)
+    forming = candles([120 - i / 3 for i in range(60)] + [130.0], "2026-12-22 23:00", "h")
+    assert sent_at(path, forming, ts("2026-12-25 11:30")) == []
+
+
+def test_a_cross_is_not_sent_again_at_the_next_close(path):
+    cross_alert(path)
+    noon, one = ts("2026-12-25 12:00:05"), ts("2026-12-25 13:00:05")
+    sent_at(path, cross_feed(noon), noon)
+    assert sent_at(path, cross_feed(one), one) == []
+
+
+def test_a_level_touched_by_the_forming_candle_does_not_fire_a_close_alert(path):
+    level_alert(path, "1h")
+    assert sent_at(path, candles([90, 90, 110], "2026-12-25 10:00", "h"), ts("2026-12-25 12:00:05")) == []
+
+
+def test_a_level_reached_by_the_closed_candle_fires_a_close_alert(path):
+    level_alert(path, "1h")
+    assert len(sent_at(path, candles([90, 110, 90], "2026-12-25 10:00", "h"), ts("2026-12-25 12:00:05"))) == 1
+
+
+def test_an_alert_checked_every_minute_still_uses_the_forming_candle(path):
+    level_alert(path, "1h", every=1)
+    assert len(sent_at(path, candles([90, 90, 110], "2026-12-25 10:00", "h"), ts("2026-12-25 12:00:05"))) == 1
+
+
+def test_a_scan_at_each_close_leaves_the_forming_candle_out(path):
+    alerts.add(alerts.Alert("scan", ["X"], "1h", indicator="ma_cross", params={"fast": 5, "slow": 20},
+                            filters=[{"alert": "cross_up"}], every="close"), path)
+    forming = candles([120 - i / 3 for i in range(60)] + [130.0], "2026-12-22 23:00", "h")
+    assert sent_at(path, forming, ts("2026-12-25 11:30")) == []
+
+
+def test_a_symbol_without_a_closed_candle_is_reported(path):
+    level_alert(path, "1h")
+    df = candles([110], "2026-12-25 12:00", "h")
+    [line] = alerts.run_due(lambda s, tf: df, Sink(), now=ts("2026-12-25 12:00:05"), path=path)
+    assert "failed: no closed 1h candle yet for X" in line
+
+
+@pytest.mark.parametrize("market, midnight", [
+    ("crypto", "2026-12-21 00:00"), ("New York", "2026-12-21 05:00"), ("Frankfurt", "2026-12-20 23:00"),
+    ("Tokyo", "2026-12-20 15:00"), ("Sydney", "2026-12-20 13:00")])
+def test_the_day_that_just_ended_is_kept_and_the_new_one_is_not(market, midnight):
+    days = candles([1, 2, 3], midnight, "D")  # the 21st, 22nd and 23rd, stamped with the exchange's midnight
+    kept = alerts.closed_candles(days, "1d", ts("2026-12-23 00:00:05"))
+    assert kept["close"].tolist() == [1, 2]
+
+
+def test_the_last_day_before_a_holiday_is_kept():
+    days = candles([1, 2, 3], "2026-12-21 05:00", "D")  # no candle after the 23rd
+    assert alerts.closed_candles(days, "1d", ts("2026-12-26 00:00:05"))["close"].tolist() == [1, 2, 3]
+
+
+def test_the_last_hour_of_a_short_session_is_kept():
+    hours = candles([1, 2, 3], "2026-12-24 15:30", "h")  # New York closes at 18:00 on the 24th
+    assert alerts.closed_candles(hours, "1h", ts("2026-12-24 19:00:05"))["close"].tolist() == [1, 2, 3]
+
+
+def test_the_week_in_progress_is_left_out():
+    weeks = candles([1, 2, 3], "2026-12-07 05:00", "7D")  # Mondays; the last is the 21st
+    assert alerts.closed_candles(weeks, "1w", ts("2026-12-24 00:00:05"))["close"].tolist() == [1, 2]
+
+
+def test_a_finished_month_is_kept_whatever_its_length():
+    months = candles([1, 2, 3], "2026-01-01", "MS")
+    assert alerts.closed_candles(months, "1mo", ts("2026-03-01 00:00:05"))["close"].tolist() == [1, 2]

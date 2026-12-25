@@ -42,12 +42,31 @@ def default_journal_path() -> Path:
     return os_config_dir() / "journal.sqlite"
 
 
+def _in_quote(broker, order, cost: float, currency: str | None) -> float:
+    """A fee of ``cost`` ``currency`` in the quote currency of ``order`` (#419): the traded coin at the order's own
+    price, another asset (a discount token) at its price now, 0 with a warning when there is none."""
+    base, _, quote = order.symbol.partition("/")
+    quote = quote.split(":")[0]
+    if not cost or not currency or not quote or currency == quote:
+        return cost
+    if currency == base and order.price:
+        return cost * float(order.price)
+    try:
+        return cost * float(broker.get_ticker(f"{currency}/{quote}").last)
+    except Exception as exc:  # the order is placed: its record must not fail on the fee
+        log.warning("fee of %g %s for %s not counted, no %s price in %s: %s", cost, currency, order.symbol,
+                    currency, quote, exc)
+        return 0.0
+
+
 def order_fee(broker, order) -> float:
     """The fee of a placed order in the quote currency: what the exchange reports, else the paper account's
     book, else 0 (unknown)."""
-    raw_fee = (getattr(order, "raw", None) or {}).get("fee")
-    if isinstance(raw_fee, dict) and raw_fee.get("cost") is not None:
-        return float(raw_fee["cost"])
+    raw = getattr(order, "raw", None) or {}
+    for reported in (raw.get("fees"), [raw.get("fee")]):  # ``fees``: one entry per currency
+        fees = [f for f in reported or [] if isinstance(f, dict) and f.get("cost") is not None]
+        if fees:
+            return sum(_in_quote(broker, order, float(f["cost"]), f.get("currency")) for f in fees)
     for o in reversed(getattr(broker, "orders", None) or []):
         if isinstance(o, dict) and o.get("id") == order.id:
             return float(o.get("fee") or 0.0)
@@ -175,7 +194,22 @@ class Journal:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_SCHEMA)
+        self._separate_paper_orders()
         self._db.commit()
+
+    def _separate_paper_orders(self) -> None:
+        """Until #419 the paper account's order ids began again at ``paper-1`` after a reset, and a sync, which
+        knows a fill by its order id, dropped all but the newest fill of an id. The older ones get their time
+        added; the newest keeps the id, as that is the one the other device has."""
+        rows = self._db.execute(
+            "SELECT id, time, order_id FROM fills WHERE broker = 'paper' AND order_id IN (SELECT order_id FROM fills"
+            " WHERE broker = 'paper' AND order_id != '' GROUP BY order_id HAVING COUNT(DISTINCT time) > 1)"
+            " ORDER BY time DESC, id DESC").fetchall()
+        newest: dict[str, int] = {}
+        for r in rows:
+            ms = round(_parse(r["time"]).timestamp() * 1000)
+            if newest.setdefault(r["order_id"], ms) != ms:
+                self._db.execute("UPDATE fills SET order_id = ? WHERE id = ?", (f"{r['order_id']}@{ms}", r["id"]))
 
     def close(self) -> None:
         self._db.close()
