@@ -585,7 +585,7 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
             if (run != preparing) return
             rules = loaded
             prepared = kind to pair
-            val price = market.quotes(listOf(pair))[pair]?.price
+            val price = market.quotes(listOf(pair))[pair]?.takeUnless { it.old }?.price // days old: no price to order with
             if (run == preparing) lastPrice = price
         } catch (e: CancellationException) {
             throw e

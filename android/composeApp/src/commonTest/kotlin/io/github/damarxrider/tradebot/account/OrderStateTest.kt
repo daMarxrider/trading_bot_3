@@ -34,11 +34,12 @@ import kotlin.test.assertTrue
 /** The order ticket never works with another pair's rules or price (#417). The exchange is a mock. */
 class OrderStateTest {
     private val prices = mutableMapOf<String, suspend () -> Double>("BTC/USDT" to { 100_000.0 }, "ETH/USDT" to { 3000.0 })
+    private val frozen = mutableSetOf<String>()
     private val orders = mutableListOf<String>()
 
     private val market = object : MarketData {
         override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> = emptyList()
-        override suspend fun quotes(symbols: List<String>): Map<String, Quote> = symbols.associateWith { Quote(it, prices.getValue(it)(), 0.0) }
+        override suspend fun quotes(symbols: List<String>): Map<String, Quote> = symbols.associateWith { Quote(it, prices.getValue(it)(), 0.0, old = it in frozen) }
         override suspend fun orderBook(symbol: String, levels: Int): OrderBook = throw MarketDataException("none")
         override suspend fun search(query: String): List<SymbolInfo> = emptyList()
     }
@@ -101,6 +102,16 @@ class OrderStateTest {
             "Pionex needs the current price of ETH/USDT for a market buy, and it couldn't be loaded. Open the ticket again, or use a limit order.",
             t.error,
         )
+    }
+
+    @Test
+    fun aQuoteFromDaysAgoIsNotAPriceToBuyWith() = runTest {
+        frozen += "BTC/USDT"
+        val t = ticket()
+        t.prepare()
+        t.place()
+        assertNull(t.lastPrice)
+        assertEquals(emptyList(), orders)
     }
 
     @Test
