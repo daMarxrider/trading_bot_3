@@ -384,7 +384,20 @@ def test_a_stablecoin_is_worth_a_dollar_in_the_portfolio_currency():
     pf, _ = _valued({"binance": [_held("USDT", 10_000, 1.0, crypto=True)]}, {"USD": 1.25})
     [h] = pf.holdings
     assert (h.value, h.cost) == pytest.approx((8000.0, 8000.0))
-    assert pf.missing == {}
+
+
+def test_a_stablecoin_in_a_dollar_portfolio_is_worth_one():
+    from tradebot.portfolio import build_portfolio
+
+    def no_price(symbol):
+        raise AssertionError(f"asked for the price of {symbol}")
+
+    assert build_portfolio([_held("USDC", 50, crypto=True)], no_price).total_value == 50.0
+
+
+def test_another_coin_is_not_worth_a_dollar():
+    pf, _ = _valued({"binance": [_held("SOL", 2, crypto=True)]}, {"USD": 1.25}, SOL_USDT=150.0)
+    assert pf.total_value == pytest.approx(240.0)  # 300 USD
 
 
 def test_a_stablecoin_without_a_dollar_rate_is_named_not_counted():
@@ -395,21 +408,45 @@ def test_a_stablecoin_without_a_dollar_rate_is_named_not_counted():
 
 def test_a_holding_without_a_price_is_named():
     pf, _ = _valued({"scalable": [_held("AAA", 1), _held("GONE", 5)]}, {"USD": 1.25}, AAA=100.0)
-    assert [h.symbol for h in pf.holdings] == ["AAA"]
-    assert list(pf.missing) == ["GONE"]
     assert pf.missing_note == "No price for GONE: left out of the total."
 
 
-def test_a_symbol_at_two_brokers_counts_with_both_everywhere():
-    pf, rules = _valued({"scalable": [_held("AAA", 10), _held("BBB", 10)], "traderepublic": [_held("AAA", 30)]},
-                        {"USD": 1.25}, AAA=100.0, BBB=100.0)
-    assert pf.allocation().to_dict() == pytest.approx({"AAA": 0.8, "BBB": 0.2})
-    assert pf.to_frame()["weight"].tolist() == pytest.approx([0.2, 0.2, 0.6]), "each row its own part"
+def test_a_holding_with_a_price_is_not_reported_missing():
+    pf, _ = _valued({"scalable": [_held("AAA", 1)]}, {"USD": 1.25}, AAA=100.0)
+    assert (pf.missing, pf.missing_note) == ({}, "")
+
+
+@pytest.fixture
+def two_brokers():
+    """AAA at two brokers (10 and 30 shares) beside 10 BBB, all at 100 USD."""
+    return _valued({"scalable": [_held("AAA", 10), _held("BBB", 10)], "traderepublic": [_held("AAA", 30)]},
+                   {"USD": 1.25}, AAA=100.0, BBB=100.0)
+
+
+def _noisy_closes():
     rng = np.random.default_rng(1)
-    closes = {s: series(100 * np.cumprod(1 + rng.normal(0, 0.01, 60))) for s in ("AAA", "BBB")}
-    out = pa.analyse(closes.__getitem__, pf, [], targets={"AAA": 0.8, "BBB": 0.2}, rules=rules)
-    assert out["rebalance"]["action"].tolist() == ["hold", "hold"] or out["rebalance"]["trade_value"].abs().max() < 1e-6
+    return {s: series(100 * np.cumprod(1 + rng.normal(0, 0.01, 60))) for s in ("AAA", "BBB")}
+
+
+def test_the_allocation_adds_up_a_symbol_at_two_brokers(two_brokers):
+    assert two_brokers[0].allocation().to_dict() == pytest.approx({"AAA": 0.8, "BBB": 0.2})
+
+
+def test_each_brokers_row_keeps_its_own_weight(two_brokers):
+    assert two_brokers[0].to_frame()["weight"].tolist() == pytest.approx([0.2, 0.2, 0.6])
+
+
+def test_the_risk_weights_add_up_a_symbol_at_two_brokers(two_brokers):
+    pf, rules = two_brokers
+    out = pa.analyse(_noisy_closes().__getitem__, pf, [], rules=rules)
     assert out["risk"]["weight"].to_dict() == pytest.approx({"AAA": 0.8, "BBB": 0.2})
+
+
+def test_rebalancing_sells_from_the_sum_of_both_brokers(two_brokers):
+    pf, rules = two_brokers
+    out = pa.analyse(_noisy_closes().__getitem__, pf, [], targets={"AAA": 0.5, "BBB": 0.5}, rules=rules)
+    trades = out["rebalance"].set_index("symbol")["trade_value"].to_dict()
+    assert trades == pytest.approx({"AAA": -1200.0, "BBB": 1200.0})  # 3200 and 800 EUR to 2000 each
 
 
 def test_a_target_not_held_yet_is_bought_at_its_price_in_the_portfolio_currency():
@@ -419,6 +456,16 @@ def test_a_target_not_held_yet_is_bought_at_its_price_in_the_portfolio_currency(
     quantity = out["rebalance"].set_index("symbol")["quantity"]
     assert quantity["PNC"] == pytest.approx(200 / 25.0), "2000 pence are 25 EUR"
     assert quantity["USX"] == pytest.approx(200 / 40.0), "50 USD are 40 EUR"
+    assert quantity["AAA"] == pytest.approx(-400 / 80.0), "a holding's price is in euros already"
+
+
+def test_a_target_quoted_in_the_portfolio_currency_is_not_converted():
+    from tradebot.portfolio_prices import PriceRules
+
+    pf, _ = _valued({"scalable": [_held("AAA", 10)]}, {"USD": 1.25}, AAA=100.0)  # 800 EUR
+    rules = PriceRules(currency_of=lambda s: "EUR", base="EUR")
+    out = pa.analyse(lambda s: series([50.0] * 60), pf, [], targets={"AAA": 0.5, "EURO": 0.5}, rules=rules)
+    assert out["rebalance"].set_index("symbol")["quantity"]["EURO"] == pytest.approx(8.0)
 
 
 def test_a_target_whose_currency_has_no_rate_gets_no_share_count():

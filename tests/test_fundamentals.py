@@ -295,33 +295,70 @@ def test_a_dividend_rate_is_in_the_subunit_the_price_is_in(symbol, rate, dividen
     assert f.dividend_yield == pytest.approx(dividend_yield, abs=5e-5)
 
 
-def test_the_trailing_rate_stands_in_only_in_the_listings_own_currency():
-    def without_rate(symbol):
-        return fund.parse_info({**SUBUNIT_INFO[symbol], "dividendRate": None})
+@pytest.mark.parametrize("currency", ["USD", "EUR", "GBP"])
+def test_a_dividend_in_a_main_unit_is_not_scaled(currency):
+    f = fund.parse_info({"currency": currency, "financialCurrency": currency, "currentPrice": 100.0, "dividendRate": 2.0})
+    assert (f.dividend_rate, f.dividend_yield) == (2.0, 0.02)
 
-    assert without_rate("POLI.TA").dividend_yield == pytest.approx(289 / 7580)
+
+def without_rate(symbol, **more):
+    return fund.parse_info({**SUBUNIT_INFO[symbol], "dividendRate": None, **more})
+
+
+def test_the_trailing_rate_stands_in_for_a_missing_one():
+    assert without_rate("POLI.TA").dividend_yield == pytest.approx(0.03812665)  # 289 / 7580 agorot
+
+
+def test_yahoos_trailing_yield_is_scaled_when_it_is_all_there_is():
+    assert without_rate("POLI.TA", trailingAnnualDividendRate=None).dividend_yield == pytest.approx(0.038528198)
+
+
+def test_a_trailing_rate_in_another_currency_is_not_used():
     assert without_rate("ULVR.L").dividend_yield is None, "1.886 is euros, the price is pence"
-    no_price = {**SUBUNIT_INFO["POLI.TA"], "dividendRate": None, "trailingAnnualDividendRate": None}
-    assert fund.parse_info(no_price).dividend_yield == pytest.approx(0.038528198)
 
 
-def test_a_pence_dividend_cached_before_the_fix_is_not_used():
+PENCE = {"info": {**SUBUNIT_INFO["ULVR.L"], "trailingPE": 13.9}}
+
+
+def down(symbol):
+    raise OSError("offline")
+
+
+@pytest.fixture
+def cached_before_the_fix():
+    """ULVR.L and a dollar share as an older version cached them a moment ago."""
     import json
 
-    raw = {"info": {**SUBUNIT_INFO["ULVR.L"], "trailingPE": 13.9}}
-    fund.load("ULVR.L", counting(raw))
-    path = fund._path("ULVR.L")
-    old = json.loads(path.read_text(encoding="utf-8"))
-    del old["version"]
-    old["fundamentals"] |= {"dividend_rate": 1.56, "dividend_yield": 1.56 / 5111}
-    path.write_text(json.dumps(old), encoding="utf-8")
+    for symbol, currency in (("ULVR.L", "GBp"), ("KO", "USD")):
+        fund.load(symbol, counting(PENCE))
+        path = fund._path(symbol)
+        old = json.loads(path.read_text(encoding="utf-8"))
+        del old["version"]
+        old["fundamentals"] |= {"currency": currency, "dividend_rate": 1.56, "dividend_yield": 0.000305}
+        path.write_text(json.dumps(old), encoding="utf-8")
 
-    def down(symbol):
-        raise OSError("offline")
 
-    stale = fund.load("ULVR.L", down).fundamentals
-    assert (stale.dividend_rate, stale.dividend_yield, stale.pe) == (None, None, 13.9)
-    again = counting(raw)
-    assert fund.load("ULVR.L", again).fundamentals.dividend_rate == pytest.approx(156.0)
-    assert again.calls == ["ULVR.L"]
-    assert fund.load("ULVR.L", down).fundamentals.dividend_rate == pytest.approx(156.0)
+def test_a_pence_dividend_cached_before_the_fix_is_fetched_again(cached_before_the_fix):
+    assert fund.load("ULVR.L", counting(PENCE)).fundamentals.dividend_rate == pytest.approx(156.0)
+
+
+def test_a_pence_dividend_cached_before_the_fix_is_unknown_offline(cached_before_the_fix):
+    f = fund.load("ULVR.L", down).fundamentals
+    assert (f.dividend_rate, f.dividend_yield) == (None, None)
+
+
+def test_the_other_figures_of_an_old_pence_entry_are_kept_offline(cached_before_the_fix):
+    assert fund.load("ULVR.L", down).fundamentals.pe == 13.9
+
+
+def test_a_dollar_dividend_cached_before_the_fix_is_not_fetched_again(cached_before_the_fix):
+    fetch = counting(PENCE)
+    assert fund.load("KO", fetch).fundamentals.dividend_rate == 1.56
+    assert fetch.calls == []
+
+
+def test_a_pence_dividend_cached_now_is_not_fetched_again():
+    fund.load("ULVR.L", counting(PENCE))
+    fetch = counting(PENCE)
+    assert fund.load("ULVR.L", fetch).fundamentals.dividend_rate == pytest.approx(156.0)
+    assert fetch.calls == []
