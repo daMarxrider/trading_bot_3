@@ -11,6 +11,8 @@ import io.github.damarxrider.tradebot.brokers.BrokerKeys
 import io.github.damarxrider.tradebot.brokers.BrokerKind
 import io.github.damarxrider.tradebot.brokers.MarketRules
 import io.github.damarxrider.tradebot.brokers.PlacedOrder
+import io.github.damarxrider.tradebot.brokers.needsPrice
+import io.github.damarxrider.tradebot.brokers.spendsQuote
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.MarketData
 import io.github.damarxrider.tradebot.data.MarketDataException
@@ -542,6 +544,16 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
     var placed by mutableStateOf<PlacedOrder?>(null)
         private set
 
+    /** What [rules] and [lastPrice] belong to; the ticket may already show another pair. */
+    private var prepared: Pair<BrokerKind, String>? = null
+    private var preparing = 0
+
+    private fun clearMarket() {
+        rules = null
+        lastPrice = null
+        prepared = null
+    }
+
     /** Called after a placed order was written to the journal. */
     var onRecorded: () -> Unit = {}
 
@@ -557,36 +569,42 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
         priceText = ""
         error = null
         placed = null
-        rules = null
+        clearMarket()
         open = true
     }
 
-    /** Loads the market's rules and last price for the ticket. */
+    /** Loads the market's rules and last price for the ticket. An answer that comes after a newer call is dropped. */
     suspend fun prepare() {
+        val run = ++preparing
+        clearMarket()
         val kind = broker ?: return
+        val pair = symbol
         error = null
         try {
-            rules = BrokerClient(http, keys.credentials(kind) ?: return, now).rules(symbol)
-            lastPrice = market.quotes(listOf(symbol))[symbol]?.price
+            val loaded = BrokerClient(http, keys.credentials(kind) ?: return, now).rules(pair)
+            if (run != preparing) return
+            rules = loaded
+            prepared = kind to pair
+            val price = market.quotes(listOf(pair))[pair]?.takeUnless { it.old }?.price // days old: no price to order with
+            if (run == preparing) lastPrice = price
         } catch (e: CancellationException) {
             throw e
         } catch (e: BrokerException) {
-            rules = null
-            error = e.message
+            if (run == preparing) error = e.message
         } catch (e: MarketDataException) {
-            error = e.message
+            if (run == preparing) error = e.message
         } catch (e: IllegalArgumentException) {
-            rules = null
-            error = e.message
+            if (run == preparing) error = e.message
         }
     }
 
     /** The order as typed and rounded, or why it can't go out. */
     fun check(): Pair<Double, Double?>? {
-        val r = rules ?: return null.also { error = error ?: "Loading the market's rules…" }
+        val r = rules?.takeIf { prepared == broker?.to(symbol) } ?: return null.also { error = error ?: "Loading the market's rules…" }
         val amount = amountText.replace(',', '.').toDoubleOrNull() ?: return null.also { error = "Enter the amount in ${r.base}." }
         val price = if (type == "limit") priceText.replace(',', '.').toDoubleOrNull() ?: return null.also { error = "Enter the limit price in ${r.quote}." } else null
         r.check(r.roundAmount(amount), price ?: lastPrice ?: 0.0)?.let { error = it; return null }
+        broker?.takeIf { it.spendsQuote(side, type) && lastPrice == null }?.let { error = it.needsPrice(symbol); return null }
         error = null
         return r.roundAmount(amount) to price?.let { r.roundPrice(it) }
     }
@@ -596,14 +614,15 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
         val kind = broker ?: return
         val r = rules ?: return
         val (amount, price) = check() ?: return
+        val (symbol, side, last) = Triple(symbol, side, lastPrice) // the ticket may change while the order is out
         placing = true
         try {
             val creds = keys.credentials(kind) ?: throw BrokerException("The ${kind.title} keys are gone; add them in Settings.")
-            val o = BrokerClient(http, creds, now).placeOrder(r, side, type, amount, price, lastPrice ?: price ?: 0.0, "tb${now()}")
+            val o = BrokerClient(http, creds, now).placeOrder(r, side, type, amount, price, last ?: price ?: 0.0, "tb${now()}")
             placed = o
             // as the desktop's Journal.record_order: the filled amount, or the ordered one while it is still open
             journal.record(
-                symbol, side, if (o.filled > 0) o.filled else o.amount, o.averagePrice ?: price ?: lastPrice ?: 0.0, now(), fee = o.fee,
+                symbol, side, if (o.filled > 0) o.filled else o.amount, o.averagePrice ?: price ?: last ?: 0.0, now(), fee = o.fee,
                 mode = if (creds.testnet) "paper" else "live", broker = kind.id, orderId = o.id, status = o.status, tags = "manual",
             )
             onRecorded()

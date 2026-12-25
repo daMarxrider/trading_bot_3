@@ -32,6 +32,25 @@ def to_timedelta(timeframe: str) -> pd.Timedelta:
         raise ValueError(f"unknown timeframe {timeframe!r}; use one of {', '.join(TIMEFRAMES)}") from None
 
 
+def candle_start(ts_ms: float, timeframe: str) -> int:
+    """Start (ms since the epoch) of the ``timeframe`` candle holding ``ts_ms``: weeks start on Monday,
+    months on the first, everything else on a multiple of its length since 1970-01-01 UTC."""
+    if timeframe in ("1w", "1mo"):
+        day = pd.Timestamp(int(ts_ms), unit="ms", tz="UTC").normalize()
+        day = day - pd.Timedelta(days=day.weekday()) if timeframe == "1w" else day.replace(day=1)
+        return int(day.timestamp() * 1000)
+    step = int(to_timedelta(timeframe).total_seconds() * 1000)
+    return int(ts_ms) - int(ts_ms) % step
+
+
+def candle_close(now: float, timeframe: str) -> float:
+    """When (epoch seconds) the ``timeframe`` candle forming at ``now`` closes; see :func:`candle_start`."""
+    start = candle_start(now * 1000, timeframe)
+    if timeframe == "1mo":
+        return candle_start(start + 32 * 86_400_000, "1mo") / 1000  # 32 days on is always in the next month
+    return start / 1000 + to_timedelta(timeframe).total_seconds()
+
+
 def resample(df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     """Aggregate a finer OHLC frame into ``timeframe`` candles."""
     rule = "MS" if timeframe == "1mo" else to_timedelta(timeframe)  # calendar months aren't a fixed Timedelta

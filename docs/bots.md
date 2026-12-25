@@ -60,7 +60,9 @@ The per-bot limits still apply; the `[limits]` table adds limits for the whole s
 * **max_total_exposure** rejects an entry when the value of all bots' open positions plus the new one would exceed it.
 * **max_open_positions** rejects an entry while that many bots already hold a position.
 * **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
-  midnight, realised plus open; with `close_on_halt` each bot sells its position at its next check.
+  midnight, realised plus open; with `close_on_halt` each bot sells its position at its next check. Only today counts:
+  a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
+  and restarting the app or `bots run` keeps what was lost today.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
 
 A rejected entry shows up in the bot's events as `rejected: …`, a halt as `halted: …`, and both are sent to the `risk`
@@ -112,8 +114,13 @@ Add `--live` to `ExecStart` only for live bots you have tested. On Windows use t
 macOS a launchd agent, or cron's `@reboot` anywhere it exists.
 
 A bot resumes where it stopped: after every step it saves its position, entry price, P&L and the last 30 events to
-`bots/<name>.json` in the config folder, and loads them at the next start (as long as its symbol and mode are the
-same). Check the broker's positions after a crash all the same.
+`bots/<name>.json` in the config folder, and loads them at the next start, as long as its symbol, mode, broker and
+`sandbox` are the same. On another account it starts without the position and says so in its events, so it never sells
+coins it didn't buy there. A **live** bot whose saved position comes from a version that didn't record the account does
+not start: the message says which two fields to add to the file (the bot bought it there) or to delete the file.
+
+Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
+order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 
 ## In the app: the Bots page
 

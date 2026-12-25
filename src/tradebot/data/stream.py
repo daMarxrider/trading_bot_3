@@ -35,7 +35,7 @@ from typing import Callable
 import pandas as pd
 
 from tradebot.core.models import AssetClass, guess_asset_class
-from tradebot.core.timeframes import to_timedelta
+from tradebot.core.timeframes import candle_start, to_timedelta
 
 log = logging.getLogger(__name__)
 
@@ -49,17 +49,6 @@ class Tick:
     time: pd.Timestamp  #: when the update arrived (UTC)
     candle: tuple  #: the forming candle: (start Timestamp, open, high, low, close, volume)
     source: str  #: "websocket" or "polling"
-
-
-def candle_start(ts_ms: float, timeframe: str) -> int:
-    """Start (ms since the epoch) of the ``timeframe`` candle holding ``ts_ms``: weeks start on Monday,
-    months on the first, everything else on a multiple of its length since 1970-01-01 UTC."""
-    if timeframe in ("1w", "1mo"):
-        day = pd.Timestamp(int(ts_ms), unit="ms", tz="UTC").normalize()
-        day = day - pd.Timedelta(days=day.weekday()) if timeframe == "1w" else day.replace(day=1)
-        return int(day.timestamp() * 1000)
-    step = int(to_timedelta(timeframe).total_seconds() * 1000)
-    return int(ts_ms) - int(ts_ms) % step
 
 
 class MarketStream:

@@ -81,4 +81,9 @@ refuses to trade until you have checked the account and run `tradebot bot pair-s
 On start the saved pair is also checked against the broker's positions where the broker can report them. A partly filled
 first leg shrinks the second to keep the hedge; a partly filled close is finished at the next candle. Anything whose
 outcome the bot can't know (a timeout placing an order, a failed undo) halts the bot with the pending trade kept.
+
+**Kill switch.** The pair bot reads the [kill switch](live-trading.md#risk-guards-and-the-kill-switch) before each step, as
+`bot run` does: it opens no pair and leaves an open one as it is, both legs, until you switch it off and restart the bot.
+A trade that already began is finished, including the rest of a partly filled close, so no leg is left alone.
+
 See [Brokers and live trading](live-trading.md).
