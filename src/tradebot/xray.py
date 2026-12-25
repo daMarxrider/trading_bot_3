@@ -136,11 +136,12 @@ def company_key(name: str) -> str:
 
 
 def short_name(name: str) -> str:
-    """``Meta Platforms Inc Class A`` -> ``Meta Platforms``: without the legal form at the end."""
+    """``Meta Platforms Inc Class A`` -> ``Meta Platforms``: without the legal form and
+    a leading "The"."""
     words = re.sub(r"(?i)\s*\(?\bclass [a-c]\b\)?", "", name).replace(",", "").split()
     while len(words) > 1 and words[-1].lower().strip(".") in _LEGAL | {"and", "&"}:
         words.pop()
-    return " ".join(words)
+    return " ".join(words[1:] if len(words) > 1 and words[0].lower() == "the" else words)
 
 
 def xray(

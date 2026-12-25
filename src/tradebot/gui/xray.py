@@ -173,7 +173,7 @@ class FlowView(QWidget):
         self.right = [_Node(c.name, c.value, self._company_tip(c), symbol=c.symbol) for c in shown]
         self.right.append(
             _Node(
-                f"{len(rest)} others",
+                "1 other" if len(rest) == 1 else f"{len(rest)} others",
                 sum(f[-2] for f in flows),
                 ", ".join(c.name for c in rest[:12]) + (" …" if len(rest) > 12 else ""),
             )

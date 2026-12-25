@@ -84,6 +84,9 @@ def test_short_names():
     assert short_name("SAP SE") == "SAP"
     assert short_name("AG") == "AG"
     assert short_name("Eli Lilly and Co") == "Eli Lilly"
+    assert short_name("The Coca-Cola Company") == "Coca-Cola"
+    assert short_name("The Company") == "The"
+    assert short_name("Thermo Fisher Scientific Inc") == "Thermo Fisher Scientific"
     assert short_name("Marks and Spencer Group plc") == "Marks and Spencer"
 
 
