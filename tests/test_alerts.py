@@ -351,3 +351,34 @@ def test_the_week_in_progress_is_left_out():
 def test_a_finished_month_is_kept_whatever_its_length():
     months = candles([1, 2, 3], "2026-01-01", "MS")
     assert alerts.closed_candles(months, "1mo", ts("2026-03-01 00:00:05"))["close"].tolist() == [1, 2]
+
+
+# -- weekly and monthly candles (#419): the week starts on Monday; the 1970 epoch was a Thursday -----------
+
+def due(timeframe, last_run, now):
+    a = alerts.Alert("price", ["X"], timeframe, every="close", last_run=ts(last_run))
+    return alerts.is_due(a, ts(now))
+
+
+def test_a_weekly_alert_is_due_when_monday_begins():
+    assert due("1w", "2026-12-16", "2026-12-21 00:00")
+
+
+def test_a_weekly_alert_is_not_due_on_thursday():
+    assert not due("1w", "2026-12-16", "2026-12-17 00:00")
+
+
+def test_a_weekly_alert_is_not_due_on_sunday_night():
+    assert not due("1w", "2026-12-16", "2026-12-20 23:59")
+
+
+def test_a_monthly_alert_is_due_on_the_first():
+    assert due("1mo", "2026-11-10", "2026-12-01 00:00")
+
+
+def test_a_monthly_alert_is_not_due_within_the_month():
+    assert not due("1mo", "2026-12-01 00:01", "2026-12-31 23:59")
+
+
+def test_a_daily_alert_is_due_at_midnight():
+    assert due("1d", "2026-12-16 12:00", "2026-12-17 00:00")

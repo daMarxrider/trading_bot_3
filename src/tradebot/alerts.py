@@ -40,13 +40,12 @@ from tradebot import scanner
 from tradebot.config import os_config_dir
 from tradebot.core.models import canonical_symbol
 from tradebot.core.timeframes import to_timedelta
+from tradebot.data.stream import candle_start
 
 log = logging.getLogger(__name__)
 
 KINDS = ("price", "indicator", "scan")
 PRICE_OPS = (">=", "<=", ">", "<")
-TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400,
-              "1d": 86400, "1w": 7 * 86400, "1mo": 30 * 86400}  #: candle length; "close" aligns to the epoch
 _io = threading.Lock()
 
 
@@ -211,8 +210,8 @@ def is_due(a: Alert, now: float) -> bool:
     if not a.enabled:
         return False
     if a.every == "close":
-        step = TF_SECONDS[a.timeframe]
-        return a.last_run == 0 or now // step > a.last_run // step
+        # weeks from Monday, months from the first (#419)
+        return a.last_run == 0 or candle_start(now * 1000, a.timeframe) > candle_start(a.last_run * 1000, a.timeframe)
     return now - a.last_run >= int(a.every) * 60
 
 
