@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Starts tests and release builds again when GitHub had no machine for one of their jobs (#371, #393): such a job is
+# cancelled after 15 minutes without having run a single step. A job that ran and failed is never started again.
+name: rerun
+
+on:
+  workflow_run:
+    workflows: [tests, release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write  # start the jobs again
+      checks: read  # the reason a job was cancelled
+      contents: read
+    steps:
+      # the default branch, never the code of the run that ended
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Start again what never got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/rerun_unstarted.py "$RUN_ID"
