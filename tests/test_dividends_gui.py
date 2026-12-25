@@ -67,7 +67,7 @@ def test_the_portfolio_page_has_holdings_dividends_and_analytics_tabs(app, tmp_p
     v = make_view(tmp_path, monkeypatch)
     try:
         assert [v.pages.tabText(i) for i in range(v.pages.count())] == [
-            "Holdings", "Dividends", "Analytics", "Wallets"]
+            "Holdings", "Dividends", "Analytics", "X-ray", "Wallets"]
         assert v.kpis["value"].value.text() == "9,500.00"
         # cost 400 + 8000, value of those 500 + 9000: a gain of 1,100.00 with an up triangle
         assert "▲ +1,100.00" in v.kpis["gain"].value.text()
