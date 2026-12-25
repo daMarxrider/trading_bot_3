@@ -152,12 +152,13 @@ fun OrderTicket(state: OrderState, settings: AppSettings, markets: MarketsState,
                 state.error?.let { Text(it, Modifier.padding(16.dp), color = colors.warn, style = type.secondary) }
                 Text("Every order is confirmed with your fingerprint, face or screen lock. Not financial advice.", Modifier.padding(16.dp), color = colors.muted, style = type.label)
             }) {
-            Tip("Shows the order rounded to the exchange's steps before anything is sent. Placing it then asks for your fingerprint, face or screen lock.", Modifier.fillMaxWidth().padding(16.dp)) {
+            val checking = state.checking
+            Tip(if (checking) "Asks the exchange whether the last order arrived. Nothing is ordered." else "Shows the order rounded to the exchange's steps before anything is sent. Placing it then asks for your fingerprint, face or screen lock.", Modifier.fillMaxWidth().padding(16.dp)) {
                 Button(
-                    enabled = !state.placing && state.rules != null,
-                    onClick = { state.check()?.let { review = it } },
+                    enabled = !state.placing && (checking || state.rules != null),
+                    onClick = { if (checking) scope.launch { state.place() } else state.check()?.let { review = it } },
                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) { Text(if (state.placing) "Placing…" else "Review order") }
+                ) { Text(if (state.placing) (if (checking) "Waiting for the exchange…" else "Placing…") else if (checking) "Check the order" else "Review order") }
             }
             }
         }

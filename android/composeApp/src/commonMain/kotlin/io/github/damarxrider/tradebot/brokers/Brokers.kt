@@ -98,7 +98,14 @@ class BrokerKeys(private val secrets: SecretStore, private val store: KeyValueSt
 /** "vmPU••••Xq2A": enough to recognise a key, not to use it. */
 fun maskKey(key: String): String = if (key.length <= 8) "•".repeat(key.length) else key.take(4) + "•".repeat(minOf(18, key.length - 8)) + key.takeLast(4)
 
-class BrokerException(message: String, cause: Throwable? = null) : Exception(message, cause)
+/** [unsure]: the request may have reached the exchange all the same (no or no readable answer). [code]: the exchange's error code. */
+class BrokerException(message: String, cause: Throwable? = null, val unsure: Boolean = false, val code: String? = null) : Exception(message, cause)
+
+/** Binance's "execution status unknown". */
+private val UNSURE_CODES = setOf("-1006", "-1007")
+
+/** Binance's and Pionex's "no such order". */
+private val NO_ORDER_CODES = setOf("-2013", "TRADE_ORDER_NOT_FOUND")
 
 data class Balance(val asset: String, val free: Double, val used: Double) {
     val total: Double get() = free + used
@@ -186,13 +193,13 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw BrokerException("${kind.title}: ${e.message ?: e::class.simpleName}", e)
+            throw BrokerException("${kind.title}: ${e.message ?: e::class.simpleName}", e, unsure = true)
         }
         val text = response.bodyAsText()
         val json = try {
             Json.parseToJsonElement(text)
         } catch (e: SerializationException) {
-            throw BrokerException("${kind.title}: HTTP ${response.status.value}, unreadable response", e)
+            throw BrokerException("${kind.title}: HTTP ${response.status.value}, unreadable response", e, unsure = true)
         }
         val o = json.obj
         val failed = response.status.value >= 400 ||
@@ -200,7 +207,8 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
             (kind == BrokerKind.Pionex && (o?.get("result") as? JsonPrimitive)?.booleanOrNull == false)
         if (failed) {
             val msg = o?.str("msg") ?: o?.str("message") ?: "HTTP ${response.status.value}"
-            throw BrokerException("${kind.title}: $msg")
+            val code = (o?.get("code") as? JsonPrimitive)?.content
+            throw BrokerException("${kind.title}: $msg", unsure = response.status.value >= 500 || code in UNSURE_CODES, code = code)
         }
         return json
     }
@@ -287,7 +295,7 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 if (type == "limit") { params["timeInForce"] = "GTC"; params["price"] = pxText!! }
                 params["newClientOrderId"] = clientId
                 params["newOrderRespType"] = "FULL"
-                val o = signed(HttpMethod.Post, "/api/v3/order", params).obj ?: throw BrokerException("Binance: unexpected order answer")
+                val o = signed(HttpMethod.Post, "/api/v3/order", params).obj ?: throw BrokerException("Binance: unexpected order answer", unsure = true)
                 val fills = o["fills"]?.arr.orEmpty().mapNotNull { it.obj }
                 val filled = o["executedQty"].num() ?: 0.0
                 val quoteQty = o["cummulativeQuoteQty"].num() ?: 0.0
@@ -303,7 +311,7 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                     if (pxText != null) append(",\"price\":\"$pxText\"")
                     append("}")
                 }
-                val id = signed(HttpMethod.Post, "/api/v1/orders", body = body).obj?.get("data")?.obj?.str("orderId") ?: throw BrokerException("KuCoin: no order id in the answer")
+                val id = signed(HttpMethod.Post, "/api/v1/orders", body = body).obj?.get("data")?.obj?.str("orderId") ?: throw BrokerException("KuCoin: no order id in the answer", unsure = true)
                 val d = runCatching { signed(HttpMethod.Get, "/api/v1/orders/$id").obj?.get("data")?.obj }.getOrNull()
                 val filled = d?.get("dealSize").num() ?: 0.0
                 val funds = d?.get("dealFunds").num() ?: 0.0
@@ -324,13 +332,55 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                     append("}")
                 }
                 val id = signed(HttpMethod.Post, "/api/v1/trade/order", body = body).obj?.get("data")?.obj?.let { (it["orderId"] as? JsonPrimitive)?.content }
-                    ?: throw BrokerException("Pionex: no order id in the answer")
+                    ?: throw BrokerException("Pionex: no order id in the answer", unsure = true)
                 val d = runCatching { signed(HttpMethod.Get, "/api/v1/trade/order", mapOf("orderId" to id, "symbol" to "${rules.base}_${rules.quote}")).obj?.get("data")?.obj }.getOrNull()
                 val filled = d?.get("filledSize").num() ?: 0.0
                 val funds = d?.get("filledAmount").num() ?: 0.0
                 val fee = if (d?.str("feeCoin") == rules.quote) d["fee"].num() ?: 0.0 else 0.0
                 PlacedOrder(id, d?.str("status")?.lowercase() ?: "open", qty, filled, if (filled > 0) funds / filled else px, fee)
             }
+        }
+    }
+
+    /**
+     * The order placed with [clientId] at [sentAt], or null when the exchange has none (#425). KuCoin's own lookup by client id
+     * also says "not found" for finished orders, so its order lists are searched instead.
+     */
+    suspend fun findOrder(rules: MarketRules, clientId: String, sentAt: Long, amount: Double, price: Double?): PlacedOrder? {
+        fun placed(id: String?, status: String, filled: Double, funds: Double, fee: Double) =
+            PlacedOrder(id.orEmpty(), status, amount, filled, if (filled > 0 && funds > 0) funds / filled else price, fee)
+        fun JsonObject.id(key: String) = (this[key] as? JsonPrimitive)?.content
+        fun JsonObject.filled(key: String) = this[key].num() ?: throw BrokerException("${kind.title}: the answer doesn't say how much filled", unsure = true)
+        return try {
+            when (kind) {
+                BrokerKind.Binance -> {
+                    val o = signed(HttpMethod.Get, "/api/v3/order", mapOf("symbol" to rules.base + rules.quote, "origClientOrderId" to clientId)).obj
+                        ?: throw BrokerException("Binance: unexpected order answer", unsure = true)
+                    placed(o.id("orderId"), o.str("status").orEmpty().lowercase(), o.filled("executedQty"), o["cummulativeQuoteQty"].num() ?: 0.0, 0.0)
+                }
+                BrokerKind.KuCoin -> {
+                    val o = listOf("active", "done").firstNotNullOfOrNull { status ->
+                        val params = mapOf("symbol" to "${rules.base}-${rules.quote}", "status" to status, "startAt" to "${sentAt - 60_000}")
+                        val items = signed(HttpMethod.Get, "/api/v1/orders", params).obj?.get("data")?.obj?.get("items")?.arr
+                            ?: throw BrokerException("KuCoin: unexpected order list", unsure = true)
+                        items.mapNotNull { it.obj }.firstOrNull { it.str("clientOid") == clientId }
+                    }
+                    o?.let {
+                        val active = (it["isActive"] as? JsonPrimitive)?.booleanOrNull
+                        val fee = if (it.str("feeCurrency") == rules.quote) it["fee"].num() ?: 0.0 else 0.0
+                        val filled = it.filled("dealSize")
+                        placed(it.str("id"), if (active != false) "open" else if (filled > 0) "filled" else "canceled", filled, it["dealFunds"].num() ?: 0.0, fee)
+                    }
+                }
+                BrokerKind.Pionex -> {
+                    val o = signed(HttpMethod.Get, "/api/v1/trade/orderByClientOrderId", mapOf("clientOrderId" to clientId)).obj?.get("data")?.obj
+                        ?: throw BrokerException("Pionex: unexpected order answer", unsure = true)
+                    val fee = if (o.str("feeCoin") == rules.quote) o["fee"].num() ?: 0.0 else 0.0
+                    placed(o.id("orderId"), o.str("status")?.lowercase() ?: "open", o.filled("filledSize"), o["filledAmount"].num() ?: 0.0, fee)
+                }
+            }
+        } catch (e: BrokerException) {
+            if (e.code in NO_ORDER_CODES) null else throw e
         }
     }
 
