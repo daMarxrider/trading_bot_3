@@ -215,4 +215,35 @@ class AlertsTest {
 
     @Test
     fun theNewWeekDoesNotCountYet() = assertFalse(holdsOnMonday(last = 5.0, forming = 20.0, mondayStamp = december(20, 23)))
+
+    // Daily alerts: a day is stamped with its exchange's opening time or midnight, and the check runs just after midnight UTC.
+
+    /** Whether "close above 15" holds on the 17th, just after midnight, when the day stamped [stamp] closed (or stands) at 20 and the one before at 10. */
+    private fun holdsAfterMidnight(stamp: Long): Boolean {
+        val bars = listOf(10.0, 20.0).mapIndexed { i, c -> Candle(stamp + (i - 1) * 24 * hour, c, c, c, c, 1.0) }
+        val above = Alert("d", AlertKind.Indicator, "X", Timeframe.D1, indicatorId = "sma", params = mapOf("period" to 1.0),
+            filter = ScanFilter(0, 0, "value", FilterOp.Above, 15.0), every = null)
+        return evaluate(above, bars, december(17) + 60_000).second != null
+    }
+
+    @Test
+    fun theDayThatJustEndedCountsInNewYork() = assertTrue(holdsAfterMidnight(december(16, 14) + hour / 2))
+
+    @Test
+    fun theDayThatJustEndedCountsInFrankfurt() = assertTrue(holdsAfterMidnight(december(16, 8)))
+
+    @Test
+    fun theDayThatJustEndedCountsForCrypto() = assertTrue(holdsAfterMidnight(december(16)))
+
+    @Test
+    fun theDayThatJustEndedCountsFromLocalMidnight() = assertTrue(holdsAfterMidnight(december(16, 5)))
+
+    @Test
+    fun aNewDayDoesNotCountForCrypto() = assertFalse(holdsAfterMidnight(december(17)))
+
+    @Test
+    fun aNewDayDoesNotCountInTokyo() = assertFalse(holdsAfterMidnight(december(16, 15)))
+
+    @Test
+    fun aNewDayDoesNotCountInSydney() = assertFalse(holdsAfterMidnight(december(16, 23)))
 }

@@ -299,10 +299,7 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 val fills = o["fills"]?.arr.orEmpty().mapNotNull { it.obj }
                 val filled = o["executedQty"].num() ?: 0.0
                 val quoteQty = o["cummulativeQuoteQty"].num() ?: 0.0
-                val fee = fills.sumOf { f ->
-                    val c = f["commission"].num() ?: 0.0
-                    when (f.str("commissionAsset")) { rules.quote -> c; rules.base -> c * (f["price"].num() ?: 0.0); else -> 0.0 }
-                }
+                val fee = binanceFee(fills, rules)
                 PlacedOrder(o["orderId"]?.let { (it as? JsonPrimitive)?.content }.orEmpty(), o.str("status").orEmpty().lowercase(), qty, filled, if (filled > 0) quoteQty / filled else px, fee)
             }
             BrokerKind.KuCoin -> {
@@ -315,7 +312,7 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 val d = runCatching { signed(HttpMethod.Get, "/api/v1/orders/$id").obj?.get("data")?.obj }.getOrNull()
                 val filled = d?.get("dealSize").num() ?: 0.0
                 val funds = d?.get("dealFunds").num() ?: 0.0
-                val fee = if (d?.str("feeCurrency") == rules.quote) d["fee"].num() ?: 0.0 else 0.0
+                val fee = quoteFee(d?.get("fee").num(), d?.str("feeCurrency"), rules, funds / filled)
                 val active = (d?.get("isActive") as? JsonPrimitive)?.booleanOrNull
                 PlacedOrder(id, if (active == false) "filled" else "open", qty, filled, if (filled > 0) funds / filled else px, fee)
             }
@@ -336,10 +333,28 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 val d = runCatching { signed(HttpMethod.Get, "/api/v1/trade/order", mapOf("orderId" to id, "symbol" to "${rules.base}_${rules.quote}")).obj?.get("data")?.obj }.getOrNull()
                 val filled = d?.get("filledSize").num() ?: 0.0
                 val funds = d?.get("filledAmount").num() ?: 0.0
-                val fee = if (d?.str("feeCoin") == rules.quote) d["fee"].num() ?: 0.0 else 0.0
+                val fee = quoteFee(d?.get("fee").num(), d?.str("feeCoin"), rules, funds / filled)
                 PlacedOrder(id, d?.str("status")?.lowercase() ?: "open", qty, filled, if (filled > 0) funds / filled else px, fee)
             }
         }
+    }
+
+    /** An order looked up says nothing about its fees: its trades do. Empty when they can't be read, so the order is still booked. */
+    private suspend fun binanceTrades(rules: MarketRules, orderId: String): List<JsonObject> = try {
+        signed(HttpMethod.Get, "/api/v3/myTrades", mapOf("symbol" to rules.base + rules.quote, "orderId" to orderId)).arr.orEmpty().mapNotNull { it.obj }
+    } catch (_: BrokerException) {
+        emptyList()
+    }
+
+    private fun binanceFee(fills: List<JsonObject>, rules: MarketRules): Double =
+        fills.sumOf { quoteFee(it["commission"].num(), it.str("commissionAsset"), rules, it["price"].num() ?: 0.0) }
+
+    /** [fee] in the quote currency: exchanges often take a buy's fee in the coin bought. A third coin (BNB, KCS) has no price here and counts as 0. */
+    private fun quoteFee(fee: Double?, currency: String?, rules: MarketRules, price: Double): Double = when {
+        fee == null -> 0.0
+        currency == rules.quote -> fee
+        currency == rules.base && price.isFinite() -> fee * price
+        else -> 0.0
     }
 
     /**
@@ -356,7 +371,9 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                 BrokerKind.Binance -> {
                     val o = signed(HttpMethod.Get, "/api/v3/order", mapOf("symbol" to rules.base + rules.quote, "origClientOrderId" to clientId)).obj
                         ?: throw BrokerException("Binance: unexpected order answer", unsure = true)
-                    placed(o.id("orderId"), o.str("status").orEmpty().lowercase(), o.filled("executedQty"), o["cummulativeQuoteQty"].num() ?: 0.0, 0.0)
+                    val filled = o.filled("executedQty")
+                    val trades = if (filled > 0) binanceTrades(rules, o.id("orderId").orEmpty()) else emptyList()
+                    placed(o.id("orderId"), o.str("status").orEmpty().lowercase(), filled, o["cummulativeQuoteQty"].num() ?: 0.0, binanceFee(trades, rules))
                 }
                 BrokerKind.KuCoin -> {
                     val o = listOf("active", "done").firstNotNullOfOrNull { status ->
@@ -367,16 +384,19 @@ class BrokerClient(private val http: HttpClient, val credentials: Credentials, p
                     }
                     o?.let {
                         val active = (it["isActive"] as? JsonPrimitive)?.booleanOrNull
-                        val fee = if (it.str("feeCurrency") == rules.quote) it["fee"].num() ?: 0.0 else 0.0
                         val filled = it.filled("dealSize")
-                        placed(it.str("id"), if (active != false) "open" else if (filled > 0) "filled" else "canceled", filled, it["dealFunds"].num() ?: 0.0, fee)
+                        val funds = it["dealFunds"].num() ?: 0.0
+                        val fee = quoteFee(it["fee"].num(), it.str("feeCurrency"), rules, funds / filled)
+                        placed(it.str("id"), if (active != false) "open" else if (filled > 0) "filled" else "canceled", filled, funds, fee)
                     }
                 }
                 BrokerKind.Pionex -> {
                     val o = signed(HttpMethod.Get, "/api/v1/trade/orderByClientOrderId", mapOf("clientOrderId" to clientId)).obj?.get("data")?.obj
                         ?: throw BrokerException("Pionex: unexpected order answer", unsure = true)
-                    val fee = if (o.str("feeCoin") == rules.quote) o["fee"].num() ?: 0.0 else 0.0
-                    placed(o.id("orderId"), o.str("status")?.lowercase() ?: "open", o.filled("filledSize"), o["filledAmount"].num() ?: 0.0, fee)
+                    val filled = o.filled("filledSize")
+                    val funds = o["filledAmount"].num() ?: 0.0
+                    val fee = quoteFee(o["fee"].num(), o.str("feeCoin"), rules, funds / filled)
+                    placed(o.id("orderId"), o.str("status")?.lowercase() ?: "open", filled, funds, fee)
                 }
             }
         } catch (e: BrokerException) {
