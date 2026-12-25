@@ -8,15 +8,23 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.ViewModel
 import io.github.damarxrider.tradebot.alerts.EXTRA_SYMBOL
 
 class MainActivity : ComponentActivity() {
     /** The symbol of a tapped alert notification, until the app has opened it on the chart. */
     private val launchSymbol = mutableStateOf<String?>(null)
 
-    /** The text of a CSV shared to the app (Scalable's transaction export, #269), until the import screen took it. */
-    private val sharedCsv = mutableStateOf<String?>(null)
+    /**
+     * The text of a CSV shared to the app (Scalable's transaction export, #269), until it is imported or closed. Kept in a
+     * view model: Android restarts the screen when the wallpaper colours change, which an app can't decline (#430).
+     */
+    class Shared : ViewModel() { val csv = mutableStateOf<String?>(null) }
+
+    private val shared: Shared by viewModels()
+    private val sharedCsv get() = shared.csv
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

@@ -180,6 +180,22 @@ def yahoo_search_http(query: str, limit: int = 12, timeout: float = 1.0) -> list
     return _yahoo_matches(resp.json().get("quotes", []))
 
 
+#: a ticker with its exchange's suffix, typed in full: ``XNAS.F``
+_LISTING = re.compile(r"[A-Z0-9-]{1,15}\.[A-Z]{1,3}")
+
+
+def yahoo_listing(query: str, timeout: float = 2.0) -> list[SymbolMatch]:
+    """The listing a full ticker names, from its chart's metadata. Yahoo's search leaves many
+    listings out (Frankfurt's ETFs, ``XNAS.F``); the chart knows every symbol that has prices (#428)."""
+    symbol = query.strip().upper()
+    if not _LISTING.fullmatch(symbol):
+        return []
+    meta = _chart_meta(symbol, timeout)
+    kind = YAHOO_TYPES.get(meta.get("instrumentType", ""))
+    name = meta.get("longName") or meta.get("shortName") or ""
+    return [SymbolMatch(symbol, name, meta.get("fullExchangeName", ""), kind)] if kind else []
+
+
 def _yahoo_matches(quotes: list[dict]) -> list[SymbolMatch]:
     out = []
     for q in quotes:
@@ -250,6 +266,11 @@ def _exact_name(ticker: str, search) -> str | None:
 def yahoo_chart_name(symbol: str, timeout: float = 3.0) -> str | None:
     """The name in the metadata of ``symbol``'s chart: known for every listing that has prices, also the
     ones Yahoo's search leaves out. The long name, else the (abbreviated) short one."""
+    meta = _chart_meta(symbol, timeout)
+    return meta.get("longName") or meta.get("shortName") or None
+
+
+def _chart_meta(symbol: str, timeout: float) -> dict:
     import requests
 
     resp = requests.get(f"https://query2.finance.yahoo.com/v8/finance/chart/{symbol}",
@@ -257,8 +278,7 @@ def yahoo_chart_name(symbol: str, timeout: float = 3.0) -> str | None:
                         timeout=timeout)
     resp.raise_for_status()
     result = (resp.json().get("chart") or {}).get("result") or []
-    meta = result[0].get("meta") or {} if result else {}
-    return meta.get("longName") or meta.get("shortName") or None
+    return result[0].get("meta") or {} if result else {}
 
 
 def _chart_name(ticker: str, chart) -> str | None:
@@ -341,7 +361,7 @@ class SymbolSearch:
         self.payouts = payouts
         self.local_symbols = local
         # exchange pairs before Yahoo, so "sol" offers the tradable SOL/USDT ahead of Yahoo's SOL/USD
-        default = [openfigi_search, _crypto_source(), yahoo_search]
+        default = [openfigi_search, _crypto_source(), yahoo_search, yahoo_listing]
         self.remote = list(remote) if remote is not None else default
         if remote is None and payouts is None:
             self.payouts = _remembered(yahoo_paid_dividends)
@@ -620,12 +640,13 @@ def disk_symbol_search(local: Callable[[], Iterable[str]], cache_dir: Path | Non
     """
     payouts = _remembered(yahoo_paid_dividends)
     if cache_dir is None:
-        return SymbolSearch(local, remote=[openfigi_search, _crypto_source(), yahoo],
+        return SymbolSearch(local, remote=[openfigi_search, _crypto_source(), yahoo, yahoo_listing],
                             payouts=payouts)
     # an ISIN's or WKN's listings hardly change: a month in the cache
     figi = cached_queries(openfigi_search, cache_dir / "openfigi.json", max_age=30 * 86400.0)
     return SymbolSearch(local, remote=[figi, _crypto_source(cache_dir / "crypto_pairs.json"),
-                                       cached_queries(yahoo, cache_dir / "yahoo_search.json")],
+                                       cached_queries(yahoo, cache_dir / "yahoo_search.json"),
+                                       yahoo_listing],
                         payouts=payouts)
 
 

@@ -33,3 +33,8 @@ jobs:
         env:
           NODEREAL_KEY: ${{ secrets.NODEREAL_KEY }}
           TRONGRID_KEY: ${{ secrets.TRONGRID_KEY }}
+
+      # does Yahoo still find Frankfurt ETFs by their ticker (#428)?
+      - name: Symbol search
+        if: ${{ !cancelled() }}
+        run: uv run pytest -q --contract tests/test_symbols_contract.py

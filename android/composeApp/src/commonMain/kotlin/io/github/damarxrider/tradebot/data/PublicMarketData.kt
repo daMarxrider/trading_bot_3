@@ -82,7 +82,9 @@ class PublicMarketData(
             val other = async { attempt { yahoo.search(q) } }
             val ids = async { attempt { identifierMatches(q) } }
             val (pairList, pairError) = crypto.await()
-            val (yahooList, yahooError) = other.await()
+            val (searched, yahooError) = other.await()
+            val exact = q.uppercase().takeIf { t -> LISTING.matches(t) && searched.orEmpty().none { it.symbol == t } }?.let { yahoo.listing(it) }
+            val yahooList = if (exact == null) searched else listOf(exact) + searched.orEmpty()
             val (idList, _) = ids.await()
             if (pairList == null && yahooList == null && idList.isNullOrEmpty()) {
                 throw MarketDataException("Search failed. ${pairError?.message}; ${yahooError?.message}")
@@ -238,6 +240,16 @@ fun mergeSearch(query: String, pairs: List<SymbolInfo>, yahoo: List<SymbolInfo>,
         .map { it.third }
     // a WKN's listings first: its digits may be some other market's ticker as well
     return classesFirst((ids + ranked).filter { seen.add(it.symbol) }).take(PublicMarketData.MAX_RESULTS)
+}
+
+/** A ticker with its exchange's suffix, typed in full: `XNAS.F`. */
+private val LISTING = Regex("[A-Z0-9-]{1,15}\\.[A-Z]{1,3}")
+
+/** [found] with the user's [own] symbols that match [query] in front (as the desktop); what the search says of a symbol is kept. */
+fun withOwn(query: String, own: List<SymbolInfo>, found: List<SymbolInfo>): List<SymbolInfo> {
+    val known = found.associateBy { it.symbol }
+    val mine = own.distinctBy { it.symbol }.mapNotNull { m -> rank(query, m)?.let { it to (known[m.symbol] ?: m) } }.sortedBy { it.first }.map { it.second }
+    return (mine + found).distinctBy { it.symbol }
 }
 
 /** Lower is better, null = no match: exact symbol < symbol prefix < name word prefix < contains. */

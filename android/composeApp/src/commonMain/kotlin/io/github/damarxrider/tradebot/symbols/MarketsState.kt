@@ -69,6 +69,12 @@ class MarketsState(val market: MarketData, private val store: KeyValueStore) {
         chooseTimeframe(report.timeframe)
     }
 
+    /** The portfolio's holdings, for the search; the app sets it. */
+    var held: () -> List<SymbolInfo> = { emptyList() }
+
+    /** The user's own symbols, held ones first, with the names known so far: a search offers them before anything else. */
+    fun own(): List<SymbolInfo> = (held() + suggestions(watchlists)).map { if (it.name.isEmpty()) it.copy(name = names.name(it.symbol)) else it }
+
     /** The compact picker sheet (variant C) is open. */
     var pickerOpen by mutableStateOf(false)
 

@@ -149,4 +149,20 @@ class MarketsStateTest {
         assertEquals(2.0, state.quotes["AAPL"]?.price)
         assertEquals("Yahoo: HTTP 429", state.quoteError)
     }
+
+    @Test
+    fun aHeldFundIsOfferedForAPartOfItsTickerOrName() {
+        val state = MarketsState(FakeMarket(), MapStore())
+        state.held = { listOf(SymbolInfo("XNAS.F")) }
+        state.names.remember("XNAS.F", "Example Nasdaq 100 UCITS ETF")
+        for (query in listOf("XNAS.F", "xnas", "nasdaq")) {
+            assertEquals("XNAS.F", io.github.damarxrider.tradebot.data.withOwn(query, state.own(), emptyList()).first().symbol, query)
+        }
+    }
+
+    @Test
+    fun withoutHoldingsOnlyTheWatchlistsAreOwn() {
+        val state = MarketsState(FakeMarket(), MapStore())
+        assertEquals(suggestions(state.watchlists).map { it.symbol }, state.own().map { it.symbol })
+    }
 }

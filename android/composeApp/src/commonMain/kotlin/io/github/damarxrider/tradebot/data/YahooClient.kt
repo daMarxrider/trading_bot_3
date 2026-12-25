@@ -108,6 +108,20 @@ class YahooClient(
         return meta?.str("longName")?.takeIf { it.isNotBlank() } ?: meta?.str("shortName")?.takeIf { it.isNotBlank() }
     }
 
+    /**
+     * The listing [symbol] from its chart's metadata; null when Yahoo has no chart for it. The search leaves many
+     * listings out (Frankfurt's ETFs, `XNAS.F`), the chart knows every symbol that has prices (#428).
+     */
+    suspend fun listing(symbol: String): SymbolInfo? {
+        val meta = try {
+            chart(symbol, "1d", "1d")["meta"]?.obj ?: return null
+        } catch (e: MarketDataException) {
+            return null
+        }
+        val name = meta.str("longName")?.takeIf { it.isNotBlank() } ?: meta.str("shortName").orEmpty()
+        return SymbolInfo(symbol, name, meta.str("fullExchangeName").orEmpty(), CATEGORIES[meta.str("instrumentType")] ?: return null)
+    }
+
     /** Whether [symbol] paid a dividend in the last year (chart events); null when Yahoo has no chart for it. */
     suspend fun paidDividends(symbol: String): Boolean? {
         val url: Url = URLBuilder(chartUrl).apply {
