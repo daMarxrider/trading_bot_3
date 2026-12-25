@@ -122,6 +122,14 @@ not start: the message says which two fields to add to the file (the bot bought 
 Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
 order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 
+A live bot waits until its order has filled and books what was really filled. When the connection breaks while an order is
+on its way, nobody knows whether it was placed. The bot then halts instead of ordering again, and after a crash in that
+moment it refuses to start. Look at the account, stop the bot and tell it what it holds, then start it again:
+
+```bash
+tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds nothing
+```
+
 ## In the app: the Bots page
 
 **Account › Bots** is the dashboard of the set.

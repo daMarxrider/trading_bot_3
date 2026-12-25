@@ -570,6 +570,9 @@ class BotManager:
                     f"didn't save where it was bought. If the bot bought it on {_place_name(*_account(spec))}, add "
                     f'"broker": {json.dumps(spec.broker_name)}, "sandbox": {json.dumps(spec.sandbox)} to '
                     f"{self.state_path(name)}; if not, delete that file and the bot starts without a position")
+            if same is not False and saved.get("pending"):
+                raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
+                                 f"`tradebot bots checked {name} --position AMOUNT` (0: nothing)")
             key = (spec.broker_name, spec.sandbox)
             if key not in self._brokers:
                 self._brokers[key] = self._broker_factory(spec.broker_name, spec.sandbox)
@@ -597,6 +600,10 @@ class BotManager:
             today = saved is not None and self._is_today(saved)
             if today and saved.get("pid") != os.getpid():  # another process ran it since this one started
                 self.guard.restore({name: _day_pnl(saved)})
+            if today and same is not False:  # the bot's own daily limit goes on too
+                bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
+                                     float(saved.get("open_pnl") or 0) - _day_pnl(saved))
+            bot.before_order = lambda: self._write_state(r)  # a crash from here on is seen at the next start
             self.guard.join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
             try:  # an old stop request; like the state file, a broken state folder must not keep the bot from running
@@ -781,6 +788,27 @@ class BotManager:
         except (OSError, ValueError):
             return None
 
+    def checked(self, name: str, position: float, entry: float | None = None) -> None:
+        """The user looked up an order whose outcome the bot didn't know: it holds ``position`` now (#425)."""
+        if not (math.isfinite(position) and position >= 0):
+            raise ValueError("the position must be 0 or a positive amount")
+        if entry is not None and not (math.isfinite(entry) and entry > 0):
+            raise ValueError("the entry price must be a positive number")
+        with self._lock:
+            saved = self._read_state(name)
+            if not saved or not saved.get("pending"):
+                raise ValueError(f"{name} has no order to check")
+            if self.elsewhere(name) or (name in self._runners and self._runners[name].bot is not None):
+                raise ValueError(f"{name} is still running; stop it first")
+            held = float(saved.get("position") or 0)
+            entry = entry or float(saved.get("entry") or 0) or float(saved.get("last") or 0)
+            if position > 0 and not entry:
+                raise ValueError("say at what price it was bought with --entry")
+            saved.update(position=position, entry=entry if position else 0.0, pending="", open_pnl=0.0,
+                         fraction=(float(saved.get("fraction") or 0) or 1.0) if position else 0.0)
+            _write_json(self.state_path(name), saved)
+            log.info("bot %s: position set from %g to %g after a check", name, held, position)
+
     def elsewhere(self, name: str) -> dict | None:
         """The state of ``name`` when another live process runs it, else None."""
         s = self._read_state(name)
@@ -813,13 +841,10 @@ class BotManager:
                 "sandbox": sandbox, "pid": os.getpid(), "day": day, "day_pnl": day_pnl,
                 "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
-                "open_pnl": open_, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
+                "open_pnl": open_, "pending": bot.pending, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
             self.state_dir.mkdir(parents=True, exist_ok=True)
-            path = self.state_path(r.started.name)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-            tmp.replace(path)
+            _write_json(self.state_path(r.started.name), data)
         except OSError as exc:
             log.warning("could not save the state of bot %s: %s", r.started.name, exc)
 
@@ -865,6 +890,12 @@ class BotManager:
         return {"running": len(live), "bots": len(rows), "positions": sum(1 for r in live if r.position > 0),
                 "exposure": sum(r.exposure for r in live), "pnl": sum(r.pnl for r in live),
                 "halted": self.guard.halted, "limits": self.bots.limits.describe()}
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _place_name(broker: str, sandbox) -> str:

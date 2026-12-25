@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 daMarxrider
+"""What became of an order (#425), for the single bot and the pair bot: a lost connection doesn't mean it wasn't
+placed, and an accepted order isn't a filled one."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from tradebot.brokers.base import BaseBroker
+from tradebot.core.models import Order, OrderStatus
+
+log = logging.getLogger(__name__)
+
+
+class OrderUnknown(RuntimeError):
+    """Nobody can tell how much of an order filled: no guessing with real money."""
+
+
+def ambiguous(exc: BaseException) -> bool:
+    """A failure after which the order may still have reached the exchange (timeouts, lost connections)."""
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    try:
+        import ccxt
+    except ImportError:
+        return False
+    # BadResponse: also Binance's -1006 and -1007, "execution status unknown"
+    return isinstance(exc, (ccxt.NetworkError, ccxt.BadResponse))
+
+
+def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 30.0, poll: float = 1.0
+           ) -> tuple[Order, float]:
+    """``(the order as it ended, how much of it filled)``: waits for an open order, and cancels the rest after
+    ``timeout`` seconds. A lookup that fails for a moment is asked again until then. Raises :class:`OrderUnknown`."""
+    o = order
+    deadline = time.monotonic() + timeout
+    while o.status is OrderStatus.OPEN:
+        if time.monotonic() >= deadline:
+            log.warning("order %s (%s) still open after %ss; cancelling the rest", o.id, o.symbol, timeout)
+            try:
+                broker.cancel_order(o.id, o.symbol)
+            except Exception as exc:
+                log.warning("cancelling order %s failed (%s)", o.id, exc)
+            o = broker.get_order(o.id, o.symbol) or o
+            if o.status is OrderStatus.OPEN:
+                raise OrderUnknown(f"order {o.id} ({o.symbol}) is still open and couldn't be cancelled")
+            break
+        if poll:
+            time.sleep(poll)
+        try:
+            got = broker.get_order(o.id, o.symbol)
+        except Exception as exc:
+            if not ambiguous(exc):
+                raise
+            log.warning("looking up order %s failed (%s); asking again", o.id, exc)
+            continue
+        if got is None:
+            raise OrderUnknown(f"order {o.id} ({o.symbol}) is open and the broker can't look it up")
+        o = got
+    if o.status in (OrderStatus.CLOSED, OrderStatus.PENDING_MANUAL):
+        return o, o.filled if o.filled > 0 else (o.amount or requested)
+    return o, o.filled  # cancelled (or the rest cancelled): what filled
