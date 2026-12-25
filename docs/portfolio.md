@@ -42,6 +42,8 @@ Yahoo lists only each fund's largest holdings (usually ten), so every share is a
 how much of your money can be followed; the rest is "Not visible". Stocks you hold directly count towards the same
 company. Crypto and cash are left out.
 
+The Android app has the same tab under Account → Portfolio. There a tap traces a holding or a company, or picks a pair of funds.
+
 ## Command line
 
 ```sh

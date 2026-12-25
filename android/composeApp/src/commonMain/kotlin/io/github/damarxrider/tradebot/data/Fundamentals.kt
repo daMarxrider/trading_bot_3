@@ -2,6 +2,7 @@
 package io.github.damarxrider.tradebot.data
 
 import io.github.damarxrider.tradebot.KeyValueStore
+import io.github.damarxrider.tradebot.account.unitOf
 import io.github.damarxrider.tradebot.ui.formatFixed
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -48,7 +49,7 @@ data class Fundamentals(
     /** Fraction of the price per year (0.02 = 2 %). */
     val dividendYield: Double? = null,
     val marketCap: Double? = null,
-    /** Expected dividend per share over the next year (desktop `DividendInfo.forward_annual`). */
+    /** Expected dividend per share over the next year (desktop `DividendInfo.forward_annual`), in the price's unit: pence for London. */
     val dividendRate: Double? = null,
     /** Paid per share during the last 12 months (`DividendInfo.trailing_annual`). */
     val trailingDividendRate: Double? = null,
@@ -131,13 +132,20 @@ object FundamentalsParser {
         val ks = r.module("defaultKeyStatistics")
         val pr = r.module("price")
         val price = fd?.get("currentPrice").raw() ?: pr?.get("regularMarketPrice").raw() ?: sd?.get("previousClose").raw()
-        val rate = sd?.get("dividendRate").raw()?.takeIf { it != 0.0 } ?: sd?.get("trailingAnnualDividendRate").raw()?.takeIf { it != 0.0 }
-        val dy = if (rate != null && price != null && price != 0.0) rate / price else sd?.get("trailingAnnualDividendYield").raw()
+        // Yahoo's rates are in a main unit where the price is in pence (#418): dividendRate in the listing's currency, the
+        // trailing rate (and the yield made from it) in the currency of the accounts, no use when that is another one
+        val currency = r.text("price", "currency").orEmpty()
+        val (unit, divisor) = unitOf(currency)
+        val same = (r.text("financialData", "financialCurrency") ?: unit).uppercase() == unit
+        val trailing = sd?.get("trailingAnnualDividendRate").raw()?.takeIf { same }?.times(divisor)
+        val rate = sd?.get("dividendRate").raw()?.takeIf { it != 0.0 }?.times(divisor) ?: trailing?.takeIf { it != 0.0 }
+        val dy = if (rate != null && price != null && price != 0.0) rate / price
+        else sd?.get("trailingAnnualDividendYield").raw()?.takeIf { same }?.times(divisor)
         val pe = sd?.get("trailingPE").raw()
         return Fundamentals(
             name = r.text("price", "longName") ?: r.text("price", "shortName").orEmpty(),
             sector = r.text("assetProfile", "sector").orEmpty(),
-            currency = r.text("price", "currency").orEmpty(),
+            currency = currency,
             pe = pe?.takeIf { it > 0 }, // a loss-making company has no meaningful P/E
             forwardPe = sd?.get("forwardPE").raw() ?: ks?.get("forwardPE").raw(),
             ps = sd?.get("priceToSalesTrailing12Months").raw(),
@@ -148,7 +156,7 @@ object FundamentalsParser {
             dividendYield = dy,
             marketCap = sd?.get("marketCap").raw() ?: pr?.get("marketCap").raw(),
             dividendRate = rate,
-            trailingDividendRate = sd?.get("trailingAnnualDividendRate").raw(),
+            trailingDividendRate = trailing,
             quoteType = r.text("price", "quoteType").orEmpty(),
         )
     }
@@ -368,16 +376,19 @@ class FundamentalsClient(
         val f = o.getValue("f").jsonObject
         fun n(k: String) = (f[k] as? JsonPrimitive)?.content?.toDoubleOrNull()
         fun s(k: String) = (f[k] as? JsonPrimitive)?.content.orEmpty()
+        // before version 2 the dividend figures of a pence listing were 100 times too small (#418): unknown until fetched again
+        val wrong = (o["v"] as? JsonPrimitive)?.content?.toIntOrNull().let { it == null || it < CACHE_VERSION } && unitOf(s("currency")).second != 1.0
+        fun dividend(k: String) = if (wrong) null else n(k)
         Snapshot(
             symbol,
             Fundamentals(s("name"), s("sector"), s("currency"), n("pe"), n("forwardPe"), n("ps"), n("profitMargin"), n("operatingMargin"),
-                n("revenueGrowth"), n("earningsGrowth"), n("dividendYield"), n("marketCap"),
-                n("dividendRate"), n("trailingDividendRate"), s("quoteType")),
+                n("revenueGrowth"), n("earningsGrowth"), dividend("dividendYield"), n("marketCap"),
+                dividend("dividendRate"), dividend("trailingDividendRate"), s("quoteType")),
             o.getValue("e").jsonArray.map {
                 val a = it.jsonArray
                 CorporateEvent(Day.parse(a[0].jsonPrimitive.content)!!, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content, a[3].jsonPrimitive.content.toDoubleOrNull())
             },
-            o.getValue("t").jsonPrimitive.content.toLong(),
+            if (wrong) 0L else o.getValue("t").jsonPrimitive.content.toLong(),
             dividendPay = (o["p"] as? JsonPrimitive)?.content?.let { Day.parse(it) },
         )
     }.getOrNull()
@@ -385,6 +396,7 @@ class FundamentalsClient(
     private fun write(s: Snapshot) {
         val f = s.fundamentals
         store.put(KEY + s.symbol, buildJsonObject {
+            put("v", CACHE_VERSION)
             put("f", buildJsonObject {
                 put("name", f.name); put("sector", f.sector); put("currency", f.currency); put("quoteType", f.quoteType)
                 listOf("pe" to f.pe, "forwardPe" to f.forwardPe, "ps" to f.ps, "profitMargin" to f.profitMargin,
@@ -401,8 +413,12 @@ class FundamentalsClient(
     companion object {
         const val SOURCE = "Yahoo fundamentals"
         const val KEY = "fund."
+<<<<<<< HEAD
         const val FUND_KEY = "fund.holdings:" // no symbol has a colon here, so a snapshot's key never meets it
         const val FUND_MILLIS = 7 * 24 * 3_600_000L
+=======
+        const val CACHE_VERSION = 2
+>>>>>>> origin/fix/418-portfolio-numbers
         const val CACHE_MILLIS = 24 * 3_600_000L
     }
 }

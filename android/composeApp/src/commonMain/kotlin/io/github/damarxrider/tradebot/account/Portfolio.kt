@@ -12,6 +12,7 @@ import kotlin.math.roundToLong
  * price; yield on cost = forward annual dividend / average purchase price.
  */
 
+/** Assets worth one US dollar each (no euro stablecoin among them: those are priced as coins). */
 val STABLECOINS = setOf("USDT", "USDC", "BUSD", "TUSD", "FDUSD", "DAI", "USD")
 
 enum class AssetClass(val key: String, val label: String) { Crypto("crypto", "Crypto"), Stock("stock", "Stocks") }
@@ -132,7 +133,7 @@ private fun formatPercent(f: Double): String = "${(f * 1000).roundToLong() / 10.
 fun priceSymbol(p: Position): String = if (p.assetClass == AssetClass.Crypto && '/' !in p.symbol) "${p.symbol}/USDT" else p.symbol
 
 /**
- * Holdings with their prices and dividends (desktop `build_portfolio`): stablecoins count 1.0; a position whose price
+ * Holdings with their prices and dividends (desktop `build_portfolio`): a stablecoin is worth [dollar]; a position whose price
  * can't be had is left out and named in the second value; dividends only for stocks, zeros when unknown.
  */
 suspend fun buildPortfolio(
@@ -142,23 +143,26 @@ suspend fun buildPortfolio(
     describe: (suspend (String) -> Pair<String, String>)? = null,
     /** A price symbol's source and, if sources disagree, what each said (#273). */
     origin: (String) -> Pair<String, String?> = { "" to null },
+    /** One US dollar in the currency of the prices (#418); throws without a rate. */
+    dollar: suspend () -> Double = { 1.0 },
 ): Pair<PortfolioSummary, Map<String, String>> {
     val holdings = mutableListOf<Holding>()
     val missing = LinkedHashMap<String, String>()
     for (pos in positions) {
         val sym = priceSymbol(pos)
-        val (px, change) = if (pos.symbol in STABLECOINS) 1.0 to null else try {
-            price(sym)
+        val stable = pos.symbol in STABLECOINS
+        val (px, change) = try {
+            if (stable) dollar() to null else price(sym)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            missing[sym] = e.message ?: "no price"
+            missing[if (stable) pos.symbol else sym] = e.message ?: "no price"
             continue
         }
         val div = if (pos.assetClass == AssetClass.Stock) runCatching { dividends(pos.symbol) }.getOrDefault(DividendInfo()) else DividendInfo()
         // (quote type, name) tells ETFs from stocks (#285); without it a stock holding counts as a stock
         val (quoteType, name) = if (describe != null && pos.assetClass == AssetClass.Stock) runCatching { describe(pos.symbol) }.getOrDefault("" to "") else "" to ""
-        val (source, disagree) = if (pos.symbol in STABLECOINS) "" to null else origin(sym)
+        val (source, disagree) = if (stable) "" to null else origin(sym)
         holdings += Holding(pos.symbol, pos.quantity, px, pos.avgCost, div, pos.assetClass, pos.broker, change, pos.isin, securityKind(pos.assetClass, quoteType, name), source, disagree)
     }
     return PortfolioSummary(holdings) to missing

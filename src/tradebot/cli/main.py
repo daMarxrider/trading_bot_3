@@ -2024,7 +2024,15 @@ def portfolio(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     console.print(t)
     console.print(f"total [bold]{pf.total_value:,.2f}[/] · income/yr {pf.annual_income:,.2f} · "
                   f"yield {pct(pf.current_yield)} · trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_missing(pf)
     _print_total_return(broker, engine, pf)
+
+
+def _print_missing(pf) -> None:
+    """Names the holdings the total leaves out, and why (#418)."""
+    if pf.missing:
+        console.print(f"[yellow]{escape(pf.missing_note)}[/] "
+                      + escape("; ".join(f"{name}: {why}" for name, why in pf.missing.items())))
 
 
 def _print_total_return(brokers: list[str], engine, pf) -> None:
@@ -2109,6 +2117,7 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     console.print(f"income/yr [bold]{pf.annual_income:,.2f} {pf.currency}[/] · "
                   f"yield {pct(pf.current_yield)} · "
                   f"trailing {pct(pf.annual_yield)} · YoC {pct(pf.yield_on_cost)}")
+    _print_missing(pf)
 
     received = []
     for name in broker:
@@ -2302,6 +2311,7 @@ def portfolio_analytics(
                       tolerance / 100, period=period, moves=account.moves or None,
                       cash=account.cash if account else None, rules=rules)
     _print_analytics(out, plot, benchmark)
+    _print_missing(pf)
 
 
 def _print_analytics(out: dict, plot: bool, benchmark: str) -> None:

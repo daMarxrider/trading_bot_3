@@ -391,6 +391,7 @@ class PortfolioState(
                 },
                 describe = fundamentals?.let { f -> { sym: String -> f.load(sym).fundamentals.let { it.quoteType to it.name } } },
                 origin = { sym -> chosen[sym]?.let { it.quote.source to it.disagree } ?: ("" to null) },
+                dollar = { rules.amount(1.0, "USD") ?: throw MarketDataException("no ${rules.base} rate for USD") },
             )
             brokerHoldings = s.holdings
             publish()
@@ -473,14 +474,16 @@ class PortfolioState(
             out
         }
         val bench = rules.plain(benchmark, dailyCloses(benchmark))
-        val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }.associateBy { holdingSymbol(it) }.filterKeys { it in closes }
+        val held = summary?.holdings.orEmpty().filter { it.value > 0 && it.symbol !in STABLECOINS }
+            .groupBy { holdingSymbol(it) }.mapValues { (_, hs) -> hs.sumOf { it.value } } // one symbol may be held at several brokers (#418)
+            .filterKeys { it in closes }
         // the valuation, the price checks and the risk shares off the main thread (#359); the state is set back here
         val (newPerf, notes, newRisk) = withContext(Dispatchers.Default) {
             val p = if (fills.isEmpty() && moves.isEmpty() && cashEntries.isNullOrEmpty()) null else performance(fills, closes, bench, null, moves, cashEntries)
             val n = p?.let { priceNotes(it.summary, rules.notes, if (account == null) emptyList() else checkPrices(fills, closes, it.history.days.last(), base = rules.base)) }
             val r = if (held.size >= 2) {
-                val total = held.values.sumOf { it.value }
-                riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value.value / total }).takeIf { it.isNotEmpty() }
+                val total = held.values.sum()
+                riskContributions(closes.filterKeys { it in held }, held.mapValues { it.value / total }).takeIf { it.isNotEmpty() }
             } else null
             Triple(p, n, r)
         }
