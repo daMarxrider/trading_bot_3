@@ -531,7 +531,7 @@ class EvmRpcClient(
     }
 
     override fun history(address: String): Plan<List<Transfer>> = Plan {
-        if (historyBase.isEmpty()) throw UnavailableException("history on this chain needs a NodeReal key")
+        if (historyBase.isEmpty()) throw UnsupportedException("history on this chain needs a NodeReal key")
         val moves = ArrayList<Transfer>()
         for (side in listOf("toAddress", "fromAddress")) {
             val spec = jsonObjectOf(

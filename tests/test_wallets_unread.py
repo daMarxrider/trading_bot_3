@@ -99,10 +99,58 @@ def test_a_failed_token_call_is_reported_as_not_read(world):
     assert got.note == "Ethereum: could not read WBTC of main"
 
 
-def test_a_token_not_held_is_not_reported_as_unread(world):
-    world.broken["blockscout"] = wf.StatusError(403)
+def test_a_healthy_scan_reports_nothing_and_asks_no_fallback(world):
     got = world.read()
     assert (got.unread, got.note) == ([], "")
+    assert not [p for p in world.fake.paths() if p.startswith(("/rpc", "/routescan"))]
+
+
+def test_a_zero_balance_from_blockscout_is_not_reported_as_unread(world):
+    world.tokens = [{"token": wf.bs_token(WBTC, "WBTC", 8), "value": "0"}]
+    got = world.read()
+    assert (got.unread, got.note) == ([], "")
+    assert amounts(got).get("WBTC", 0) == 0
+
+
+def test_an_unvetted_token_without_a_value_is_not_reported(world):
+    spam = "0x" + "11" * 20
+    world.tokens = [{"token": wf.bs_token(spam, "FREE"), "value": None}]
+    got = world.read()
+    assert (got.unread, got.hidden) == ([], [])
+
+
+def test_the_etherscan_style_clients_still_take_over_the_history(world):
+    row = {"timeStamp": str(wf.NOW), "hash": "0x1", "from": "0x" + "22" * 20, "to": ME,
+           "value": str(2 * 10**18), "tokenSymbol": "WBTC", "tokenDecimal": "18",
+           "contractAddress": WBTC}
+    world.broken["blockscout"] = wf.StatusError(403)
+    world.broken["routescan"] = {"status": "1", "message": "OK", "result": [row]}
+    moves = world.service.history(Chain.ETH)[wf.USER_ETH]
+    assert [(m.symbol, m.delta) for m in moves] == [("ETH", 2.0), ("WBTC", 2.0)]
+
+
+def test_a_failed_history_names_the_failure_and_not_the_missing_nodereal_key(world):
+    world.broken = {"blockscout": wf.StatusError(403), "routescan": wf.StatusError(502)}
+    with pytest.raises(TransportError, match="HTTP 502"):
+        world.service.history(Chain.ETH)
+
+
+def test_a_decoy_with_an_unexpected_answer_does_not_fail_or_mark_the_wallet(world):
+    decoy = "0x" + "33" * 20
+    world.store.set_decoys(Chain.ETH, True, 5)
+    world.store.add_decoys(Chain.ETH, [{"address": decoy, "kind": "eoa"}])
+    healthy = world.fake.route
+    world.fake.route = lambda method, path, query, body: (
+        "<html></html>" if decoy in path else healthy(method, path, query, body))
+    got = world.read()
+    assert (amounts(got), got.note) == ({"ETH": 1.0, "WBTC": 1.5}, "")
+
+
+def test_a_token_that_is_not_held_is_not_reported_as_unread(world):
+    world.broken["blockscout"] = wf.StatusError(403)
+    world.held = {WBTC: 0, USDC: 0}
+    got = world.read()
+    assert (got.unread, got.note, amounts(got)) == ([], "", {"ETH": 1.0})
 
 
 def test_blockscout_rows_without_a_value_or_decimals_are_not_dropped(world):
@@ -179,3 +227,9 @@ def test_a_client_that_cannot_do_it_does_not_hide_the_failure_of_another():
     clients = build_clients(Chain.BSC, {"etherscan": "k"})
     with pytest.raises(UnavailableError, match="overloaded"):
         Explorers(clients, Failing(None)).batch("balances", [wf.USER_ETH], {wf.USER_ETH})
+
+
+def test_an_unsupported_call_is_the_error_when_nothing_else_failed():
+    clients = build_clients(Chain.ETH)[1:2]  # Routescan alone
+    with pytest.raises(UnavailableError, match="cannot read balances"):
+        Explorers(clients, Runner(None)).batch("balances", [wf.USER_ETH], {wf.USER_ETH})

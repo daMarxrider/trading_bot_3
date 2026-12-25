@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.wallets
 
+import io.github.damarxrider.tradebot.data.Candle
+import io.github.damarxrider.tradebot.data.MarketData
+import io.github.damarxrider.tradebot.data.OrderBook
+import io.github.damarxrider.tradebot.data.Quote
+import io.github.damarxrider.tradebot.data.SymbolInfo
+import io.github.damarxrider.tradebot.data.Timeframe
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -33,6 +39,7 @@ class WalletUnreadTest {
 
     /** Every explorer of Ethereum behind one fake; [broken] maps a service to the answer (or [StatusError]) it gives instead. */
     private inner class World {
+        val asked: List<String> get() = fake.hits.map { it.part(0) }
         val broken = HashMap<String, Any>()
         var tokens: Any = listOf(token(wbtc, "WBTC", "8", "150000000"))
         var call: Any? = results(150_000_000, 0)
@@ -49,10 +56,14 @@ class WalletUnreadTest {
         }
         private val transport = Transport(fake.http, VirtualTime().pacing(retries = 0))
         val store = WalletStore(mem, mem).also { it.addWallet(Chain.ETH, USER_ETH, "main", emptyList()) }
-        private val service = WalletService(
-            store, Runner(transport), TokenLists(transport, mem, mapOf("uniswap" to "$BASE_URL/list")) { 1000 },
-            mapOf("eth-blockscout" to "$BASE_URL/blockscout", "routescan" to "$BASE_URL/routescan", "eth-rpc" to "$BASE_URL/rpc"), clock = { NOW },
-        )
+        private val urls = mapOf("eth-blockscout" to "$BASE_URL/blockscout", "routescan" to "$BASE_URL/routescan", "eth-rpc" to "$BASE_URL/rpc")
+        val service = WalletService(store, Runner(transport), TokenLists(transport, mem, mapOf("uniswap" to "$BASE_URL/list")) { 1000 }, urls, clock = { NOW })
+
+        /** The state behind the Wallets tab, with the vetted list already in its cache. */
+        suspend fun state(): WalletsState {
+            read()
+            return WalletsState(FlatMarket, mem, mem, fake.http, now = { 1_000_000 }, endpoints = urls, pacing = VirtualTime().pacing(retries = 0))
+        }
 
         suspend fun read() = service.balances(Chain.ETH).single()
     }
@@ -92,6 +103,62 @@ class WalletUnreadTest {
     }
 
     @Test
+    fun aHealthyScanReportsNothingAndAsksNoFallback() = runTest {
+        val w = World()
+        val got = w.read()
+        assertEquals(emptyList(), got.unread)
+        assertNull(got.note)
+        assertTrue(w.asked.none { it == "rpc" || it == "routescan" }, "${w.asked}")
+    }
+
+    @Test
+    fun aRealZeroBalanceIsNotReportedAsUnread() = runTest {
+        val w = World()
+        w.tokens = listOf(token(wbtc, "WBTC", "8", "0"))
+        assertNull(w.read().note, "zero from Blockscout")
+        w.broken["blockscout"] = StatusError(403)
+        w.call = results(0, 0)
+        val got = w.read()
+        assertNull(got.note, "zero from the RPC node")
+        assertEquals(mapOf("ETH" to 1.0), amounts(got))
+    }
+
+    @Test
+    fun anUnvettedTokenWithoutAValueIsNotReported() = runTest {
+        val w = World()
+        w.tokens = listOf(token("0x1111111111111111111111111111111111111111", "FREE", "18", null))
+        val got = w.read()
+        assertEquals(emptyList(), got.unread)
+        assertTrue(got.hidden.isEmpty())
+    }
+
+    @Test
+    fun aFailedHistoryNamesTheFailureAndNotTheMissingNodeRealKey() = runTest {
+        val w = World()
+        w.broken["blockscout"] = StatusError(403)
+        w.broken["routescan"] = StatusError(502)
+        assertTrue("HTTP 502" in assertFailsWith<TransportException> { w.service.history(Chain.ETH) }.message!!)
+    }
+
+    @Test
+    fun theWalletsTabNotesAnUnreadToken() = runTest {
+        val w = World()
+        val state = w.state()
+        w.tokens = listOf(token(wbtc, "WBTC", "8", null))
+        state.refresh()
+        assertEquals(listOf("Ethereum: could not read WBTC of main"), state.notes)
+        assertEquals(listOf("ETH"), state.positions.map { it.symbol })
+    }
+
+    @Test
+    fun theWalletsTabNotesNothingAfterAHealthyScan() = runTest {
+        val state = World().state()
+        state.refresh()
+        assertEquals(emptyList(), state.notes)
+        assertEquals(setOf("ETH", "WBTC"), state.positions.map { it.symbol }.toSet())
+    }
+
+    @Test
     fun aTokenChunkWithoutAnAnswerIsAnError() = runTest {
         for (answer in listOf<Any?>("0x", null)) {
             val w = World()
@@ -120,4 +187,12 @@ class WalletUnreadTest {
             assertTrue("WBTC" in amounts(w.read()))
         }
     }
+}
+
+/** Every pair costs 1. */
+private object FlatMarket : MarketData {
+    override suspend fun candles(symbol: String, timeframe: Timeframe) = listOf(Candle(0, 1.0, 1.0, 1.0, 1.0, 1.0))
+    override suspend fun quotes(symbols: List<String>): Map<String, Quote> = emptyMap()
+    override suspend fun orderBook(symbol: String, levels: Int): OrderBook = error("not used")
+    override suspend fun search(query: String): List<SymbolInfo> = emptyList()
 }

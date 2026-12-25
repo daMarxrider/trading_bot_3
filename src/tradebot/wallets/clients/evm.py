@@ -19,6 +19,7 @@ from tradebot.wallets.core import (
     Request,
     Transfer,
     UnavailableError,
+    UnsupportedError,
 )
 
 AGGREGATE3 = "82ad56cb"
@@ -113,7 +114,7 @@ class EvmRpcClient(ChainClient):
 
     def history(self, address: str) -> Plan:
         if not self.history_base:
-            raise UnavailableError("history on this chain needs a NodeReal key")
+            raise UnsupportedError("history on this chain needs a NodeReal key")
         moves: list[Transfer] = []
         for side in ("toAddress", "fromAddress"):
             spec = {"category": ["external", "internal", "20"], side: address, "order": "desc",

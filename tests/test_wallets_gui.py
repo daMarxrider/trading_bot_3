@@ -144,3 +144,11 @@ def test_a_token_that_was_not_read_is_named_under_the_list(app, tmp_path, monkey
     view.refresh()
     assert view.note.text() == "Ethereum: could not read WBTC of main"
     view.close()
+
+
+def test_nothing_is_noted_when_every_balance_was_read(app, tmp_path, monkeypatch, fake):
+    view = make_view(tmp_path, monkeypatch, fake)
+    view.service.add_wallet(Chain.BTC, wf.USER_BTC, "Cold storage")
+    view.refresh()
+    assert view.model.rowCount() == 1 and view.note.text() == ""
+    view.close()
