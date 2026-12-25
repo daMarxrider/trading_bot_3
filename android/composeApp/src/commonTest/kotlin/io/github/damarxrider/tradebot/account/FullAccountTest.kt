@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.account
 
+import androidx.compose.runtime.snapshots.Snapshot
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.SecretStore
 import io.github.damarxrider.tradebot.brokers.BrokerKeys
@@ -15,6 +16,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respondError
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.double
@@ -92,13 +95,43 @@ class FullAccountTest {
         assertTrue(abs(realised - number("realised")) > 1)
     }
 
-    @Test
-    fun importingTheFileTwiceKeepsOneCopyOfEverything() = runTest {
+    private class Phone {
         val store = MapStore()
         val journal = JournalState(Journal(store))
         val http = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) })
         val portfolio = PortfolioState(Market(), store, BrokerKeys(store, store), http, journal.journal) { 0L }
         val importer = ImportState(store, Market(), portfolio, journal, http)
+    }
+
+    /** Runs [act] on an import screen with the shared file open; whether the file still has to be kept, before and after. */
+    private suspend fun TestScope.keptWhile(act: suspend (ImportState) -> Unit): Pair<Boolean, Boolean> {
+        val importer = Phone().importer
+        val waiting = launch { importer.openShared(text) }
+        suspend fun kept(): Boolean { Snapshot.sendApplyNotifications(); testScheduler.advanceUntilIdle(); return waiting.isActive }
+        val before = kept()
+        act(importer)
+        return (before to kept()).also { waiting.cancel() }
+    }
+
+    @Test
+    fun aSharedFileIsKeptWhileItsImportIsOpen() = runTest {
+        assertEquals(true to true, keptWhile { it.resolve() })
+    }
+
+    @Test
+    fun aSharedFileIsLetGoWhenTheImportIsClosed() = runTest {
+        assertEquals(true to false, keptWhile { it.close() })
+    }
+
+    @Test
+    fun aSharedFileIsLetGoWhenItIsImported() = runTest {
+        assertEquals(true to false, keptWhile { it.resolve(); it.import() })
+    }
+
+    @Test
+    fun importingTheFileTwiceKeepsOneCopyOfEverything() = runTest {
+        val phone = Phone()
+        val (journal, portfolio, importer) = Triple(phone.journal, phone.portfolio, phone.importer)
         suspend fun import(): Triple<Int, Int, Int> {
             importer.open(text)
             importer.resolve()

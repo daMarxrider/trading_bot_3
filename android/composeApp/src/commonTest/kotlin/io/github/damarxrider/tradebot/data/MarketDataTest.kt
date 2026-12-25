@@ -10,6 +10,8 @@ import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,11 +40,12 @@ private fun yahooRows(meta: String, vararg times: Long): String {
 /** Records every request and answers from [routes] by the first matching path fragment; unknown paths get 404. */
 private class FakeApi(vararg routes: Pair<String, Pair<HttpStatusCode, String>>) {
     val requests = mutableListOf<HttpRequestData>()
+    private val lock = Mutex() // a search asks two servers at once, from different threads
     private val table = routes.toList()
     val client = HttpClient(MockEngine { request -> answer(request) })
 
-    private fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
-        requests += request
+    private suspend fun MockRequestHandleScope.answer(request: HttpRequestData): HttpResponseData {
+        lock.withLock { requests += request }
         val url = request.url.toString()
         val (status, body) = table.firstOrNull { url.contains(it.first) }?.second ?: (HttpStatusCode.NotFound to "{}")
         return respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))

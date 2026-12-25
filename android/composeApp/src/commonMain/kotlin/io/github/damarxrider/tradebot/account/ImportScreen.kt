@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +59,7 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import io.github.damarxrider.tradebot.ui.ScrollWithActions
 import io.github.damarxrider.tradebot.ui.TipIconButton
@@ -123,6 +125,12 @@ class ImportState(
     /** The trades file's share changes (#277), read when it was opened. */
     var trades by mutableStateOf<List<ShareChange>?>(null)
         private set
+
+    /** Opens a shared file and returns once it is imported or closed; until then a restarted screen has to open it again (#430). */
+    suspend fun openShared(csv: String) {
+        open(csv)
+        snapshotFlow { text == null || done != null }.first { it }
+    }
 
     fun close() {
         text = null

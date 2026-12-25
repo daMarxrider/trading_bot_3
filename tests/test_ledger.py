@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tradebot.brokers.scalable_csv import parse_scalable
+from tradebot.brokers.scalable_csv import effect_of, parse_scalable
 from tradebot.dividends import distributions
 from tradebot.ledger import Ledger, ledger_events, total_return
 
@@ -137,3 +137,9 @@ def test_the_generator_writes_the_files_in_the_repository(tmp_path, monkeypatch)
     for folder in fake.TARGETS:
         assert (folder / "full_account.csv").read_text(encoding="utf-8") == text
         assert json.loads((folder / "full_account.json").read_text(encoding="utf-8")) == expected
+
+
+def test_the_made_up_account_trades_only_when_the_exchanges_are_open():
+    trades = [r for r in parse_scalable(FULL) if r.executed and effect_of(r) in ("buy", "sell")]
+    assert len(trades) > 150
+    assert [r.time for r in trades if r.time.weekday() > 4 or f"{r.time:%m-%d}" in ("01-01", "05-01", "12-25")] == []

@@ -29,7 +29,18 @@ TARGETS = [ROOT / "tests/data/scalable", ROOT / "android/composeApp/src/commonTe
 HEAD = "date;time;status;reference;description;assetType;type;isin;shares;price;amount;fee;tax;currency"
 FIRST, LAST = date(2023, 1, 2), date(2026, 11, 20)
 NIGHT, FEE, CENT = time(2), D("0.99"), D("0.01")
-CUSTODY_MOVE = date(2025, 3, 14)
+CUSTODY_MOVE = date(2025, 3, 13)
+#: weekdays without trading: Good Friday, Easter Monday (New Year, 1 May and Christmas are in :func:`trading_day`)
+EASTER = {date(2023, 4, 7), date(2023, 4, 10), date(2024, 3, 29), date(2024, 4, 1), date(2025, 4, 18), date(2025, 4, 21),
+          date(2026, 4, 3), date(2026, 4, 6)}
+
+
+def trading_day(day: date) -> date:
+    """``day``, or the next one the exchanges are open: a broker never books a trade on a closed day, and the
+    apps value a holding at its trade price on a day without a close."""
+    while day.weekday() > 4 or day in EASTER or (day.month, day.day) in ((1, 1), (5, 1), (12, 24), (12, 25), (12, 26), (12, 31)):
+        day += timedelta(days=1)
+    return day
 
 
 @dataclass
@@ -101,6 +112,7 @@ class Account:
 
     # -- trades --------------------------------------------------------------------------------------------
     def buy(self, day: date, s: Security, shares: D, fee: D = FEE, kind: str = "Buy") -> None:
+        assert day == trading_day(day), f"no trading on {day}"
         price = s.quote(day)
         self.row(self.clock(day), kind, s, shares, price, -shares * price, fee, D(0))
         s.shares += shares
@@ -111,6 +123,7 @@ class Account:
         self.buy(day, s, (D(euros) / s.quote(day)).quantize(D("0.000001")), D(0), kind)
 
     def sell(self, day: date, s: Security, shares: D, tax_rate: str = "0.26375") -> None:
+        assert day == trading_day(day), f"no trading on {day}"
         price = s.quote(day)
         cost = s.cost * shares / s.shares
         gain = shares * price - FEE - cost
@@ -141,7 +154,8 @@ class Account:
         if reinvest:
             price = s.quote(day)
             shares = (net / price).quantize(D("0.000001"))
-            self.row(at + timedelta(days=1), "Reinvestment_Distribution", s, shares, price, -shares * price, D(0), D(0))
+            on = trading_day(day + timedelta(days=1))
+            self.row(datetime.combine(on, NIGHT), "Reinvestment_Distribution", s, shares, price, -shares * price, D(0), D(0))
             s.shares += shares
             s.cost += shares * price
             self.cash -= shares * price
@@ -175,7 +189,7 @@ class Account:
         month = (day.year - FIRST.year) * 12 + day.month
         if day.day == 1:
             self.money(day, "Deposit", "Example Bank transfer", D(1250) if month % 6 else D(3400))
-        if day.day == 3:
+        if day == trading_day(day.replace(day=3)):
             self.plan(day, WORLD, 400, "Savings plan" if month <= 6 else "Buy")
             self.plan(day, ALL_WORLD, 250)
             self.plan(day, EMERGING, 100)

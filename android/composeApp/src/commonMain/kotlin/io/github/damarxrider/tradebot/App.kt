@@ -187,7 +187,7 @@ fun App(
     }
     LaunchedEffect(sharedCsv) {
         if (sharedCsv != null) {
-            importer.open(sharedCsv)
+            importer.openShared(sharedCsv)
             onSharedCsvHandled()
         }
     }
