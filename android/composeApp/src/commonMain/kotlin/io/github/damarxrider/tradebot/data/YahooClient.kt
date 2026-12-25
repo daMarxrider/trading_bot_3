@@ -18,6 +18,7 @@ class YahooClient(
     private val http: HttpClient,
     private val chartUrl: String = "https://query1.finance.yahoo.com",
     private val searchUrl: String = "https://query2.finance.yahoo.com",
+    private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
 ) {
     /** Candles of [timeframe] over its usual range, or over [range] (e.g. "max" for a long backtest). */
     suspend fun candles(symbol: String, timeframe: Timeframe, range: String = timeframe.yahooRange): List<Candle> {
@@ -52,14 +53,32 @@ class YahooClient(
         return if (timeframe == Timeframe.H4) resample(whole, timeframe.millis) else whole
     }
 
-    /** Last price against the previous session's close, from the chart endpoint's metadata (the quote API wants a cookie). */
+    /**
+     * Last price against the previous session's close, from the chart endpoint's metadata (the quote API wants a cookie).
+     * For some listings (Frankfurt ETFs) that metadata stopped years ago while the candles go on (#413): older than
+     * [FROZEN_MS], the price comes from the daily candles. When those end no later, the quote is marked [Quote.old].
+     */
     suspend fun quote(symbol: String): Quote {
         val meta = chart(symbol, "1d", "1d")["meta"]?.obj
         val price = meta?.get("regularMarketPrice").num()
         val previous = meta?.get("chartPreviousClose").num() ?: meta?.get("previousClose").num()
         if (price == null) throw MarketDataException("$SOURCE: no quote for $symbol")
         val change = if (previous != null && previous > 0) (price / previous - 1) * 100 else Double.NaN
-        return Quote(symbol, price, change, source = "Yahoo", currency = meta?.str("currency").orEmpty())
+        val quote = Quote(symbol, price, change, source = SOURCE, currency = meta?.str("currency").orEmpty())
+        val traded = meta?.get("regularMarketTime").long()?.times(1000) ?: return quote
+        if (now() - traded <= FROZEN_MS) return quote
+        val bars = try {
+            candles(symbol, Timeframe.D1, "1mo")
+        } catch (e: MarketDataException) {
+            emptyList() // no trade in a month, or a failed request: the metadata's price is all there is
+        }
+        val last = bars.lastOrNull()?.takeIf { it.time > traded } ?: return quote.copy(old = true)
+        val before = bars.getOrNull(bars.size - 2)?.close?.takeIf { it > 0 }
+        return quote.copy(
+            price = last.close,
+            changePercent = if (before != null) (last.close / before - 1) * 100 else Double.NaN,
+            old = now() - last.time > FROZEN_MS,
+        )
     }
 
     suspend fun search(query: String, limit: Int = 12): List<SymbolInfo> {
@@ -122,6 +141,9 @@ class YahooClient(
 
     companion object {
         const val SOURCE = "Yahoo"
+
+        /** A last trade longer ago than this is no current price; exchanges close for up to five days in a row (Easter, Christmas). */
+        const val FROZEN_MS = 6 * 86_400_000L
 
         private val CATEGORIES = mapOf(
             "EQUITY" to SymbolCategory.Stocks,

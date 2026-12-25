@@ -111,10 +111,11 @@ class PriceChoice(val quote: Quote, val disagree: String?)
 /**
  * Of two quotes for one security (#273), the one in [currency] (the position's: euros where the broker books by ISIN),
  * [byIsin] first on a tie; flagged when both are in that currency and differ by more than [DISAGREE]. A quote of
- * unknown currency is never compared: a gap could be an exchange rate.
+ * unknown currency is never compared: a gap could be an exchange rate. Nor is an old quote (#413): it only counts when
+ * there is no other.
  */
 fun choosePrice(byIsin: Quote?, byTicker: Quote?, currency: String = BASE_CURRENCY): PriceChoice? {
-    val quotes = listOfNotNull(byIsin, byTicker)
+    val quotes = listOfNotNull(byIsin, byTicker).let { all -> all.filterNot { it.old }.ifEmpty { all } }
     val chosen = quotes.firstOrNull { it.currency.equals(currency, ignoreCase = true) } ?: quotes.firstOrNull() ?: return null
     val other = quotes.firstOrNull { it !== chosen }
     val comparable = other != null && quotes.all { it.currency.equals(currency, ignoreCase = true) } && chosen.price > 0 && other.price > 0
