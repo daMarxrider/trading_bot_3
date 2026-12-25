@@ -127,7 +127,7 @@ class WalletClientsTest {
         val tokens = listOf(Triple(usdc, "USDC", 6), Triple(spam, "X", 18))
         val client = EvmRpcClient(Chain.BSC, BASE_URL, tokens)
         val held = run(fake, client, client.balances(USER_ETH))
-        assertEquals(listOf("BNB", "USDC"), held.map { it.symbol })
+        assertEquals(listOf("BNB" to false, "USDC" to false, "X" to true), held.map { it.symbol to it.unread }, "the failed call is unread, not zero")
         near(1.0, held[0].amount)
         near(7.0, held[1].amount)
         assertEquals(listOf(other to "eoa"), run(fake, client, client.candidates(2)).map { it.address to it.kind })

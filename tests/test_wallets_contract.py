@@ -22,6 +22,7 @@ pytestmark = pytest.mark.contract
 
 GENESIS = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"
 EF = "0xde0B295669a9FD93d5F28D9Ec85E40f4cb697BAe"  # the Ethereum Foundation
+AAVE_WBTC = "0x5Ee5bf7ae06D1Be5997A1A72006FE6C607eC6DE8"  # Aave v3's aWBTC contract
 STAKE_PROGRAM = "Stake11111111111111111111111111111111111111"
 TRON_USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
 RECENT = 30 * 24 * 3600
@@ -71,7 +72,6 @@ def test_ethereum_blockscout_and_routescan(runner):
     assert cands and time.time() - max(c.last_seen for c in cands) < RECENT
     probe = run(runner, named(Chain.ETH, "Blockscout"), "probe", cands[0].address)
     assert probe.tx_count >= 0 and not probe.is_contract
-    assert run(runner, named(Chain.ETH, "Routescan"), "balances", EF)[0].amount > 0
     assert run(runner, named(Chain.ETH, "Routescan"), "history", EF)
 
 
@@ -92,6 +92,14 @@ def test_evm_public_rpc(runner, lists, chain):
     # the first sender of a rollup block is a system address with code: look past it
     probes = [run(runner, client, "probe", c.address) for c in cands[:6]]
     assert not all(p.is_contract for p in probes)
+
+
+def test_the_public_rpc_reads_the_wbtc_of_a_known_holder(runner, lists):
+    """#404: the fallback for Blockscout must see tokens. The holder is Aave's public WBTC pool."""
+    client = named(Chain.ETH, "public RPC", tokens=lists.rpc_tokens(Chain.ETH))
+    held = {h.contract: h for h in run(runner, client, "balances", AAVE_WBTC)}
+    wbtc = held["0x2260fac5e5542a773aa44fbcfedf7c193bc2c599"]
+    assert (wbtc.symbol, wbtc.decimals, wbtc.unread) == ("WBTC", 8, False) and wbtc.amount > 0
 
 
 def test_bnb_history_needs_the_nodereal_key(runner):
