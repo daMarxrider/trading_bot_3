@@ -67,6 +67,23 @@ data class Fundamentals(
     val hasData: Boolean get() = fields.any { it.second != null }
 }
 
+/** One of a fund's largest holdings; [weight] is a fraction of the fund. */
+data class FundHolding(val symbol: String, val name: String, val weight: Double)
+
+/** A fund's largest holdings, as Yahoo lists them (usually ten; desktop `xray.Fund`, #421). */
+data class Fund(val symbol: String, val holdings: List<FundHolding>, val fetched: Long = 0)
+
+internal fun writeFund(f: Fund): String = buildJsonObject {
+    put("t", f.fetched.toString())
+    put("h", buildJsonArray { f.holdings.forEach { h -> add(buildJsonArray { add(JsonPrimitive(h.symbol)); add(JsonPrimitive(h.name)); add(JsonPrimitive(h.weight)) }) } })
+}.toString()
+
+internal fun readFund(symbol: String, text: String): Fund? = runCatching {
+    val o = Json.parseToJsonElement(text).jsonObject
+    Fund(symbol, o.getValue("h").jsonArray.map { val a = it.jsonArray; FundHolding(a[0].jsonPrimitive.content, a[1].jsonPrimitive.content, a[2].jsonPrimitive.content.toDouble()) },
+        o.getValue("t").jsonPrimitive.content.toLong())
+}.getOrNull()
+
 /** An earnings, split or ex-dividend date (desktop `fundamentals.Event`). */
 data class CorporateEvent(val day: Day, val kind: String, val label: String, val value: Double? = null)
 
@@ -151,6 +168,17 @@ object FundamentalsParser {
 
     /** The next dividend's payment date from quoteSummary's calendarEvents (Yahoo's `dividendDate`). */
     fun parseDividendPay(r: JsonObject): Day? = r.module("calendarEvents")?.get("dividendDate").raw()?.let { dayOf(it) }
+
+    /** A fund's largest holdings from quoteSummary's module topHoldings; empty without them. */
+    fun parseHoldings(r: JsonObject?): List<FundHolding> =
+        (r?.module("topHoldings")?.get("holdings") as? JsonArray).orEmpty().mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val weight = o["holdingPercent"].raw()?.takeIf { it > 0 && it <= 1 } ?: return@mapNotNull null
+            fun text(k: String) = (o[k] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+            val symbol = text("symbol")
+            val name = text("holdingName")
+            if (symbol.isEmpty() && name.isEmpty()) null else FundHolding(symbol, name, weight)
+        }
 
     /** Splits and dividends from the chart endpoint's `events` (events=div,splits). */
     fun parseChartEvents(events: JsonObject?): List<CorporateEvent> {
@@ -255,12 +283,13 @@ class FundamentalsClient(
         (cookie to crumb).also { session = it }
     }
 
-    private suspend fun summary(symbol: String): JsonObject {
+    /** quoteSummary's answer for [modules]; null when Yahoo has none of them for [symbol] (its 404), a throw when it fails. */
+    private suspend fun summary(symbol: String, modules: String): JsonObject? {
         for (attempt in 0..1) {
             val (cookie, crumb) = session(renew = attempt > 0)
             val url = URLBuilder(baseUrl).apply {
                 appendPathSegments("v10", "finance", "quoteSummary", symbol)
-                parameters.append("modules", "price,summaryDetail,financialData,defaultKeyStatistics,assetProfile,calendarEvents,earnings")
+                parameters.append("modules", modules)
                 parameters.append("crumb", crumb)
             }.build()
             val response = try {
@@ -272,6 +301,7 @@ class FundamentalsClient(
             }
             if (response.status.value == 401 && attempt == 0) continue // the crumb expired
             val text = response.bodyAsText()
+            if (response.status.value == 404) return null
             if (!response.status.isSuccess()) throw MarketDataException("$SOURCE: HTTP ${response.status.value} for $symbol")
             return runCatching { Json.parseToJsonElement(text).jsonObject["quoteSummary"]!!.jsonObject["result"]!!.jsonArray[0].jsonObject }
                 .getOrElse { throw MarketDataException("$SOURCE: no data for $symbol") }
@@ -302,7 +332,8 @@ class FundamentalsClient(
         if (!FundamentalsParser.supported(symbol)) return Snapshot(symbol, error = "No fundamentals for crypto, indices or ratios")
         if (!refresh) read(symbol)?.takeIf { now() - it.fetched < CACHE_MILLIS }?.let { return it }
         return try {
-            val r = summary(symbol)
+            val r = summary(symbol, "price,summaryDetail,financialData,defaultKeyStatistics,assetProfile,calendarEvents,earnings")
+                ?: throw MarketDataException("$SOURCE: HTTP 404 for $symbol")
             val chart = runCatching { chartEvents(symbol) }.getOrNull()
             val snap = Snapshot(
                 symbol,
@@ -315,6 +346,20 @@ class FundamentalsClient(
             snap
         } catch (e: MarketDataException) {
             read(symbol)?.copy(error = e.message.orEmpty()) ?: Snapshot(symbol, error = e.message.orEmpty())
+        }
+    }
+
+    /**
+     * The largest holdings of a fund (desktop `xray.load`, #421), kept a week; empty for one Yahoo lists none for. When
+     * Yahoo can't be reached, the kept ones however old, else null. Never throws; main-safe.
+     */
+    suspend fun fund(symbol: String): Fund? = withContext(Dispatchers.Default) {
+        val kept = store.get(FUND_KEY + symbol)?.let { readFund(symbol, it) }
+        if (kept != null && now() - kept.fetched < FUND_MILLIS) return@withContext kept
+        try {
+            Fund(symbol, FundamentalsParser.parseHoldings(summary(symbol, "topHoldings")), now()).also { store.put(FUND_KEY + symbol, writeFund(it)) }
+        } catch (e: MarketDataException) {
+            kept
         }
     }
 
@@ -356,6 +401,8 @@ class FundamentalsClient(
     companion object {
         const val SOURCE = "Yahoo fundamentals"
         const val KEY = "fund."
+        const val FUND_KEY = "fund.holdings:" // no symbol has a colon here, so a snapshot's key never meets it
+        const val FUND_MILLIS = 7 * 24 * 3_600_000L
         const val CACHE_MILLIS = 24 * 3_600_000L
     }
 }
