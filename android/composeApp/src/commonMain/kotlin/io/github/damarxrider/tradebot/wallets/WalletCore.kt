@@ -54,7 +54,10 @@ const val MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11"
 open class WalletException(message: String) : Exception(message)
 
 /** This client (or this setup, e.g. no API key) cannot do that; the next fallback may. */
-class UnavailableException(message: String) : WalletException(message)
+open class UnavailableException(message: String) : WalletException(message)
+
+/** This client has no such call at all (a fact about it, not a failure of the explorer). */
+class UnsupportedException(message: String) : UnavailableException(message)
 
 /** The explorer did not answer (network, HTTP error, a rate limit that did not clear). */
 class TransportException(message: String) : WalletException(message)
@@ -152,9 +155,11 @@ class Holding(
     val decimals: Int?,
     /** Null for the chain's coin. */
     val contract: String? = null,
+    /** The explorer could not tell the balance: [raw] means nothing. */
+    val unread: Boolean = false,
 ) {
     val amount: Double get() = raw / 10.0.pow(decimals ?: 0)
-    fun copy(symbol: String = this.symbol, decimals: Int? = this.decimals) = Holding(symbol, raw, decimals, contract)
+    fun copy(symbol: String = this.symbol, decimals: Int? = this.decimals) = Holding(symbol, raw, decimals, contract, unread)
 }
 
 /** A change of one asset at the address ([delta]: + in, - out, whole units) at a unix time (seconds). */
@@ -166,11 +171,11 @@ data class Probe(val balance: Double, val txCount: Int, val isContract: Boolean 
 
 /** The interface of an explorer client. Subclasses implement the plans they can, the others are unavailable. [interval]: minimum seconds between two requests. */
 open class ChainClient(val chain: Chain, val base: String = "", val key: String = "", val interval: Double = 1.0, val name: String = "explorer") {
-    open fun balances(address: String): Plan<List<Holding>> = Plan { throw UnavailableException("$name cannot read balances") }
-    open fun history(address: String): Plan<List<Transfer>> = Plan { throw UnavailableException("$name has no transaction history") }
-    open fun candidates(depth: Int): Plan<List<Candidate>> = Plan { throw UnavailableException("$name cannot list recent transactions") }
-    open fun probe(address: String): Plan<Probe> = Plan { throw UnavailableException("$name cannot check an address") }
-    open fun resolveStake(address: String): Plan<String> = Plan { throw UnavailableException("$name cannot resolve a stake address") }
+    open fun balances(address: String): Plan<List<Holding>> = Plan { throw UnsupportedException("$name cannot read balances") }
+    open fun history(address: String): Plan<List<Transfer>> = Plan { throw UnsupportedException("$name has no transaction history") }
+    open fun candidates(depth: Int): Plan<List<Candidate>> = Plan { throw UnsupportedException("$name cannot list recent transactions") }
+    open fun probe(address: String): Plan<Probe> = Plan { throw UnsupportedException("$name cannot check an address") }
+    open fun resolveStake(address: String): Plan<String> = Plan { throw UnsupportedException("$name cannot resolve a stake address") }
 }
 
 // ---------------------------------------------------------------- JSON reading

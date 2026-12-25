@@ -123,6 +123,7 @@ class WalletsState(
                 notes += "${chain.title}: ${e.message}"
             }
         }
+        notes += balances.mapNotNull { it.note }
         val priced = HashMap<String, Double?>()
         for (b in balances) for (h in b.shown) {
             val sym = if (h.contract == null) b.chain.priceSymbol else h.symbol

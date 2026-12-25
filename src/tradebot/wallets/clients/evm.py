@@ -79,6 +79,8 @@ def _rpc(base: str, method: str, params: list) -> Request:
 def _result(answer: dict):
     if answer.get("error"):
         raise UnavailableError(f"RPC error: {answer['error'].get('message', answer['error'])}")
+    if answer.get("result") is None:
+        raise UnavailableError("RPC error: an answer without a result")
     return answer["result"]
 
 
@@ -98,9 +100,14 @@ class EvmRpcClient(ChainClient):
             chunk = self.tokens[i:i + CHUNK]
             call = {"to": MULTICALL3, "data": encode_balance_calls(chunk, address)}
             raw = _result((yield _rpc(self.base, "eth_call", [call, "latest"])))
-            for (contract, symbol, decimals), amount in zip(
-                    chunk, decode_balances(raw), strict=True):
-                if amount:
+            amounts = decode_balances(raw)
+            if len(amounts) != len(chunk):
+                raise UnavailableError(
+                    f"RPC error: {len(amounts)} of {len(chunk)} token balances answered")
+            for (contract, symbol, decimals), amount in zip(chunk, amounts, strict=True):
+                if amount is None:  # the call failed: not the same as holding none
+                    out.append(Holding(symbol, 0, decimals, contract.lower(), unread=True))
+                elif amount:
                     out.append(Holding(symbol, amount, decimals, contract.lower()))
         return out
 
@@ -159,11 +166,15 @@ class BlockscoutClient(ChainClient):
         info = yield self._get("/addresses/{addr}", address)
         out = [Holding(self.chain.native, _num(info.get("coin_balance")), 18)]
         tokens = yield self._get("/addresses/{addr}/token-balances", address)
+        if not isinstance(tokens, list):
+            raise UnavailableError(f"{self.name}: no token list in the answer")
         for item in tokens:
             tok = item["token"]
-            if tok.get("type") == "ERC-20" and tok.get("decimals") is not None:
-                out.append(Holding(tok.get("symbol") or "?", _num(item["value"]),
-                                   _num(tok["decimals"]), tok["address_hash"].lower()))
+            if tok.get("type") == "ERC-20":
+                value, decimals = item.get("value"), tok.get("decimals")
+                out.append(Holding(tok.get("symbol") or "?", _num(value),
+                                   None if decimals is None else _num(decimals),
+                                   tok["address_hash"].lower(), unread=value is None))
         return out
 
     def _pages(self, route: str, address: str) -> Plan:
@@ -229,7 +240,10 @@ def _token(tr: dict, me: str) -> list[Transfer]:
 @dataclass
 class EtherscanClient(ChainClient):
     """The Etherscan API shape. Routescan answers it without a key (2 requests a second); Etherscan
-    V2 needs the user's key, takes a ``chainid`` and covers only the chains of its plan."""
+    V2 needs the user's key, takes a ``chainid`` and covers only the chains of its plan.
+
+    History only: its balance call knows the coin but no tokens, so as a fallback for a failed
+    Blockscout it made every token vanish without an error (#404)."""
 
     chain_id: int | None = None
     name: str = "Etherscan API"
@@ -250,12 +264,6 @@ class EtherscanClient(ChainClient):
         if answer.get("message") == "No transactions found":
             return []
         raise UnavailableError(f"Etherscan API: {answer.get('message')} {result}")
-
-    def balances(self, address: str) -> Plan:
-        answer = yield self._query("balance", address)
-        if answer.get("status") != "1":
-            raise UnavailableError(f"Etherscan API: {answer.get('message')} {answer.get('result')}")
-        return [Holding(self.chain.native, _num(answer["result"]), 18)]
 
     def history(self, address: str) -> Plan:
         me = address.lower()

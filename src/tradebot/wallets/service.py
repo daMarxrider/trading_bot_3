@@ -39,6 +39,15 @@ class WalletBalance:
     label: str
     shown: list[Holding] = field(default_factory=list)
     hidden: list[Holding] = field(default_factory=list)  #: not on a vetted list
+    unread: list[str] = field(default_factory=list)  #: vetted tokens whose balance is unknown
+
+    @property
+    def note(self) -> str:
+        """What the user has to know about this wallet's balances, empty if all were read."""
+        if not self.unread:
+            return ""
+        return (f"{self.chain.title}: could not read {', '.join(self.unread)} "
+                f"of {self.label or self.address}")
 
 
 @dataclass
@@ -154,11 +163,15 @@ class WalletService:
         addresses, users = self._addresses(chain)
         if not users:
             return []
+        if chain.is_evm:  # without the list no token can be read or shown: say so (#404)
+            self.lists.vetted(chain)
         answers = self.explorers(chain).batch("balances", addresses, users)
         out = []
         for w in self.store.wallets(chain):
             shown, hidden = split(chain, answers[w["address"]], self.lists)
-            out.append(WalletBalance(chain, w["address"], w["label"], shown, hidden))
+            out.append(WalletBalance(
+                chain, w["address"], w["label"], [h for h in shown if not h.unread],
+                [h for h in hidden if not h.unread], [h.symbol for h in shown if h.unread]))
         return out
 
     def history(self, chain: Chain) -> dict[str, list[Transfer]]:

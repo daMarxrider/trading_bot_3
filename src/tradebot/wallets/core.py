@@ -88,6 +88,10 @@ class UnavailableError(WalletError):
     """This client (or this setup, e.g. no API key) cannot do that; the next fallback may."""
 
 
+class UnsupportedError(UnavailableError):
+    """This client has no such call at all (a fact about it, not a failure of the explorer)."""
+
+
 class TransportError(WalletError):
     """The explorer did not answer (network, HTTP error, a rate limit that did not clear)."""
 
@@ -133,6 +137,7 @@ class Holding:
     raw: int
     decimals: int | None
     contract: str | None = None
+    unread: bool = False  #: the explorer could not tell the balance: ``raw`` means nothing
 
     @property
     def amount(self) -> float:
@@ -177,19 +182,19 @@ class ChainClient:
     name: str = "explorer"
 
     def balances(self, address: str) -> Plan:
-        raise UnavailableError(f"{self.name} cannot read balances")
+        raise UnsupportedError(f"{self.name} cannot read balances")
         yield  # pragma: no cover
 
     def history(self, address: str) -> Plan:
-        raise UnavailableError(f"{self.name} has no transaction history")
+        raise UnsupportedError(f"{self.name} has no transaction history")
         yield  # pragma: no cover
 
     def candidates(self, depth: int) -> Plan:
-        raise UnavailableError(f"{self.name} cannot list recent transactions")
+        raise UnsupportedError(f"{self.name} cannot list recent transactions")
         yield  # pragma: no cover
 
     def probe(self, address: str) -> Plan:
-        raise UnavailableError(f"{self.name} cannot check an address")
+        raise UnsupportedError(f"{self.name} cannot check an address")
         yield  # pragma: no cover
 
 

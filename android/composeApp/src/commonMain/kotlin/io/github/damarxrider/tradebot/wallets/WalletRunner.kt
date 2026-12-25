@@ -139,7 +139,8 @@ private class Run<T>(val address: String, val plan: Plan<T>, val isUser: Boolean
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isUser) throw e
+            // an answer of another shape: the next explorer may do better
+            if (isUser) throw e as? WalletException ?: UnavailableException("unexpected answer (${e::class.simpleName}: ${e.message})")
             done = true
             failed = true
         }
@@ -214,7 +215,7 @@ class Explorers(val clients: List<ChainClient>, private val runner: Runner) {
             try {
                 return call(client)
             } catch (e: UnavailableException) {
-                problem = e
+                if (problem == null || e !is UnsupportedException) problem = e // "cannot do that" must not hide why another one failed
             } catch (e: TransportException) {
                 problem = e
             }

@@ -46,11 +46,12 @@ class TokenLists(
         memory[source]?.let { return it }
         val key = "wallets.tokens.$source"
         val saved = cache.get(key)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
-        val savedRows = saved?.get("tokens")?.jsonArray?.map { it.jsonObject }
+        val savedRows = saved?.get("tokens")?.jsonArray?.map { it.jsonObject }?.takeIf { it.isNotEmpty() }
         val savedTime = saved?.get("time")?.jsonPrimitive?.content?.toLongOrNull()
         if (savedRows != null && savedTime != null && clock() - savedTime < MAX_AGE_SECONDS) return savedRows.also { memory[source] = it }
         val rows = try {
             transport.send(Request("GET", urls.getValue(source)), 1.0).at("tokens").items().map { it as JsonObject }
+                .ifEmpty { throw TransportException("${urls.getValue(source)}: no tokens in the list") } // an empty list would hide every token for a day
         } catch (e: WalletException) {
             if (savedRows != null) return savedRows // a stale list beats none
             throw e

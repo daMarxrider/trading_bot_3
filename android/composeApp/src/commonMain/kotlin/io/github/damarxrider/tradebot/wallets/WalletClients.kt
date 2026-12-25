@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.wallets
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -497,7 +498,7 @@ fun decodeBalances(result: String): List<Double?> {
 
 private fun evmResult(answer: JsonElement): JsonElement {
     answer.at("error")?.takeIf { it.truthy() }?.let { throw UnavailableException("RPC error: ${it.at("message").text() ?: it}") }
-    return answer.at("result") ?: JsonNull
+    return answer.at("result") ?: throw UnavailableException("RPC error: an answer without a result")
 }
 
 /**
@@ -519,8 +520,11 @@ class EvmRpcClient(
             val chunk = tokens.subList(i, minOf(i + CHUNK, tokens.size))
             val call = jsonObjectOf("to" to s(MULTICALL3), "data" to s(encodeBalanceCalls(chunk, address)))
             val raw = evmResult(ask(rpc(base, "eth_call", call, s("latest")))).text().orEmpty()
-            chunk.zip(decodeBalances(raw)).forEach { (t, amount) ->
-                if (amount != null && amount != 0.0) out += Holding(t.second, amount, t.third, t.first.lowercase())
+            val amounts = decodeBalances(raw)
+            if (amounts.size != chunk.size) throw UnavailableException("RPC error: ${amounts.size} of ${chunk.size} token balances answered")
+            chunk.zip(amounts).forEach { (t, amount) ->
+                // null: the call failed, not the same as holding none
+                if (amount != 0.0) out += Holding(t.second, amount ?: 0.0, t.third, t.first.lowercase(), unread = amount == null)
             }
         }
         out
@@ -578,10 +582,12 @@ class BlockscoutClient(chain: Chain, base: String, interval: Double = 1.0, name:
     override fun balances(address: String): Plan<List<Holding>> = Plan {
         val info = ask(get("/addresses/{addr}", address))
         val out = arrayListOf(Holding(chain.native, info.at("coin_balance").amt(), 18))
-        for (item in ask(get("/addresses/{addr}/token-balances", address)).items()) {
+        val tokens = ask(get("/addresses/{addr}/token-balances", address)) as? JsonArray ?: throw UnavailableException("$name: no token list in the answer")
+        for (item in tokens) {
             val tok = item.at("token")
-            if (tok.at("type").text() == "ERC-20" && tok.at("decimals") != null) {
-                out += Holding(tok.at("symbol").text() ?: "?", item.at("value").amt(), tok.at("decimals").amt().toInt(), tok.at("address_hash").text().orEmpty().lowercase())
+            if (tok.at("type").text() == "ERC-20") {
+                val value = item.at("value")
+                out += Holding(tok.at("symbol").text() ?: "?", value.amt(), tok.at("decimals")?.amt()?.toInt(), tok.at("address_hash").text().orEmpty().lowercase(), unread = value == null)
             }
         }
         out
@@ -649,7 +655,8 @@ class BlockscoutClient(chain: Chain, base: String, interval: Double = 1.0, name:
 
 /**
  * The Etherscan API shape. Routescan answers it without a key (2 requests a second); Etherscan V2 needs the user's key,
- * takes a `chainid` and covers only the chains of its plan.
+ * takes a `chainid` and covers only the chains of its plan. History only: its balance call knows the coin but no tokens,
+ * so as a fallback for a failed Blockscout it made every token vanish without an error (#404).
  */
 class EtherscanClient(chain: Chain, base: String, key: String = "", interval: Double = 1.0, val chainId: Int? = null, name: String = "Etherscan API") :
     ChainClient(chain, base, key, interval, name) {
@@ -666,15 +673,9 @@ class EtherscanClient(chain: Chain, base: String, key: String = "", interval: Do
 
     private fun rows(answer: JsonElement): List<JsonElement> {
         val result = answer.at("result")
-        if (answer.at("status").text() == "1" && result is kotlinx.serialization.json.JsonArray) return result.toList()
+        if (answer.at("status").text() == "1" && result is JsonArray) return result.toList()
         if (answer.at("message").text() == "No transactions found") return emptyList()
         throw UnavailableException("Etherscan API: ${answer.at("message").text()} ${result.text() ?: result}")
-    }
-
-    override fun balances(address: String): Plan<List<Holding>> = Plan {
-        val answer = ask(query("balance", address))
-        if (answer.at("status").text() != "1") throw UnavailableException("Etherscan API: ${answer.at("message").text()} ${answer.at("result").text()}")
-        listOf(Holding(chain.native, answer.at("result").amt(), 18))
     }
 
     override fun history(address: String): Plan<List<Transfer>> = Plan {
