@@ -177,8 +177,8 @@ class FundamentalsTest {
     /** A snapshot of an hour ago as it was stored before the fix, read while Yahoo is down. */
     private suspend fun cachedBeforeTheFix(currency: String): Snapshot {
         val store = MapStore()
-        store.put(FundamentalsClient.KEY + "X", """{"f":{"name":"X","sector":"","currency":"$currency","quoteType":"EQUITY","pe":13.9,"dividendYield":0.000305,"dividendRate":1.56,"trailingDividendRate":1.886},"e":[],"t":"1000"}""")
-        return FundamentalsClient(HttpClient(MockEngine { respond("", HttpStatusCode.ServiceUnavailable) }), store, { 3_601_000L }).load("X")
+        store.put(FundamentalsClient.KEY + "X", """{"f":{"name":"X","sector":"","currency":"$currency","quoteType":"EQUITY","pe":13.9,"dividendYield":0.000305,"dividendRate":1.56,"trailingDividendRate":1.886},"e":[],"t":"1799996400000"}""")
+        return FundamentalsClient(HttpClient(MockEngine { respond("", HttpStatusCode.ServiceUnavailable) }), store, { 1_800_000_000_000L }).load("X")
     }
 
     @Test
