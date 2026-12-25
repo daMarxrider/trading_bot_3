@@ -103,6 +103,21 @@ class PortfolioState(
     var snapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
         private set
 
+    /** The companies inside the funds (#421), of the [summary] it was made for; null before the X-ray tab asked. */
+    var xray by mutableStateOf<XRay?>(null)
+        private set
+
+    /** Asks for the funds' holdings (kept a week) and works out [xray]; the names of direct stocks come from [snapshots]. */
+    suspend fun loadXRay() {
+        val s = summary ?: return
+        val f = fundamentals ?: return
+        val funds = coroutineScope {
+            s.holdings.filter { it.kind == "etf" }.map { it.symbol }.distinct().map { sym -> async { sym to f.fund(sym) } }.awaitAll().toMap()
+        }
+        val made = withContext(Dispatchers.Default) { xray(s.holdings, funds) { snapshots[it]?.fundamentals?.name.orEmpty() } }
+        if (s === summary) xray = made
+    }
+
     fun today(): io.github.damarxrider.tradebot.data.Day = io.github.damarxrider.tradebot.data.Day.ofMillis(now())
 
     /** Every security's dated share changes, sold ones too: the dividend history (#270). */
