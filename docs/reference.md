@@ -127,8 +127,8 @@ All options: [CLI reference](cli-reference.md).
 
 ## Built-in names
 
-* Strategies: `rsi_threshold`, `macd_cross`, `ichimoku_cloud`, `sma_cross`, `bollinger_reversion`, `range`,
-  `halving_cycle`, `elliott_wave`, `vote`, `pool`, `combo` ([Strategies](strategies.md)).
+* Strategies: `rsi_threshold`, `macd_cross`, `ichimoku_cloud`, `sma_cross`, `bollinger_reversion`, `ibs_reversion`,
+  `donchian_ensemble`, `timed_trend`, `range`, `halving_cycle`, `elliott_wave`, `vote`, `pool`, `combo` ([Strategies](strategies.md)).
 * Brokers: `binance`, `kucoin`, `pionex`, `scalable`, `traderepublic`, `paper`.
 * Data sources: Binance, KuCoin, Kraken, Yahoo Finance, Alpha Vantage, Financial Modeling Prep ([Data](data.md)).
 * Index lists for the Scanner and `tradebot scan --index`: `sp500`, `nasdaq100`, `dow30`, `dax40`, `ftse100`,

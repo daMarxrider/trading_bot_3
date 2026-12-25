@@ -15,12 +15,18 @@ with their parameters and ranges. Plugins add more ([Extending](extending.md)); 
 | `ichimoku_cloud` | Long while the close is above both cloud spans | the Ichimoku periods |
 | `sma_cross` | Long while the fast SMA is above the slow SMA | `fast`, `slow` |
 | `bollinger_reversion` | Buys a close below the lower band, exits at the middle band | `period`, `width` |
+| `ibs_reversion` | Buys a close near the candle's low, sells a close near its high. For daily candles of stock indices, traded at the close | `lower` (0.2), `upper` (0.8) |
+| `donchian_ensemble` | Average of nine breakout models from 5 to 360 candles; the position grows with the number that see an uptrend | `scale` (100%) |
+| `timed_trend` | `donchian_ensemble`, but adds only on weak closes and reduces only on strong ones | `scale`, `split` |
 | `range` | Buys at or below `buy_price`, sells at or above `sell_price` (or below `stop_price`) | absolute prices |
 | `elliott_wave` | Trades Elliott wave 3 (and 5) breakouts, see below | wave and stop settings |
 | `halving_cycle` | In the market from `buy_day` to `sell_day` days after a Bitcoin halving, see below | `buy_day`, `sell_day` |
 | `vote` | Majority vote over several strategies | `threshold` plus each member's parameters |
 | `pool` | Like `vote`, but the optimizer picks the members | see [optimizers](optimizers.md#picking-the-strategies-the-pool) |
 | `combo` | Entry and exit rules from strategies and indicator conditions, see below | `--entry`, `--exit` |
+
+The sources of `ibs_reversion`, `donchian_ensemble` and `timed_trend`, and how they did in our tests, are in
+[RESEARCH.md](../RESEARCH.md).
 
 Each parameter has a tooltip in the app explaining it in plain words (they come from the `Param` descriptions).
 
