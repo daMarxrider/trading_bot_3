@@ -138,10 +138,15 @@ private fun period(time: Long, timeframe: Timeframe): Long =
 /**
  * Whether [candle] has closed at [now]. A week is stamped with its exchange's Monday midnight, up to 12 hours off the UTC one: it
  * goes by the calendar week, or New York's would seem open until 05:00 on Monday, after the check that waits for its close.
+ * A day goes by the calendar too. It is stamped with the exchange's opening time (Yahoo: New York 14:30 UTC, Sydney 23:00 the
+ * evening before) or its midnight (Tokyo 15:00 the evening before): 9 hours on, each lies in the day it belongs to.
  */
 private fun closed(candle: Candle, timeframe: Timeframe, now: Long): Boolean =
-    if (timeframe == Timeframe.W1) period(candle.time + Timeframe.D1.millis / 2, timeframe) < period(now, timeframe)
-    else candle.time + timeframe.millis <= now
+    when (timeframe) {
+        Timeframe.W1 -> period(candle.time + Timeframe.D1.millis / 2, timeframe) < period(now, timeframe)
+        Timeframe.D1 -> period(candle.time + 9 * Timeframe.H1.millis, timeframe) < period(now, timeframe)
+        else -> candle.time + timeframe.millis <= now
+    }
 
 /** Due at [now] (ms): enabled, and [Alert.every] minutes since the last run, or a new candle has closed. */
 fun isDue(a: Alert, now: Long): Boolean {

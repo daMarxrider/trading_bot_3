@@ -96,4 +96,53 @@ class OrdersTest {
         assertFailsWith<BrokerException> { c.placeOrder(btc, "buy", "market", 0.00005, null, 60000.0, "x") }
         assertTrue(seen.isEmpty())
     }
+
+    /** The booked fee of a 0.01 BTC order for 600 USDT whose exchange charged [fee] in [coin]. */
+    private suspend fun bookedFee(kind: BrokerKind, fee: String, coin: String): Double = client(kind, { req ->
+        if (req.method == HttpMethod.Post) """{"code":"200000","result":true,"data":{"orderId":"7"}}"""
+        else """{"code":"200000","result":true,"data":{"dealSize":"0.01","dealFunds":"600","filledSize":"0.01","filledAmount":"600","fee":"$fee","feeCurrency":"$coin","feeCoin":"$coin","isActive":false}}"""
+    }, mutableListOf()).placeOrder(btc, "buy", "market", 0.01, null, 60000.0, "tb-4").fee
+
+    @Test
+    fun aFeeTakenInTheCoinBoughtIsBookedAtItsPrice() = runTest {
+        // 0.00001 BTC at 600 / 0.01 = 60000 USDT
+        assertEquals(0.6, bookedFee(BrokerKind.KuCoin, "0.00001", "BTC"), 1e-9)
+        assertEquals(0.6, bookedFee(BrokerKind.Pionex, "0.00001", "BTC"), 1e-9)
+    }
+
+    @Test
+    fun aFeeInAThirdCoinIsNotTakenForTheQuote() = runTest {
+        assertEquals(0.0, bookedFee(BrokerKind.KuCoin, "0.05", "KCS"))
+    }
+
+    private suspend fun lookedUp(kind: BrokerKind, answer: (HttpRequestData) -> String) =
+        client(kind, answer, mutableListOf()).findOrder(btc, "tb-5", 1_700_000_000_000, 0.01, null)!!
+
+    @Test
+    fun aBinanceOrderLookedUpCarriesTheFeesOfItsTrades() = runTest {
+        val order = """{"orderId":42,"status":"FILLED","executedQty":"0.01","cummulativeQuoteQty":"600"}"""
+        val found = lookedUp(BrokerKind.Binance) { req ->
+            if (!req.url.encodedPath.endsWith("/myTrades")) order
+            else {
+                assertEquals("42", req.url.parameters["orderId"])
+                """[{"price":"60000","commission":"0.000005","commissionAsset":"BTC"},{"price":"60000","commission":"0.3","commissionAsset":"USDT"}]"""
+            }
+        }
+        assertEquals(0.6, found.fee, 1e-9)
+    }
+
+    @Test
+    fun aBinanceOrderIsStillFoundWhenItsTradesCannotBeRead() = runTest {
+        val found = lookedUp(BrokerKind.Binance) { req ->
+            if (req.url.encodedPath.endsWith("/myTrades")) """{"code":-1003,"msg":"Too many requests."}"""
+            else """{"orderId":42,"status":"FILLED","executedQty":"0.01","cummulativeQuoteQty":"600"}"""
+        }
+        assertEquals("42" to 0.0, found.id to found.fee)
+    }
+
+    @Test
+    fun anOrderLookedUpWithoutAFillHasNoFee() = runTest {
+        val found = lookedUp(BrokerKind.Pionex) { """{"result":true,"data":{"orderId":"7","filledSize":"0","filledAmount":"0","fee":"0","feeCoin":"BTC","status":"OPEN"}}""" }
+        assertEquals(0.0 to 0.0, found.filled to found.fee)
+    }
 }

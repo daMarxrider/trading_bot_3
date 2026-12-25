@@ -190,9 +190,10 @@ class YahooClient(
  * counted): counting whole days from the previous bar dates a row a day early when the stamps' hour moved (a change to
  * or from summer time) or when the row comes before the bar's stamp (forex and futures trade from Sunday evening for
  * Monday's bar). So a row on a Saturday or Sunday, exchange time, after a Friday bar belongs to Monday's bar, unless
- * the market has weekend bars (crypto); after a Thursday bar a Sunday is a trading day of its own (Riyadh).
+ * the market has weekend bars (crypto); after a Thursday bar a Sunday is a trading day of its own (Riyadh), except where
+ * the market opens on Sunday evening for Monday ([sundayOpens]: futures, forex) and the Friday was a holiday (#369).
  *
- * Weekly bars do the same where the market opens on Sunday evening for Monday ([sundayOpens]: futures, forex): such a
+ * Weekly bars do the same for [sundayOpens]: such a
  * row starts the new week instead of joining the last one. Elsewhere a Sunday belongs to the week that ends with it.
  *
  * The volume of a folded row is the bar's: Yahoo's week row already counts the live day's volume (seen 2026-12-14:
@@ -204,7 +205,7 @@ internal fun foldLiveRow(bars: List<Candle>, span: Long, exchangeOffset: Long? =
     val prev = bars[bars.lastIndex - 1]
     val spansLater = when {
         exchangeOffset == null -> null
-        span == Timeframe.D1.millis -> exchangeDaysAfter(bars, exchangeOffset)
+        span == Timeframe.D1.millis -> exchangeDaysAfter(bars, exchangeOffset, sundayOpens)
         span == Timeframe.W1.millis && sundayOpens -> exchangeWeeksAfter(prev.time, live.time, exchangeOffset)
         else -> null
     }
@@ -219,15 +220,19 @@ internal fun foldLiveRow(bars: List<Candle>, span: Long, exchangeOffset: Long? =
 
 private fun exchangeDay(t: Long, offset: Long) = (t + offset).floorDiv(Timeframe.D1.millis)
 
+/** The exchange day of a whole bar, stamped with the day's start: read at its noon, as [offset] is today's and a stamp from before
+ * the clocks went back would otherwise read as 23:00 the day before (#369). */
+private fun barDay(t: Long, offset: Long) = exchangeDay(t + Timeframe.D1.millis / 2, offset)
+
 /** 0 Monday … 6 Sunday (day 0 was a Thursday). */
 private fun weekday(day: Long) = (day + 3).mod(7L)
 
 /** How many exchange days the live (last) row's bar comes after the bar before it. */
-private fun exchangeDaysAfter(bars: List<Candle>, offset: Long): Long {
-    val trades7Days = bars.dropLast(1).takeLast(10).any { weekday(exchangeDay(it.time, offset)) >= 5 }
-    val prevDay = exchangeDay(bars[bars.lastIndex - 1].time, offset)
+private fun exchangeDaysAfter(bars: List<Candle>, offset: Long, sundayOpens: Boolean): Long {
+    val trades7Days = bars.dropLast(1).takeLast(10).any { weekday(barDay(it.time, offset)) >= 5 }
+    val prevDay = barDay(bars[bars.lastIndex - 1].time, offset)
     var target = exchangeDay(bars.last().time, offset)
-    if (!trades7Days && weekday(prevDay) == 4L) while (weekday(target) >= 5) target++
+    if (sundayOpens || !trades7Days && weekday(prevDay) == 4L) while (weekday(target) >= 5) target++
     return target - prevDay
 }
 
@@ -235,7 +240,7 @@ private fun exchangeDaysAfter(bars: List<Candle>, offset: Long): Long {
 private fun exchangeWeeksAfter(prev: Long, live: Long, offset: Long): Long {
     fun monday(day: Long) = day - weekday(day)
     val liveDay = exchangeDay(live, offset).let { if (weekday(it) >= 5) it + 7 - weekday(it) else it }
-    return (monday(liveDay) - monday(exchangeDay(prev, offset))) / 7
+    return (monday(liveDay) - monday(barDay(prev, offset))) / 7
 }
 
 /** Merges [bars] into buckets of [millis] aligned to the epoch (UTC), e.g. 60m bars into 4h candles. */

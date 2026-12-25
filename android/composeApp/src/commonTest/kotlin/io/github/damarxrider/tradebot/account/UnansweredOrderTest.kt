@@ -65,7 +65,10 @@ class UnansweredOrderTest {
 
     @Test
     fun aRetryAfterATimeoutBooksTheOrderThatArrivedInsteadOfSendingAnother() = runTest {
-        found = { assertEquals("tb1700000000000", it["origClientOrderId"]); filled }
+        found = { asked ->
+            if ("orderId" in asked) HttpStatusCode.OK to "[]" // its trades, for the fees
+            else { assertEquals("tb1700000000000", asked["origClientOrderId"]); filled }
+        }
         val t = ticket(BrokerKind.Binance)
         t.place()
         assertTrue(t.checking && "may have gone through" in t.error!!, t.error)

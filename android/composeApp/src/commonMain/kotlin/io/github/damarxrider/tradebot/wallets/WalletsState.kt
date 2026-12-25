@@ -129,7 +129,10 @@ class WalletsState(
             val sym = if (h.contract == null) b.chain.priceSymbol else h.symbol
             if (sym !in priced) priced[sym] = prices.latest(sym)
         }
-        return service.positions(balances, { priced[it] }, store.showHiddenTokens) to notes
+        val positions = service.positions(balances, { priced[it] }, store.showHiddenTokens)
+        val missing = positions.filter { it.listed && it.price == null && it.amount > 0 }.map { it.symbol }.distinct()
+        if (missing.isNotEmpty()) notes += "No price for ${missing.joinToString(", ")}: left out of the total."
+        return positions to notes
     }
 
     suspend fun refresh() {

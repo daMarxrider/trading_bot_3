@@ -60,9 +60,9 @@ class WalletUnreadTest {
         val service = WalletService(store, Runner(transport), TokenLists(transport, mem, mapOf("uniswap" to "$BASE_URL/list")) { 1000 }, urls, clock = { NOW })
 
         /** The state behind the Wallets tab, with the vetted list already in its cache. */
-        suspend fun state(): WalletsState {
+        suspend fun state(market: MarketData = FlatMarket): WalletsState {
             read()
-            return WalletsState(FlatMarket, mem, mem, fake.http, now = { 1_000_000 }, endpoints = urls, pacing = VirtualTime().pacing(retries = 0))
+            return WalletsState(market, mem, mem, fake.http, now = { 1_000_000 }, endpoints = urls, pacing = VirtualTime().pacing(retries = 0))
         }
 
         suspend fun read() = service.balances(Chain.ETH).single()
@@ -187,6 +187,22 @@ class WalletUnreadTest {
             assertTrue("WBTC" in amounts(w.read()))
         }
     }
+
+    @Test
+    fun aCoinWithoutAPriceIsNamedAsLeftOutOfTheTotal() = runTest {
+        val s = World().state(NoPrices)
+        s.refresh()
+        assertEquals(listOf("No price for ETH: left out of the total."), s.notes)
+        assertEquals(0.0, s.total)
+    }
+
+    @Test
+    fun nothingIsSaidWhenEveryCoinHasAPrice() = runTest {
+        val s = World().state()
+        s.refresh()
+        assertEquals(emptyList(), s.notes)
+        assertTrue(s.total > 0)
+    }
 }
 
 /** Every pair costs 1. */
@@ -195,4 +211,10 @@ private object FlatMarket : MarketData {
     override suspend fun quotes(symbols: List<String>): Map<String, Quote> = emptyMap()
     override suspend fun orderBook(symbol: String, levels: Int): OrderBook = error("not used")
     override suspend fun search(query: String): List<SymbolInfo> = emptyList()
+}
+
+/** No coin has a price. */
+private object NoPrices : MarketData by FlatMarket {
+    override suspend fun candles(symbol: String, timeframe: Timeframe): List<Candle> = emptyList()
+    override suspend fun history(symbol: String, timeframe: Timeframe, bars: Int): List<Candle> = emptyList()
 }

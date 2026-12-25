@@ -90,4 +90,30 @@ class LiveRowTest {
         assertFalse(overlaps(eodhd, yahoo.takeLast(3), Timeframe.D1))
         assertTrue(overlaps(yahoo, yahoo.takeLast(3), Timeframe.D1))
     }
+
+    // New York leaves summer time on Sunday 2026-11-01: bars before it are stamped 04:00 UTC, the offset is now -5 h.
+    private val november1 = friday - 40 * day
+
+    @Test
+    fun theSundayTheClocksGoBackStartsOneNewWeek() {
+        val weeks = listOf(c(november1 - 13 * day + 4 * hour), c(november1 - 6 * day + 4 * hour)) // Mondays, October 19 and 26
+        val sunday = c(november1 + 23 * hour + 30 * 60_000L, close = 2.0) // 18:30 in New York
+        val bars = foldLiveRow(weeks + sunday, 7 * day, exchangeOffset = -5 * hour, sundayOpens = true)
+        assertEquals(november1 + day + 4 * hour, bars.last().time)
+    }
+
+    @Test
+    fun theMondayAfterTheClocksWentBackIsNotDatedTuesday() {
+        val days = listOf(c(november1 - 3 * day + 4 * hour), c(november1 - 2 * day + 4 * hour)) // Thursday, Friday
+        val monday = c(november1 + day + 15 * hour, close = 2.0)
+        assertEquals(november1 + day + 4 * hour, foldLiveRow(days + monday, day, exchangeOffset = -5 * hour, sundayOpens = true).last().time)
+    }
+
+    @Test
+    fun aSundayEveningAfterAFridayHolidayIsMondaysBar() {
+        // GC=F with the Friday closed: Monday to Thursday, then Sunday 19:00 in New York
+        val days = (4 downTo 1).map { c(friday - it * day + 5 * hour) }
+        val sunday = c(friday + 3 * day, close = 2.0)
+        assertEquals(friday + 3 * day + 5 * hour, foldLiveRow(days + sunday, day, exchangeOffset = -5 * hour, sundayOpens = true).last().time)
+    }
 }
