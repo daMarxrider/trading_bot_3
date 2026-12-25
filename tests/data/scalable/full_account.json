@@ -1,0 +1,47 @@
+{
+ "rows": 385,
+ "not_executed": 23,
+ "sales": 6,
+ "realised": 1730.33585,
+ "distributions": 60,
+ "received": 564.92,
+ "cash": 32550.296673,
+ "holdings": {
+  "IE00B4L5Y983": {
+   "quantity": 206.689449,
+   "avg_cost": 86.37194391
+  },
+  "IE00B3RBWM25": {
+   "quantity": 105.544221,
+   "avg_cost": 114.51418575
+  },
+  "IE00BKM4GZ66": {
+   "quantity": 152.96293,
+   "avg_cost": 30.72639844
+  },
+  "US0378331005": {
+   "quantity": 10.114944,
+   "avg_cost": 150.44017157
+  },
+  "DE0007164600": {
+   "quantity": 8.0,
+   "avg_cost": 117.5175
+  },
+  "US1912161007": {
+   "quantity": 27.787667,
+   "avg_cost": 61.65194825
+  },
+  "DE00FAKE0010": {
+   "quantity": 4.0,
+   "avg_cost": 43.931
+  },
+  "US00FAKE0051": {
+   "quantity": 25.0,
+   "avg_cost": 43.6167
+  },
+  "US00FAKE0069": {
+   "quantity": 5.0,
+   "avg_cost": 0.0
+  }
+ }
+}

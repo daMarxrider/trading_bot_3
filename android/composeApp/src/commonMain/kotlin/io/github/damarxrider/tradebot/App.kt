@@ -148,7 +148,7 @@ fun App(
     val basket = remember(markets, store, backtest) { BasketState(markets.market, store, backtest) }
     val wallNow = remember { { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     val journal = remember(store) { JournalState(Journal(store)) }
-    val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow) }
+    val portfolio = remember(markets, store, brokerKeys, http) { PortfolioState(markets.market, store, brokerKeys, http, journal.journal, wallNow).also { p -> markets.held = p::heldSymbols } }
     val wallets = remember(markets, store, secrets, http) { io.github.damarxrider.tradebot.wallets.WalletsState(markets.market, store, secrets, http, wallNow) }
     val orders = remember(markets, brokerKeys, http) { OrderState(brokerKeys, http, markets.market, journal.journal, wallNow) }
     val importer = remember(markets, store, portfolio, journal) { ImportState(store, markets.market, portfolio, journal, http) }

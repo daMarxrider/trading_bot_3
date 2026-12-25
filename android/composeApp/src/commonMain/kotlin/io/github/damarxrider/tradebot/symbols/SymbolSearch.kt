@@ -40,10 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.PlatformBackHandler
-import io.github.damarxrider.tradebot.data.MarketData
 import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.SymbolCategory
 import io.github.damarxrider.tradebot.data.SymbolInfo
+import io.github.damarxrider.tradebot.data.withOwn
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FilterChip
@@ -61,9 +61,9 @@ private const val QUOTED_RESULTS = 15
 
 class SearchResults(val matches: List<SymbolInfo>, val loading: Boolean, val error: String?)
 
-/** Network search for [query], debounced while typing; an empty query gives no results. */
+/** The user's own symbols for [query] at once, then the network's, debounced while typing; an empty query gives no results. */
 @Composable
-fun rememberSearch(market: MarketData, query: String): SearchResults {
+fun rememberSearch(state: MarketsState, query: String): SearchResults {
     var results by remember { mutableStateOf(SearchResults(emptyList(), loading = false, error = null)) }
     LaunchedEffect(query) {
         if (query.isBlank()) {
@@ -73,12 +73,12 @@ fun rememberSearch(market: MarketData, query: String): SearchResults {
         results = SearchResults(results.matches, loading = true, error = null)
         delay(SEARCH_DEBOUNCE_MS)
         results = try {
-            SearchResults(market.search(query), loading = false, error = null)
+            SearchResults(state.market.search(query), loading = false, error = null)
         } catch (e: MarketDataException) {
             SearchResults(emptyList(), loading = false, error = e.message)
         }
     }
-    return results
+    return if (query.isBlank()) results else SearchResults(withOwn(query, state.own(), results.matches), results.loading, results.error)
 }
 
 /** Symbols to offer before anything is typed: recent ones first, then every watchlist's entries. */
@@ -107,7 +107,7 @@ private fun QuoteRows(state: MarketsState, shown: List<SymbolInfo>) {
 fun SymbolPickerSheet(state: MarketsState) {
     val colors = LocalTradebotColors.current
     var query by rememberSaveable { mutableStateOf("") }
-    val search = rememberSearch(state.market, query)
+    val search = rememberSearch(state, query)
     val shown = if (query.isBlank()) suggestions(state.watchlists) else search.matches
     QuoteRows(state, shown)
     ModalBottomSheet(
@@ -150,7 +150,7 @@ fun SymbolSearchScreen(state: MarketsState, target: SearchTarget, initialQuery: 
     val colors = LocalTradebotColors.current
     var query by rememberSaveable(target) { mutableStateOf(initialQuery) }
     var category by rememberSaveable { mutableStateOf<SymbolCategory?>(null) }
-    val search = rememberSearch(state.market, query)
+    val search = rememberSearch(state, query)
     val shown = filterCategory(if (query.isBlank()) suggestions(state.watchlists) else search.matches, category)
     QuoteRows(state, shown)
     PlatformBackHandler(enabled = true) { state.closeSearch() }

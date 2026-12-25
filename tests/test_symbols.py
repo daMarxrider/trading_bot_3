@@ -365,3 +365,49 @@ def test_a_failing_sibling_lookup_keeps_the_results():
         return [acc]
 
     assert [m.symbol for m in SymbolSearch(remote=[source]).search("EXA")] == ["EXA.DE"]
+
+
+# -- full tickers that Yahoo's search leaves out (#428) ------------------------------------------------
+def _charts(monkeypatch, **metas):
+    """Yahoo's chart metadata by ticker (``XNAS_F`` for XNAS.F); records what was asked."""
+    asked = []
+
+    def meta(symbol, timeout):
+        asked.append(symbol)
+        return metas.get(symbol.replace(".", "_"), {})
+
+    monkeypatch.setattr("tradebot.symbols._chart_meta", meta)
+    return asked
+
+
+def test_a_full_ticker_the_search_lacks_is_found_through_its_chart(monkeypatch):
+    from tradebot.symbols import SymbolMatch, SymbolSearch, yahoo_listing
+
+    _charts(monkeypatch, XNAS_F={"longName": "Xtrackers NASDAQ 100", "instrumentType": "ETF",
+                                 "fullExchangeName": "Frankfurt"})
+    found = SymbolSearch(remote=[lambda q: [], yahoo_listing]).search(" xnas.f ")
+    assert found == [SymbolMatch("XNAS.F", "Xtrackers NASDAQ 100", "Frankfurt", "ETF")]
+
+
+def test_a_ticker_without_a_chart_finds_nothing(monkeypatch):
+    from tradebot.symbols import yahoo_listing
+
+    _charts(monkeypatch)
+    assert yahoo_listing("NOPE.F") == []
+
+
+@pytest.mark.parametrize("query", ["SAP", "nasdaq 100", "BTC/USDT", "IE00BMFKG444", ""])
+def test_only_a_ticker_with_its_exchange_asks_for_a_chart(monkeypatch, query):
+    from tradebot.symbols import yahoo_listing
+
+    asked = _charts(monkeypatch)
+    assert yahoo_listing(query) == []
+    assert asked == []
+
+
+def test_a_listing_the_search_knows_is_not_shown_twice(monkeypatch):
+    from tradebot.symbols import SymbolMatch, SymbolSearch, yahoo_listing
+
+    _charts(monkeypatch, SAP_DE={"longName": "SAP SE (chart)", "instrumentType": "EQUITY"})
+    known = SymbolMatch("SAP.DE", "SAP SE", "XETRA", "stock")
+    assert SymbolSearch(remote=[lambda q: [known], yahoo_listing]).search("SAP.DE") == [known]

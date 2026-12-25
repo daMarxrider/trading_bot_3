@@ -5,14 +5,19 @@
 The fixtures are the Android CsvImportTest's (made-up rows), so both rebuilds face the same cases.
 """
 
+import importlib.util
+import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from tradebot.brokers.scalable_csv import parse_scalable
-from tradebot.ledger import Ledger, total_return
+from tradebot.dividends import distributions
+from tradebot.ledger import Ledger, ledger_events, total_return
 
-DATA = Path(__file__).parent / "data" / "scalable"
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "tests" / "data" / "scalable"
 #: the Android CsvImportTest's EXPORT and PATTERNS
 EXPORT = (DATA / "export.csv").read_text(encoding="utf-8")
 PATTERNS = (DATA / "patterns.csv").read_text(encoding="utf-8")
@@ -88,3 +93,47 @@ def test_the_portfolio_command_prints_the_total_return(tmp_path, monkeypatch):
     realised = Ledger(parse_scalable(EXPORT)).realised
     total = 3 * (500 - 468.396) + realised + 56.78
     assert "since purchase" in out.output and f"{total:+,.2f}" in out.output
+
+
+# -- a whole made-up account (scripts/fake_scalable_export.py), checked against the generator's own books ----
+FULL = (DATA / "full_account.csv").read_text(encoding="utf-8")
+BOOKS = json.loads((DATA / "full_account.json").read_text(encoding="utf-8"))
+
+
+def test_a_whole_account_arrives_at_the_simulated_holdings_and_costs():
+    held = {h.isin: (h.quantity, h.avg_cost) for h in Ledger(parse_scalable(FULL)).holdings}
+    assert held == {isin: (pytest.approx(b["quantity"], abs=1e-9), pytest.approx(b["avg_cost"], abs=1e-6))
+                    for isin, b in BOOKS["holdings"].items()}
+
+
+def test_a_whole_account_arrives_at_the_simulated_gains_dividends_and_cash():
+    rows = parse_scalable(FULL)
+    ledger, paid = Ledger(rows), distributions(rows)
+    assert (len(ledger.realisations), ledger.realised) == (BOOKS["sales"], pytest.approx(BOOKS["realised"]))
+    assert (len(paid), sum(d.paid for d in paid)) == (BOOKS["distributions"], pytest.approx(BOOKS["received"]))
+    assert sum(e.cash for e in ledger_events(rows)) == pytest.approx(BOOKS["cash"])
+
+
+def test_cancelled_orders_of_a_whole_account_change_nothing():
+    rows = parse_scalable(FULL)
+    executed = [r for r in rows if r.executed]
+    assert (len(rows), len(rows) - len(executed)) == (BOOKS["rows"], BOOKS["not_executed"])
+    assert Ledger(executed).holdings == Ledger(rows).holdings
+
+
+def test_a_missing_sale_is_noticed():
+    lines = FULL.splitlines(keepends=True)
+    without = [line for line in lines if not (";Sell;" in line and "Coca-Cola" in line)]
+    assert len(without) == len(lines) - 1
+    assert Ledger(parse_scalable("".join(without))).realised != pytest.approx(BOOKS["realised"])
+
+
+def test_the_generator_writes_the_files_in_the_repository(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("fake_scalable_export", ROOT / "scripts/fake_scalable_export.py")
+    fake = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, fake)
+    spec.loader.exec_module(fake)
+    text, expected = fake.Account().run()
+    for folder in fake.TARGETS:
+        assert (folder / "full_account.csv").read_text(encoding="utf-8") == text
+        assert json.loads((folder / "full_account.json").read_text(encoding="utf-8")) == expected

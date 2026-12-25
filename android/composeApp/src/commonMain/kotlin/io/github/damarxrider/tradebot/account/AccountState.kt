@@ -103,6 +103,9 @@ class PortfolioState(
     var snapshots by mutableStateOf<Map<String, io.github.damarxrider.tradebot.data.Snapshot>>(emptyMap())
         private set
 
+    /** What the portfolio holds, for the symbol search. */
+    fun heldSymbols(): List<io.github.damarxrider.tradebot.data.SymbolInfo> = summary?.holdings.orEmpty().filter { it.symbol !in STABLECOINS }.map { holdingInfo(it) }
+
     /** The companies inside the funds (#421), of the [summary] it was made for; null before the X-ray tab asked. */
     var xray by mutableStateOf<XRay?>(null)
         private set
@@ -539,6 +542,9 @@ class PortfolioState(
         const val KEY_LEDGER = "portfolio.ledger.scalable"
 
         /** Holdings named as the journal does: stocks bare, crypto "BTC/USDT". */
+        fun holdingInfo(h: Holding): io.github.damarxrider.tradebot.data.SymbolInfo = io.github.damarxrider.tradebot.data.SymbolInfo(holdingSymbol(h))
+            .let { if (h.kind == "etf") it.copy(category = io.github.damarxrider.tradebot.data.SymbolCategory.Etfs) else it }
+
         fun holdingSymbol(h: Holding): String = if (h.assetClass == AssetClass.Crypto && '/' !in h.symbol) "${h.symbol}/USDT" else h.symbol
     }
 }

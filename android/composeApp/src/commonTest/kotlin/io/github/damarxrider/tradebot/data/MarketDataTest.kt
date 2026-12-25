@@ -281,6 +281,46 @@ class PublicMarketDataTest {
         assertEquals(listOf("SOL/USDT"), market(api).search("sol").map { it.symbol })
     }
 
+    private val noPairs = "ticker/price" to (HttpStatusCode.OK to "[]")
+    private val nothing = "search" to (HttpStatusCode.OK to """{"quotes":[]}""")
+    private val frankfurt = "chart/XNAS.F" to
+        (HttpStatusCode.OK to """{"chart":{"result":[{"meta":{"symbol":"XNAS.F","longName":"Xtrackers NASDAQ 100","fullExchangeName":"Frankfurt","instrumentType":"ETF"}}]}}""")
+
+    @Test
+    fun aFullTickerTheSearchLacksIsFoundThroughItsChart() = runTest {
+        val found = market(FakeApi(noPairs, nothing, frankfurt)).search(" xnas.f ")
+        assertEquals(listOf("XNAS.F" to SymbolCategory.Etfs), found.map { it.symbol to it.category })
+        assertEquals("Xtrackers NASDAQ 100" to "Frankfurt", found.single().name to found.single().exchange)
+    }
+
+    @Test
+    fun aTickerWithoutAChartFindsNothing() = runTest {
+        assertEquals(emptyList(), market(FakeApi(noPairs, nothing)).search("NOPE.F"))
+    }
+
+    @Test
+    fun noChartIsAskedWhenTheSearchKnowsTheTickerOrItHasNoExchange() = runTest {
+        val known = "search" to (HttpStatusCode.OK to """{"quotes":[{"symbol":"SAP.DE","shortname":"SAP SE","quoteType":"EQUITY"}]}""")
+        val api = FakeApi(noPairs, known)
+        assertEquals(listOf("SAP.DE"), market(api).search("SAP.DE").map { it.symbol })
+        market(api).search("SAP")
+        assertEquals(0, api.paths().count { "chart" in it })
+    }
+
+    @Test
+    fun ownSymbolsComeFirstAndKeepWhatTheSearchSays() {
+        val own = listOf(SymbolInfo("XNAS.F", "Xtrackers NASDAQ 100"), SymbolInfo("XNAS.DE"), SymbolInfo("KO", "Coca-Cola"))
+        val found = listOf(SymbolInfo("XNAS.L", "Xtrackers", "LSE"), SymbolInfo("XNAS.DE", "Xtr NASDAQ", "GER"))
+        assertEquals(listOf("XNAS.F", "XNAS.DE", "XNAS.L"), withOwn("xnas", own, found).map { it.symbol })
+        assertEquals("GER", withOwn("xnas", own, found)[1].exchange)
+        assertEquals(listOf("XNAS.F"), withOwn("nasdaq 100", own, emptyList()).map { it.symbol })
+    }
+
+    @Test
+    fun ownSymbolsThatDoNotMatchStayOut() {
+        assertEquals(emptyList(), withOwn("tesla", listOf(SymbolInfo("KO", "Coca-Cola")), emptyList()))
+    }
+
     @Test
     fun pairListIsFetchedOnceForSeveralSearches() = runTest {
         val api = FakeApi("ticker/price" to (HttpStatusCode.OK to """[{"symbol":"SOLUSDT"}]"""), "search" to (HttpStatusCode.OK to """{"quotes":[]}"""))
