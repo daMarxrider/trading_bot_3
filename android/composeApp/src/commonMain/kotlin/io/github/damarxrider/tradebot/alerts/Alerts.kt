@@ -131,10 +131,22 @@ fun problem(a: Alert): String? {
     }
 }
 
+/** The number of the [timeframe] candle holding [time] (UTC): weeks from Monday (#419; day 0 was a Thursday), the rest from the epoch. */
+private fun period(time: Long, timeframe: Timeframe): Long =
+    if (timeframe == Timeframe.W1) (time.floorDiv(Timeframe.D1.millis) + 3).floorDiv(7L) else time.floorDiv(timeframe.millis)
+
+/**
+ * Whether [candle] has closed at [now]. A week is stamped with its exchange's Monday midnight, up to 12 hours off the UTC one: it
+ * goes by the calendar week, or New York's would seem open until 05:00 on Monday, after the check that waits for its close.
+ */
+private fun closed(candle: Candle, timeframe: Timeframe, now: Long): Boolean =
+    if (timeframe == Timeframe.W1) period(candle.time + Timeframe.D1.millis / 2, timeframe) < period(now, timeframe)
+    else candle.time + timeframe.millis <= now
+
 /** Due at [now] (ms): enabled, and [Alert.every] minutes since the last run, or a new candle has closed. */
 fun isDue(a: Alert, now: Long): Boolean {
     if (!a.enabled) return false
-    val every = a.every ?: return a.lastRun == 0L || now / a.timeframe.millis > a.lastRun / a.timeframe.millis
+    val every = a.every ?: return a.lastRun == 0L || period(now, a.timeframe) > period(a.lastRun, a.timeframe)
     return now - a.lastRun >= every * 60_000L
 }
 
@@ -142,7 +154,7 @@ fun isDue(a: Alert, now: Long): Boolean {
 private fun indicatorHit(a: Alert, symbol: String, candles: List<Candle>, now: Long): Boolean {
     require(candles.isNotEmpty()) { "No data for $symbol" }
     val out = Indicators[a.indicatorId].compute(toOhlc(candles), a.params)
-    val at = candles.indexOfLast { it.time + a.timeframe.millis <= now }
+    val at = candles.indexOfLast { closed(it, a.timeframe, now) }
     require(at >= 0) { "No closed ${a.timeframe.label} candle yet for $symbol" }
     return when {
         a.signal != null -> out[a.signal]?.getOrNull(at) == 1.0

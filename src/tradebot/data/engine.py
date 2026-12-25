@@ -28,7 +28,9 @@ a wrong mapping) is logged and listed in ``df.attrs["disagree"]`` rather than st
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from collections import OrderedDict
 from typing import NamedTuple
 
 import pandas as pd
@@ -51,6 +53,8 @@ log = logging.getLogger(__name__)
 MAX_BAR_ROUNDS = 6  #: widening steps for a ``bars=N`` request before settling for what exists
 ADJUSTED = 0.005  #: a re-fetched complete candle differing from the cached one by more: history was adjusted
 FRESH_FOR = 60.0  #: seconds a series counts as just refreshed, so its last candles aren't fetched again
+MEMORY_CANDLES = 4_000_000  #: candles held in memory at most (about 190 MB); the longest unused go first
+MEMORY_FRAMES = 1000  #: and frames, which cost a few kB each whatever their length
 OVERLAP = 3  #: candles asked for beyond a gap where another provider's candles begin, to compare the two
 DISAGREE = 0.02  #: median relative difference of the overlapping closes above which two sources disagree
 
@@ -68,6 +72,38 @@ def default_providers() -> list[BaseDataProvider]:
     return providers
 
 
+class _Memory:
+    """The candles of the latest requests, up to :data:`MEMORY_CANDLES` and :data:`MEMORY_FRAMES` (#419), and always
+    the newest request's, however long. Shared by the worker threads of a scan."""
+
+    def __init__(self):
+        self._frames: OrderedDict[tuple, pd.DataFrame] = OrderedDict()
+        self._candles = 0
+        self._lock = threading.Lock()
+
+    def __len__(self) -> int:
+        return len(self._frames)
+
+    def get(self, key: tuple) -> pd.DataFrame | None:
+        with self._lock:
+            if key in self._frames:
+                self._frames.move_to_end(key)
+            return self._frames.get(key)
+
+    def put(self, key: tuple, df: pd.DataFrame) -> None:
+        with self._lock:
+            old = self._frames.pop(key, None)
+            self._frames[key] = df
+            self._candles += len(df) - (0 if old is None else len(old))
+            while len(self._frames) > 1 and (self._candles > MEMORY_CANDLES or len(self._frames) > MEMORY_FRAMES):
+                self._candles -= len(self._frames.popitem(last=False)[1])
+
+    def clear(self) -> None:
+        with self._lock:
+            self._frames.clear()
+            self._candles = 0
+
+
 class MarketDataEngine:
     def __init__(self, providers: list[BaseDataProvider] | None = None, cache: bool = True,
                  disk: DiskCache | bool | None = True, currency_lookup=yahoo_currency):
@@ -77,9 +113,10 @@ class MarketDataEngine:
         #: oldest FX candle (a timedelta) allowed for an intraday bar of a cross-currency pair; None: 2 timeframes
         self.max_fx_age: pd.Timedelta | None = None
         self.providers = providers if providers is not None else default_providers()
-        self._cache: dict[tuple, pd.DataFrame] | None = {} if cache else None
+        self._cache = _Memory() if cache else None
         self.disk = DiskCache.from_config() if disk is True else (disk or None)
-        self._refreshed: dict[tuple[str, str], float] = {}  # series -> when its newest candles were fetched
+        #: series -> when its newest candles were fetched: the monotonic clock, and the candle forming then
+        self._refreshed: dict[tuple[str, str], tuple[float, pd.Timestamp]] = {}
         self._market = None
 
     @property
@@ -143,20 +180,29 @@ class MarketDataEngine:
             spread.attrs["sources"] = list(dict.fromkeys(a.attrs.get("sources", []) + b.attrs.get("sources", [])))
             spread.attrs["disagree"] = a.attrs.get("disagree", []) + b.attrs.get("disagree", [])
             return spread
-        step = to_timedelta(timeframe)
+        # "the last N candles" up to now start at another instant each time: no later request has their key, so
+        # keeping them would only fill the memory (#419)
+        keep = start is not None or end is not None
         end = _utc(end) if end is not None else pd.Timestamp.now(tz="UTC")
         asset_class = asset_class or guess_asset_class(symbol)
         if start is None:
-            return self._last_bars(symbol, timeframe, bars or 500, end, asset_class)
-        start = _utc(start)
+            return self._last_bars(symbol, timeframe, bars or 500, end, asset_class, keep)
+        return self._range(symbol, timeframe, _utc(start), end, asset_class, keep)
+
+    def _range(self, symbol, timeframe, start, end, asset_class, keep: bool) -> pd.DataFrame:
+        """The candles of ``[start, end)``; ``keep``: hold them in memory for the next request of the same range."""
+        step = to_timedelta(timeframe)
         key = (symbol, timeframe, start, end.floor(step))
-        if self._cache is not None and key in self._cache:
-            return self._cache[key]
+        if self._cache is not None and (held := self._cache.get(key)) is not None:
+            return held
 
         stored = self.disk.load(symbol, timeframe) if self.disk else None
         cached, listed = stored if stored is not None else (None, None)
         cached_origin = self.disk.origin(symbol, timeframe, cached) if cached is not None else None
-        fresh = time.monotonic() - self._refreshed.get((symbol, timeframe), -FRESH_FOR) < FRESH_FOR
+        # just fetched, and no candle closed since: the one forming then has its last price only now (#419)
+        forming = pd.Timestamp.now(tz="UTC").floor(step)
+        at, in_candle = self._refreshed.get((symbol, timeframe), (-FRESH_FOR, None))
+        fresh = time.monotonic() - at < FRESH_FOR and in_candle == forming
         fetch = self._fetch(symbol, timeframe, asset_class, start, end, step, cached, cached_origin, listed, fresh)
         result, errors, fetched = fetch.candles, fetch.errors, fetch.fetched
         if cached is not None and _adjusted(cached, result):
@@ -174,14 +220,14 @@ class MarketDataEngine:
         if self.disk is not None and fetched:
             self._store(symbol, timeframe, result, origin, cached, cached_origin, listed, start, step, errors)
             if not errors and end - result.index[-1] <= _slack(step):
-                self._refreshed[symbol, timeframe] = time.monotonic()
+                self._refreshed[symbol, timeframe] = time.monotonic(), forming
         result = result.copy()
         if errors and cached is not None:
             result.attrs["offline"] = True
         result.attrs["sources"] = _sources(origin, result.index)
         result.attrs["disagree"] = fetch.disagree
-        if self._cache is not None and not errors:
-            self._cache[key] = result
+        if self._cache is not None and keep and not errors:
+            self._cache.put(key, result)
         return result
 
     def pair_legs(self, legs, timeframe="1d", start=None, end=None, asset_class=None, bars=None):
@@ -305,14 +351,14 @@ class MarketDataEngine:
             listed = result.index[0] if listed is None else min(listed, result.index[0])
         self.disk.save(symbol, timeframe, series, listed, origin=origin)
 
-    def _last_bars(self, symbol, timeframe, bars, end, asset_class) -> pd.DataFrame:
+    def _last_bars(self, symbol, timeframe, bars, end, asset_class, keep: bool) -> pd.DataFrame:
         step = to_timedelta(timeframe)
         span = bars * step  # exact for 24/7 markets, too short for everything else
         best: pd.DataFrame | None = None
         error: DataUnavailable | None = None
         for _ in range(MAX_BAR_ROUNDS):
             try:
-                df = self.get_ohlc(symbol, timeframe, start=end - span, end=end, asset_class=asset_class)
+                df = self._range(symbol, timeframe, end - span, end, asset_class, keep)
             except DataUnavailable as exc:  # e.g. only a weekend in range: look further back
                 if best is not None:
                     break  # a wider range found less than a narrower one: past the provider's history
@@ -331,7 +377,11 @@ class MarketDataEngine:
         return best
 
     def latest_price(self, symbol: str) -> float:
-        return float(self.get_ohlc(symbol, "1d", start=pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=10))["close"].iloc[-1])
+        now = pd.Timestamp.now(tz="UTC")
+        if split_pair(symbol) is not None:
+            return float(self.get_ohlc(symbol, "1d", start=now - pd.Timedelta(days=10))["close"].iloc[-1])
+        df = self._range(symbol, "1d", now - pd.Timedelta(days=10), now, guess_asset_class(symbol), keep=False)
+        return float(df["close"].iloc[-1])
 
 
 class _Fetched(NamedTuple):
