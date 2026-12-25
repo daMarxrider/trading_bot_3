@@ -143,6 +143,7 @@ tradebot bots limits --max-total-exposure 1500 --max-open-positions 3
 tradebot bots run                   # every enabled bot until Ctrl+C (--live: also the live ones)
 tradebot bots list                  # state, position, P&L and last event of each bot
 tradebot bots stop eth-trend        # the process running it stops it (--all: every bot)
+tradebot bots checked eth-trend --position 0.02   # after an order whose outcome is unknown: what it really holds
 tradebot bots disable eth-trend     # left out of `bots run`; tradebot bots enable takes it back
 tradebot bots enable eth-trend
 tradebot bots remove eth-trend

@@ -667,6 +667,17 @@ Arguments: `NAMES` (optional)
 |---|---|---|
 | `--all` |  | Stop every bot |
 
+## `tradebot bots checked`
+
+After an order whose outcome the bot couldn't tell: you looked at the account, this is what it holds.
+
+Arguments: `NAME`
+
+| Option | Default | Description |
+|---|---|---|
+| `--position` |  | How much the bot holds now, in coins (0: nothing) |
+| `--entry` |  | The price it was bought at (default: the saved one) |
+
 ## `tradebot paper`
 
 The simulated paper trading account.
