@@ -1756,6 +1756,23 @@ def bots_stop(
     console.print(f"stop requested: {', '.join(targets)}")
 
 
+@bots_app.command("checked")
+def bots_checked(
+    name: Annotated[str, typer.Argument(help="The bot that halted", autocompletion=complete.bot_names)],
+    position: Annotated[float, typer.Option(help="How much the bot holds now, in coins (0: nothing)")],
+    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one)")] = None,
+):
+    """After an order whose outcome the bot couldn't tell: you looked at the account, this is what it holds."""
+    from tradebot.live.manager import BotManager
+
+    try:
+        BotManager(_load_bots()).checked(name, position, entry)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"{name} holds {position:g}; it can be started again")
+
+
 
 paper_app = typer.Typer(help="The simulated paper trading account.", no_args_is_help=True)
 app.add_typer(paper_app, name="paper")

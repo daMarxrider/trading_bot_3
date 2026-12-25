@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -140,6 +140,11 @@ class RiskGuard:
             except Exception:
                 log.exception("risk trigger hook failed")
         return ev
+
+    def resume_day(self, day: date, start: float) -> None:
+        """Go on with ``day`` after a restart: its loss counts from ``start``, the profit it began with (#425)."""
+        if math.isfinite(start):
+            self._day, self._day_start_pnl = day, start
 
     def resume(self) -> None:
         self.halted, self.cooldown_until, self.losses_in_row = None, None, 0

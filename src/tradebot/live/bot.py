@@ -42,6 +42,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
+from tradebot.live.orders import ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -87,6 +88,10 @@ class TradingBot:
     realized: float = 0.0  #: profit of the closed trades since start (quote currency, before fees)
     last_price: float = 0.0  #: the last closed candle's close
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
+    pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
+    before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it
+    fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
+    poll_seconds: float = 1.0
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
 
     def _risk_trigger(self, e: RiskEvent) -> None:
@@ -132,15 +137,55 @@ class TradingBot:
             log.exception("journal write failed for %s", self.symbol)
 
     def _order(self, event: BotEvent, side: Side) -> bool:
-        """Send the order of ``event`` (nothing in a dry run). False when the bot was stopped: nothing went out."""
+        """Send the order of ``event`` (nothing in a dry run); ``event.amount`` is then what filled. False when nothing
+        was bought or sold: the bot was stopped, nothing filled, or (:attr:`pending`) nobody knows."""
         self.ordering = True  # before the check, so whoever sets ``stopped`` sees either no order or this flag
         if self.stopped:
             self.ordering = False
             event.action, event.amount, event.note = "hold", 0.0, "stopped before the order was sent"
             return False
-        if not self.dry_run:
+        if self.dry_run:
+            return True
+        if self.mode != "live":  # the paper account fills at once, here
             event.order = self.broker.place_order(self.symbol, side, event.amount)
+            return True
+        return self._live_order(event, side)
+
+    def _live_order(self, event: BotEvent, side: Side) -> bool:
+        what = f"{side.value} {event.amount:.8g} {self.symbol}"
+        self.pending = f"{what} was sent at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC and may have gone through"
+        if self.before_order:
+            self.before_order()
+        try:
+            order = self.broker.place_order(self.symbol, side, event.amount)
+        except Exception as exc:
+            if ambiguous(exc):
+                return self._unknown(event, exc)
+            self.pending = ""  # refused: nothing was placed
+            raise
+        try:
+            event.order, filled = settle(self.broker, order, event.amount, self.fill_timeout, self.poll_seconds)
+        except Exception as exc:
+            self.pending = f"{what} was accepted as order {order.id}, but not how much of it filled"
+            return self._unknown(event, exc)
+        self.pending = ""
+        if filled <= 0:
+            event.action, event.amount, event.note = "hold", 0.0, f"order {order.id} was cancelled; nothing filled"
+            return False
+        if filled < event.order.amount * (1 - 1e-6):
+            event.note = f"{event.note}, " if event.note else ""
+            event.note += f"{filled:.6g} of {event.order.amount:.6g} filled"
+            event.amount = filled
+        elif side is Side.BUY:
+            event.amount = filled
         return True
+
+    def _unknown(self, event: BotEvent, exc: Exception) -> bool:
+        log.critical("%s: %s (%r); no more orders until it is checked", self.symbol, self.pending, exc)
+        notify.notify("error", f"Check your account: {self.symbol}",
+                      f"{self.pending}. The bot places no more orders until you have checked.")
+        event.action, event.amount, event.note = "hold", 0.0, f"halted: {self.pending}; check the account"
+        return False
 
     def _sell(self, event: BotEvent, target: float = 0.0) -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
@@ -154,7 +199,10 @@ class TradingBot:
         if not self._order(event, Side.SELL):
             return
         fill = (event.order.price if event.order else None) or event.price
-        if target <= 1e-9:
+        if event.order and event.amount < event.order.amount * (1 - 1e-6):
+            left = self.holding - event.amount  # partly filled: the next step sells the rest
+            self.holding, self.fraction = left, fraction * left / self.holding
+        elif target <= 1e-9:
             self.holding, self.fraction = 0.0, 0.0
         else:
             self.holding, self.fraction = self.holding - event.amount, target
@@ -177,7 +225,9 @@ class TradingBot:
         fraction = self.fraction if self.fraction > 0 else 1.0
         halted = self.guard.check(self.holding * (price - self.entry_price) if self.holding > 0 else 0.0) \
             if self.guard else None
-        if halted:
+        if self.pending:
+            event.note = f"halted: {self.pending}; check the account"
+        elif halted:
             event.note = f"halted: {halted.message}"
             if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
                 self._sell(event)
@@ -225,7 +275,7 @@ class TradingBot:
 
         ``low``/``high``: the extremes of the candle so far (from the stream's forming candle), so a level the
         price went through between two updates counts too. Returns the event when the bot sold, else None."""
-        if self.holding <= 0 or self.stopped or not math.isfinite(price):  # a broken tick: never trade on it, wait for the next
+        if self.holding <= 0 or self.stopped or self.pending or not math.isfinite(price):  # a broken tick: never trade on it, wait for the next
             return None
         low = price if low is None else min(low, price)
         high = price if high is None else max(high, price)
@@ -237,9 +287,7 @@ class TradingBot:
                     return None
                 event.target = 0.0
                 self._sell(event)
-                event.note = f"halted inside the candle: {halted.message}"
-                self.levels = None
-                return self._finish(event)
+                return self._sold(event, f"halted inside the candle: {halted.message}")
         lv = self.levels
         if not lv:
             return None
@@ -247,9 +295,7 @@ class TradingBot:
         if stop is not None and low <= stop:
             event.target = 0.0
             self._sell(event)
-            event.note = f"stop {stop:.6g} reached inside the candle"
-            self.levels = None
-            return self._finish(event)
+            return self._sold(event, f"stop {stop:.6g} reached inside the candle")
         hit = [(level, size) for level, size in lv.get("take_profits", []) if high >= level]
         if not hit:
             return None
@@ -258,9 +304,15 @@ class TradingBot:
         target = max(fraction - sum(size for _, size in hit), 0.0)
         event.target = target
         self._sell(event, target)
-        event.note = f"take-profit {max(level for level, _ in hit):.6g} reached inside the candle" + (
-            f", {event.note}" if event.note else "")
-        if target <= 1e-9:
+        return self._sold(event, f"take-profit {max(level for level, _ in hit):.6g} reached inside the candle")
+
+    def _sold(self, event: BotEvent, reason: str) -> BotEvent:
+        """The end of a sale inside the candle; with coins left (part or nothing filled) the exits stay on."""
+        if event.action != "sell":
+            event.note = f"{event.note} ({reason})"
+        else:
+            event.note = f"{reason}, {event.note}" if event.note else reason
+        if self.holding <= 0:
             self.levels = None
         return self._finish(event)
 

@@ -9,6 +9,7 @@ import io.github.damarxrider.tradebot.brokers.BrokerClient
 import io.github.damarxrider.tradebot.brokers.BrokerException
 import io.github.damarxrider.tradebot.brokers.BrokerKeys
 import io.github.damarxrider.tradebot.brokers.BrokerKind
+import io.github.damarxrider.tradebot.brokers.Credentials
 import io.github.damarxrider.tradebot.brokers.MarketRules
 import io.github.damarxrider.tradebot.brokers.PlacedOrder
 import io.github.damarxrider.tradebot.brokers.needsPrice
@@ -568,6 +569,19 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
     var placed by mutableStateOf<PlacedOrder?>(null)
         private set
 
+    /** An order the exchange didn't answer to: it may have gone through, so nothing else is sent before it is looked up (#425). */
+    private class Unanswered(
+        val creds: Credentials, val rules: MarketRules, val side: String, val type: String, val amount: Double, val price: Double?,
+        val last: Double?, val clientId: String, val at: Long,
+    )
+
+    private var unanswered by mutableStateOf<Unanswered?>(null)
+
+    /** Whether the next tap looks an unanswered order up instead of placing one. */
+    val checking: Boolean get() = unanswered != null
+
+    private fun Unanswered.note() = "${creds.kind.title} didn't answer: the order to $side ${rules.symbol} may have gone through. Check it before you send another."
+
     /** What [rules] and [lastPrice] belong to; the ticket may already show another pair. */
     private var prepared: Pair<BrokerKind, String>? = null
     private var preparing = 0
@@ -591,7 +605,7 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
         this.side = side
         amountText = ""
         priceText = ""
-        error = null
+        error = unanswered?.note()
         placed = null
         clearMarket()
         open = true
@@ -603,7 +617,7 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
         clearMarket()
         val kind = broker ?: return
         val pair = symbol
-        error = null
+        error = unanswered?.note()
         try {
             val loaded = BrokerClient(http, keys.credentials(kind) ?: return, now).rules(pair)
             if (run != preparing) return
@@ -635,27 +649,75 @@ class OrderState(private val keys: BrokerKeys, private val http: HttpClient, pri
 
     /** Sends the order (after the user confirmed it) and records the fill in the journal. */
     suspend fun place() {
+        unanswered?.let { return lookUp(it) }
         val kind = broker ?: return
         val r = rules ?: return
         val (amount, price) = check() ?: return
-        val (symbol, side, last) = Triple(symbol, side, lastPrice) // the ticket may change while the order is out
+        val (side, last) = side to lastPrice // the ticket may change while the order is out
         placing = true
+        var sent: Unanswered? = null
         try {
             val creds = keys.credentials(kind) ?: throw BrokerException("The ${kind.title} keys are gone; add them in Settings.")
-            val o = BrokerClient(http, creds, now).placeOrder(r, side, type, amount, price, last ?: price ?: 0.0, "tb${now()}")
-            placed = o
-            // as the desktop's Journal.record_order: the filled amount, or the ordered one while it is still open
-            journal.record(
-                symbol, side, if (o.filled > 0) o.filled else o.amount, o.averagePrice ?: price ?: last ?: 0.0, now(), fee = o.fee,
-                mode = if (creds.testnet) "paper" else "live", broker = kind.id, orderId = o.id, status = o.status, tags = "manual",
-            )
-            onRecorded()
+            val at = now()
+            sent = Unanswered(creds, r, side, type, amount, price, last, "tb$at", at)
+            unanswered = sent // until an answer comes; a cancelled request may have arrived too
+            val o = BrokerClient(http, creds, now).placeOrder(r, side, type, amount, price, last ?: price ?: 0.0, sent.clientId)
+            unanswered = null
+            book(sent, o)
         } catch (e: CancellationException) {
             throw e
         } catch (e: BrokerException) {
-            error = e.message
+            if (!e.unsure) unanswered = null
+            error = if (e.unsure && sent != null) "${e.message}\n${sent.note()}" else e.message
         } finally {
             placing = false
         }
+    }
+
+    private fun book(s: Unanswered, o: PlacedOrder) {
+        placed = o
+        // as the desktop's Journal.record_order: the filled amount, or the ordered one while it is still open
+        journal.record(
+            s.rules.symbol, s.side, if (o.filled > 0) o.filled else o.amount, o.averagePrice ?: s.price ?: s.last ?: 0.0, s.at, fee = o.fee,
+            mode = if (s.creds.testnet) "paper" else "live", broker = s.creds.kind.id, orderId = o.id, status = o.status, tags = "manual",
+        )
+        onRecorded()
+    }
+
+    /** Asks the exchange what became of [s]: booked when it is there, forgotten when it surely isn't. */
+    private suspend fun lookUp(s: Unanswered) {
+        placing = true
+        val name = s.creds.kind.title
+        try {
+            val o = BrokerClient(http, s.creds, now).findOrder(s.rules, s.clientId, s.at, s.amount, s.price)
+            when {
+                o != null && o.filled <= 0 && o.status in DEAD -> {
+                    unanswered = null
+                    error = "$name has the order, but it ended without buying or selling anything. You can send it again."
+                }
+                o != null -> {
+                    unanswered = null
+                    error = null
+                    book(s, o)
+                }
+                now() - s.at < ARRIVAL_MS -> error = "$name doesn't have the order yet, but it may still arrive. Check again in half a minute."
+                else -> {
+                    unanswered = null
+                    error = "$name never got the order, so nothing was bought or sold. You can send it again."
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: BrokerException) {
+            error = "${e.message}\n${s.note()}"
+        } finally {
+            placing = false
+        }
+    }
+
+    private companion object {
+        /** The exchanges refuse a request older than this (Pionex: 20 s), so an order not there by then never comes. */
+        const val ARRIVAL_MS = 30_000L
+        val DEAD = setOf("canceled", "cancelled", "rejected", "expired", "expired_in_match", "closed")
     }
 }

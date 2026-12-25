@@ -51,9 +51,10 @@ from tradebot.analysis.pairs import kalman_pair, rolling_pair
 from tradebot.analysis.reversion import check_filter, reversion
 from tradebot.backtest.pairs import next_side
 from tradebot.brokers.base import BaseBroker
-from tradebot.core.models import Order, OrderStatus, Side
+from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
+from tradebot.live.orders import ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
 
 log = logging.getLogger(__name__)
@@ -129,17 +130,6 @@ def describe_pending(s: dict) -> str:
         for o in p.get("orders", [])) or "none"
     problem = f": {p['problem']}" if p.get("problem") else ""
     return f"the trade '{p.get('action')}' started {p.get('started')} did not finish{problem}. Orders: {orders}"
-
-
-def _ambiguous(exc: BaseException) -> bool:
-    """A failure after which the order may still have reached the exchange (timeouts, lost connections)."""
-    if isinstance(exc, (TimeoutError, ConnectionError)):
-        return True
-    try:
-        import ccxt
-    except ImportError:
-        return False
-    return isinstance(exc, ccxt.NetworkError)
 
 
 @dataclass
@@ -281,29 +271,7 @@ class PairBot:
     # --- orders ------------------------------------------------------------------------------------------
     def _fill(self, order: Order, requested: float) -> float:
         """How much of ``order`` filled: waits for an open order, cancels the rest after ``fill_timeout``."""
-        o, known = order, True
-        deadline = time.monotonic() + self.fill_timeout
-        while o.status is OrderStatus.OPEN and known:
-            if time.monotonic() >= deadline:
-                log.warning("%s: order %s (%s) still open after %ss; cancelling the rest", self.name, o.id,
-                            o.symbol, self.fill_timeout)
-                try:
-                    self.broker.cancel_order(o.id, o.symbol)
-                except Exception as exc:
-                    log.warning("%s: cancelling %s failed (%s)", self.name, o.id, exc)
-                o = self.broker.get_order(o.id, o.symbol) or o
-                if o.status is OrderStatus.OPEN:
-                    raise PairStateError(f"order {o.id} ({o.symbol}) is still open and couldn't be cancelled")
-                break
-            if self.poll_seconds:
-                time.sleep(self.poll_seconds)
-            got = self.broker.get_order(o.id, o.symbol)
-            known, o = got is not None, got or o
-        if not known:  # still open and the broker can't tell how much filled: no guessing with real money
-            raise PairStateError(f"order {o.id} ({o.symbol}) is open and the broker can't look it up")
-        if o.status in (OrderStatus.CLOSED, OrderStatus.PENDING_MANUAL):
-            return o.filled if o.filled > 0 else (o.amount or requested)
-        return o.filled  # cancelled (or the rest cancelled): what filled
+        return settle(self.broker, order, requested, self.fill_timeout, self.poll_seconds)[1]
 
     def _journal(self, order: Order, note: str) -> None:
         if self.journal:
@@ -320,7 +288,7 @@ class PairBot:
         try:
             order = self.broker.place_order(symbol, side, amount)
         except Exception as exc:
-            if _ambiguous(exc):
+            if ambiguous(exc):
                 raise self._halt(pending, f"{side.value} {amount:.8g} {symbol} failed with {exc!r}; "
                                           "the order may have gone through") from exc
             rec["filled"], rec["error"] = 0.0, str(exc)
