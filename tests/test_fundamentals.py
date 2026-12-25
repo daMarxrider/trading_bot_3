@@ -272,3 +272,56 @@ def test_cached_dividends_come_from_the_snapshot_without_asking_yahoo(monkeypatc
     with pytest.raises(RuntimeError):
         cached_dividends("BAD")
 
+
+
+# trimmed answers of 2026-12-25: dividendRate is in the listing's main unit, the trailing rate in the accounts' currency
+SUBUNIT_INFO = {
+    "ULVR.L": {"currency": "GBp", "financialCurrency": "EUR", "currentPrice": 5111.0, "dividendRate": 1.56,
+               "trailingAnnualDividendRate": 1.886, "trailingAnnualDividendYield": 0.0003679282},
+    "SHEL.L": {"currency": "GBp", "financialCurrency": "USD", "currentPrice": 3836.0, "dividendRate": 1.2,
+               "trailingAnnualDividendRate": 1.544, "trailingAnnualDividendYield": 0.00040402985},
+    "NPN.JO": {"currency": "ZAc", "financialCurrency": "USD", "currentPrice": 73551.0, "dividendRate": 6.48,
+               "trailingAnnualDividendRate": 0.0, "trailingAnnualDividendYield": 0.0},
+    "POLI.TA": {"currency": "ILA", "financialCurrency": "ILS", "currentPrice": 7580.0, "dividendRate": 2.9,
+                "trailingAnnualDividendRate": 2.89, "trailingAnnualDividendYield": 0.00038528198},
+}
+
+
+@pytest.mark.parametrize("symbol, rate, dividend_yield", [
+    ("ULVR.L", 156.0, 0.0305), ("SHEL.L", 120.0, 0.0313), ("NPN.JO", 648.0, 0.0088), ("POLI.TA", 290.0, 0.0383)])
+def test_a_dividend_rate_is_in_the_subunit_the_price_is_in(symbol, rate, dividend_yield):
+    f = fund.parse_info(SUBUNIT_INFO[symbol])
+    assert f.dividend_rate == pytest.approx(rate)
+    assert f.dividend_yield == pytest.approx(dividend_yield, abs=5e-5)
+
+
+def test_the_trailing_rate_stands_in_only_in_the_listings_own_currency():
+    def without_rate(symbol):
+        return fund.parse_info({**SUBUNIT_INFO[symbol], "dividendRate": None})
+
+    assert without_rate("POLI.TA").dividend_yield == pytest.approx(289 / 7580)
+    assert without_rate("ULVR.L").dividend_yield is None, "1.886 is euros, the price is pence"
+    no_price = {**SUBUNIT_INFO["POLI.TA"], "dividendRate": None, "trailingAnnualDividendRate": None}
+    assert fund.parse_info(no_price).dividend_yield == pytest.approx(0.038528198)
+
+
+def test_a_pence_dividend_cached_before_the_fix_is_not_used():
+    import json
+
+    raw = {"info": {**SUBUNIT_INFO["ULVR.L"], "trailingPE": 13.9}}
+    fund.load("ULVR.L", counting(raw))
+    path = fund._path("ULVR.L")
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["version"]
+    old["fundamentals"] |= {"dividend_rate": 1.56, "dividend_yield": 1.56 / 5111}
+    path.write_text(json.dumps(old), encoding="utf-8")
+
+    def down(symbol):
+        raise OSError("offline")
+
+    stale = fund.load("ULVR.L", down).fundamentals
+    assert (stale.dividend_rate, stale.dividend_yield, stale.pe) == (None, None, 13.9)
+    again = counting(raw)
+    assert fund.load("ULVR.L", again).fundamentals.dividend_rate == pytest.approx(156.0)
+    assert again.calls == ["ULVR.L"]
+    assert fund.load("ULVR.L", down).fundamentals.dividend_rate == pytest.approx(156.0)

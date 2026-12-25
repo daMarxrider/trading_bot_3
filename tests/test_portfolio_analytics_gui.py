@@ -132,3 +132,22 @@ def test_the_holdings_figures_name_the_portfolio_currency(view):
                                   currency="USD"))
     assert view.kpis["value"].label.text() == "Total equity (USD)"
     assert view.kpis["total"].label.text() == "Total return since purchase (USD)"
+
+
+def test_the_status_line_names_what_the_total_leaves_out(view, monkeypatch):
+    # #418: a holding without a price was only logged; the line stays when the dividends report too
+    from tradebot.wallets.core import Chain
+    from tradebot.wallets.service import Position as Coin
+
+    said = []
+    view.status.connect(said.append)
+    holding = Holding("AAA", 1, 10.0, 8.0, DividendInfo(), AssetClass.STOCK)
+    monkeypatch.setattr(view, "_load_dividends", lambda *a: None)
+    pf = PortfolioSummary([holding], missing={"GONE.DE": "no quote"})
+    monkeypatch.setattr(view.wallets.service.store, "wallets", lambda *a: [{"address": "x"}])
+    monkeypatch.setattr(view.wallets, "fetch", lambda: ([Coin(Chain.BTC, "x", "", "BTC", 1.0, None)], []))
+    view.wallet_check.setChecked(True)
+    view._loaded(view._add_wallets(pf))
+    assert said[-1] == "portfolio: 1 holdings. No price for GONE.DE, BTC: left out of the total."
+    view._loaded(PortfolioSummary([holding]))
+    assert said[-1] == "portfolio: 1 holdings"

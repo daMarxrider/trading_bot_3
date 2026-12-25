@@ -3,6 +3,7 @@
 """Euro prices on every day: currency conversion, crypto ETPs priced by their coin, and the data-quality
 check of prices against trades (#309). Made-up data."""
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -347,3 +348,81 @@ def test_holdings_are_valued_in_the_portfolio_currency(monkeypatch):
     assert jp.current_yield == pytest.approx(0.01), "both in dollars"
     assert (btc.price, btc.avg_cost) == (50000.0, 40000.0), "USDT is dollars already"
     assert fx.asked == []
+
+
+# -- one portfolio at several brokers, with stablecoins and gaps (#418) ----------------------------------
+
+class _Quotes:
+    def __init__(self, **prices):
+        self.prices = {k.replace("_", "/"): v for k, v in prices.items()}
+
+    def latest_price(self, symbol):
+        if symbol not in self.prices:
+            raise LookupError(f"no quote for {symbol}")
+        return self.prices[symbol]
+
+
+def _valued(positions, rates, **prices):
+    from tradebot.portfolio import DividendInfo
+    from tradebot.portfolio_account import value_holdings
+    from tradebot.portfolio_prices import PriceRules
+
+    rules = PriceRules(currency_of=lambda s: {"PNC": "GBp"}.get(s, "USD"), base="EUR",
+                       fx=lambda unit: series([rates[unit]] * 60) if unit in rates else None)
+    pf = value_holdings(positions, _Quotes(**prices), rules, describe=lambda s: ("", ""),
+                        dividends=lambda s: DividendInfo())
+    return pf, rules
+
+
+def _held(symbol, quantity, cost=None, crypto=False):
+    from tradebot.core.models import AssetClass, Position
+
+    return Position(symbol, quantity, cost, asset_class=AssetClass.CRYPTO if crypto else AssetClass.STOCK)
+
+
+def test_a_stablecoin_is_worth_a_dollar_in_the_portfolio_currency():
+    pf, _ = _valued({"binance": [_held("USDT", 10_000, 1.0, crypto=True)]}, {"USD": 1.25})
+    [h] = pf.holdings
+    assert (h.value, h.cost) == pytest.approx((8000.0, 8000.0))
+    assert pf.missing == {}
+
+
+def test_a_stablecoin_without_a_dollar_rate_is_named_not_counted():
+    pf, _ = _valued({"binance": [_held("USDC", 10_000, crypto=True)]}, {})
+    assert pf.holdings == [] and pf.total_value == 0
+    assert "no EUR rate for USD" in pf.missing["USDC"]
+
+
+def test_a_holding_without_a_price_is_named():
+    pf, _ = _valued({"scalable": [_held("AAA", 1), _held("GONE", 5)]}, {"USD": 1.25}, AAA=100.0)
+    assert [h.symbol for h in pf.holdings] == ["AAA"]
+    assert list(pf.missing) == ["GONE"]
+    assert pf.missing_note == "No price for GONE: left out of the total."
+
+
+def test_a_symbol_at_two_brokers_counts_with_both_everywhere():
+    pf, rules = _valued({"scalable": [_held("AAA", 10), _held("BBB", 10)], "traderepublic": [_held("AAA", 30)]},
+                        {"USD": 1.25}, AAA=100.0, BBB=100.0)
+    assert pf.allocation().to_dict() == pytest.approx({"AAA": 0.8, "BBB": 0.2})
+    assert pf.to_frame()["weight"].tolist() == pytest.approx([0.2, 0.2, 0.6]), "each row its own part"
+    rng = np.random.default_rng(1)
+    closes = {s: series(100 * np.cumprod(1 + rng.normal(0, 0.01, 60))) for s in ("AAA", "BBB")}
+    out = pa.analyse(closes.__getitem__, pf, [], targets={"AAA": 0.8, "BBB": 0.2}, rules=rules)
+    assert out["rebalance"]["action"].tolist() == ["hold", "hold"] or out["rebalance"]["trade_value"].abs().max() < 1e-6
+    assert out["risk"]["weight"].to_dict() == pytest.approx({"AAA": 0.8, "BBB": 0.2})
+
+
+def test_a_target_not_held_yet_is_bought_at_its_price_in_the_portfolio_currency():
+    pf, rules = _valued({"scalable": [_held("AAA", 10)]}, {"USD": 1.25, "GBP": 0.8}, AAA=100.0)  # 800 EUR
+    closes = {"AAA": series([100.0] * 60), "PNC": series([2000.0] * 60), "USX": series([50.0] * 60)}
+    out = pa.analyse(closes.__getitem__, pf, [], targets={"AAA": 0.5, "PNC": 0.25, "USX": 0.25}, rules=rules)
+    quantity = out["rebalance"].set_index("symbol")["quantity"]
+    assert quantity["PNC"] == pytest.approx(200 / 25.0), "2000 pence are 25 EUR"
+    assert quantity["USX"] == pytest.approx(200 / 40.0), "50 USD are 40 EUR"
+
+
+def test_a_target_whose_currency_has_no_rate_gets_no_share_count():
+    pf, rules = _valued({"scalable": [_held("AAA", 10)]}, {"USD": 1.25}, AAA=100.0)
+    closes = {"AAA": series([100.0] * 60), "PNC": series([2000.0] * 60)}
+    out = pa.analyse(closes.__getitem__, pf, [], targets={"AAA": 0.5, "PNC": 0.5}, rules=rules)
+    assert np.isnan(out["rebalance"].set_index("symbol")["quantity"]["PNC"])
