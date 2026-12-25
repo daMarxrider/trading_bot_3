@@ -1,8 +1,9 @@
 # Portfolio
 
-The **💼 Portfolio** page shows what you hold at one or more brokers in three tabs: **Holdings** (total equity, gain,
+The **💼 Portfolio** page shows what you hold at one or more brokers in these tabs: **Holdings** (total equity, gain,
 allocation donuts by holding and by type: stocks, ETFs and funds, crypto; the holdings table), **Dividends** (income, dividends received and
-the upcoming ex-dates) and **Analytics**. The terminal twins are `tradebot portfolio`, `tradebot dividends` and
+the upcoming ex-dates) **Analytics** and **X-ray** (the companies inside your
+funds). The terminal twins are `tradebot portfolio`, `tradebot dividends` and
 `tradebot portfolio-analytics`.
 
 ## Using the page
@@ -27,6 +28,19 @@ The portfolio's symbols also feed the symbol suggestions and the [News page](new
 | Annual (trailing) yield | Dividends paid in the last 12 months divided by the price |
 | Yield on cost | Forward annual dividend divided by your average purchase price |
 | Annual dividend income | Expected dividends over the next year |
+
+## X-ray
+
+The **X-ray** tab looks inside your ETFs. The switch at the top changes between two views:
+
+* **Money flow**: your holdings on the left, the companies your money ends up in on the right. Point at a holding, a
+  company or a ribbon to trace it; double-click a company to open its chart.
+* **Overlap**: how much every two funds have in common, by the smaller weight of each shared company. Click a pair, or
+  use the arrow keys, to list the companies.
+
+Yahoo lists only each fund's largest holdings (usually ten), so every share is a **minimum**. The line at the top says
+how much of your money can be followed; the rest is "Not visible". Stocks you hold directly count towards the same
+company. Crypto and cash are left out.
 
 ## Command line
 

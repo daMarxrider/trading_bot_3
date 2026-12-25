@@ -98,6 +98,7 @@ from tradebot.gui.symbol_cell import (
 )
 from tradebot.gui.theme import ThemeManager, qcolor, style_plot
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
+from tradebot.gui.xray import XRayView
 from tradebot.symbols import SymbolSearch
 
 
@@ -791,6 +792,9 @@ class PortfolioView(QWidget):
         self.pages.addTab(self._holdings_page(), "Holdings")
         self.pages.addTab(self.dividends, "Dividends")
         self.pages.addTab(self._analytics_page(), "Analytics")
+        self.xray = XRayView(themes)  # #421
+        self.xray.open_symbol.connect(self.open_symbol)
+        self.pages.addTab(self.xray, "X-ray")
         self.pages.addTab(self.wallets, "Wallets")
         lay.addWidget(self.pages, 1)
         # the last run's portfolio, there before the page is first opened; after the window has
@@ -1147,6 +1151,7 @@ class PortfolioView(QWidget):
         self.donut.set_weights(pf.allocation())
         self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
+        self.xray.set_portfolio(pf)
         self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
 
     def _show_total_return(self, pf, sales, dists):
