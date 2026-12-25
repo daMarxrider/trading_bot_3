@@ -69,7 +69,22 @@ chart reads the same with red-green colour blindness.
 * **Reference**: [config keys, settings.json, environment variables, file locations](docs/reference.md)
 * **Development**: [tests, CI, branches, releases](docs/development.md); [disclaimer and licence](docs/legal.md)
 
-## Architecture in brief
+## Architecture
+
+```mermaid
+flowchart LR
+  P[Data providers<br>ccxt, yfinance, keyed APIs] --> D[data/<br>MarketDataEngine + disk cache]
+  D --> I[indicators/] --> A[algorithms/]
+  A --> B[backtest/<br>vectorized engine]
+  B --> O[optimize/ and evolve/<br>GA, PSO, walk-forward, GP]
+  A --> L[live/<br>bots + risk guards] --> K[brokers/]
+  B & O & L --> UI[cli/ and gui/<br>Typer, PyQt6]
+  UI <-. Sync Devices, LAN HTTPS .-> M[android/<br>Kotlin, Compose]
+```
+
+Everything under `src/tradebot/` is one Python package; the CLI and the desktop app are thin front ends over the same
+modules. Indicators, algorithms and brokers are registered in `core/registry.py`, which also loads third-party plugins
+(see [Extending](docs/extending.md)).
 
 **One execution model.** An algorithm returns a target position per candle (1 long, 0 flat, -1 short when allowed). The
 position decided at candle *t*'s close earns candle *t+1*'s return, and fees (plus optional slippage) are charged on every
@@ -81,6 +96,14 @@ tail of a range is requested from the next one, so history from different venues
 
 **Brokers.** Every broker has the same `get_ticker`, `get_klines`, `place_order`, `cancel_order` and `get_balance`
 methods: `live` (ccxt venues), `semi_auto` (no trading API: Scalable Capital, Trade Republic) and `read_only`.
+
+**Compute backends.** The optimizers pick CUDA, ROCm or the CPU at run time (`optimize/device.py`) and evaluate whole
+candidates in batches (`optimize/base.py`), so the same search runs on a laptop and on a GPU box.
+
+**Android.** The phone app is a separate Kotlin Multiplatform / Compose code base, not a wrapper around the Python one. It
+syncs the portfolio with the desktop over the local network (`sync.py`, `sync_server.py`): HTTPS with a pinned
+self-signed certificate, a pairing code shown on both screens, and record keys that both apps compute the same way,
+checked against a shared golden file in the tests.
 
 The source layout is in [Development](docs/development.md#layout).
 
