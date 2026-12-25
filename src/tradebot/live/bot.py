@@ -40,7 +40,7 @@ from tradebot import notify
 from tradebot.algorithms.base import BaseAlgorithm
 from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
-from tradebot.core.timeframes import to_timedelta
+from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
@@ -86,6 +86,8 @@ class TradingBot:
     account: object | None = None
     realized: float = 0.0  #: profit of the closed trades since start (quote currency, before fees)
     last_price: float = 0.0  #: the last closed candle's close
+    stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
+    ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
 
     def _risk_trigger(self, e: RiskEvent) -> None:
         notify.notify("risk", f"Risk guard: {self.symbol} {e.kind}", e.message)
@@ -129,6 +131,17 @@ class TradingBot:
         except Exception:  # a broken journal must never stop the bot
             log.exception("journal write failed for %s", self.symbol)
 
+    def _order(self, event: BotEvent, side: Side) -> bool:
+        """Send the order of ``event`` (nothing in a dry run). False when the bot was stopped: nothing went out."""
+        self.ordering = True  # before the check, so whoever sets ``stopped`` sees either no order or this flag
+        if self.stopped:
+            self.ordering = False
+            event.action, event.amount, event.note = "hold", 0.0, "stopped before the order was sent"
+            return False
+        if not self.dry_run:
+            event.order = self.broker.place_order(self.symbol, side, event.amount)
+        return True
+
     def _sell(self, event: BotEvent, target: float = 0.0) -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
         available = self.broker.get_balance().get(self.base_asset) if not self.dry_run else None
@@ -138,8 +151,8 @@ class TradingBot:
         event.amount = min(share, available.free) if available else share
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
-        if not self.dry_run:
-            event.order = self.broker.place_order(self.symbol, Side.SELL, event.amount)
+        if not self._order(event, Side.SELL):
+            return
         fill = (event.order.price if event.order else None) or event.price
         if target <= 1e-9:
             self.holding, self.fraction = 0.0, 0.0
@@ -151,6 +164,7 @@ class TradingBot:
             self.guard.check()  # a loss that breaks a limit halts right away
 
     def step(self) -> BotEvent:
+        self.ordering = False
         df = self.closed_candles()
         size = 1.0
         if hasattr(self.algorithm, "run_sized"):  # position sizing (#147): follow the signal, size the entry
@@ -186,9 +200,7 @@ class TradingBot:
                 veto = self.account.check_entry(self, event.amount * price)
                 if veto:
                     event.action, event.amount, event.note = "hold", 0.0, f"rejected: {veto}"
-            if event.action == "buy":
-                if not self.dry_run:
-                    event.order = self.broker.place_order(self.symbol, Side.BUY, event.amount)
+            if event.action == "buy" and self._order(event, Side.BUY):
                 self.holding, self.fraction = event.amount, target
                 self.entry_price = (event.order.price if event.order else None) or price
         elif self.holding > 0 and target < fraction - 1e-9:
@@ -213,7 +225,7 @@ class TradingBot:
 
         ``low``/``high``: the extremes of the candle so far (from the stream's forming candle), so a level the
         price went through between two updates counts too. Returns the event when the bot sold, else None."""
-        if self.holding <= 0 or not math.isfinite(price):  # a broken tick: never trade on it, wait for the next
+        if self.holding <= 0 or self.stopped or not math.isfinite(price):  # a broken tick: never trade on it, wait for the next
             return None
         low = price if low is None else min(low, price)
         high = price if high is None else max(high, price)
@@ -276,7 +288,6 @@ class TradingBot:
 
     def run(self, max_steps: int | None = None) -> None:
         """Evaluate once per candle close until interrupted (or ``max_steps`` reached)."""
-        step = to_timedelta(self.timeframe).total_seconds()
         ticks, started = None, False
         if self.stream is not None and max_steps != 1:
             ticks = queue.Queue()
@@ -295,8 +306,7 @@ class TradingBot:
                 n += 1
                 if max_steps is not None and n >= max_steps:
                     break
-                now = time.time()
-                self._wait(now + step - now % step + 2, ticks)  # wake just after the next candle closes
+                self._wait(candle_close(time.time(), self.timeframe) + 2, ticks)  # wake just after the next candle closes
         finally:
             if ticks is not None:
                 self.stream.off_tick(ticks.put)
