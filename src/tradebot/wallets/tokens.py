@@ -58,20 +58,31 @@ class TokenLists:
         path = self.cache / f"tokens-{source}.json"
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
-            if self.clock() - saved["time"] < MAX_AGE:
+            if not saved["tokens"]:
+                saved = None
+            elif self.clock() - saved["time"] < MAX_AGE:
                 self._memory[source] = saved["tokens"]
                 return saved["tokens"]
         except (OSError, ValueError, KeyError):
             saved = None
         try:
-            tokens = self.transport.send(Request("GET", self.urls[source]), 1.0)["tokens"]
-        except (TransportError, KeyError, TypeError) as exc:
+            tokens = self._download(source)
+        except TransportError as exc:
             if saved:  # a stale list beats none
                 log.warning("token list %s not refreshed: %s", source, exc)
                 return saved["tokens"]
             raise
         self._write(path, tokens)
         self._memory[source] = tokens
+        return tokens
+
+    def _download(self, source: str) -> list[dict]:
+        """The list, never an empty one: that would hide every token for a day."""
+        url = self.urls[source]
+        answer = self.transport.send(Request("GET", url), 1.0)
+        tokens = answer.get("tokens") if isinstance(answer, dict) else None
+        if not tokens:
+            raise TransportError(f"{url}: no tokens in the list")
         return tokens
 
     def _write(self, path: Path, tokens: list[dict]) -> None:

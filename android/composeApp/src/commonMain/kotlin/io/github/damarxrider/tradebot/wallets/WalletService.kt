@@ -79,7 +79,10 @@ class DecoyPicker(private val chain: Chain, private val explorers: Explorers, pr
 
 // ---------------------------------------------------------------- the service
 
-class WalletBalance(val chain: Chain, val address: String, val label: String, val shown: List<Holding>, val hidden: List<Holding>)
+class WalletBalance(val chain: Chain, val address: String, val label: String, val shown: List<Holding>, val hidden: List<Holding>, /** Vetted tokens whose balance is unknown. */ val unread: List<String> = emptyList()) {
+    /** What the user has to know about this wallet's balances, null if all were read. */
+    val note: String? get() = if (unread.isEmpty()) null else "${chain.title}: could not read ${unread.joinToString(", ")} of ${label.ifEmpty { address }}"
+}
 
 class WalletPosition(val chain: Chain, val address: String, val label: String, val symbol: String, val amount: Double, val price: Double?, val listed: Boolean = true) {
     val value: Double? get() = price?.let { it * amount }
@@ -181,10 +184,11 @@ class WalletService(
     suspend fun balances(chain: Chain): List<WalletBalance> {
         val (all, users) = addresses(chain)
         if (users.isEmpty()) return emptyList()
+        if (chain.isEvm) lists.vetted(chain) // without the list no token can be read or shown: say so (#404)
         val answers = explorers(chain).batch(all, users) { c, a -> c.balances(a) }
         return store.wallets(chain).map { w ->
             val (shown, hidden) = splitHoldings(chain, answers.getValue(w.address).orEmpty(), lists)
-            WalletBalance(chain, w.address, w.label, shown, hidden)
+            WalletBalance(chain, w.address, w.label, shown.filter { !it.unread }, hidden.filter { !it.unread }, shown.filter { it.unread }.map { it.symbol })
         }
     }
 

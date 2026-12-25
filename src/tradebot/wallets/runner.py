@@ -21,7 +21,15 @@ from urllib.parse import urlsplit
 
 import requests
 
-from tradebot.wallets.core import SYNC, ChainClient, Request, TransportError, UnavailableError
+from tradebot.wallets.core import (
+    SYNC,
+    ChainClient,
+    Request,
+    TransportError,
+    UnavailableError,
+    UnsupportedError,
+    WalletError,
+)
 
 log = logging.getLogger(__name__)
 USER_AGENT = "tradebot-wallets"
@@ -124,9 +132,14 @@ class _Run:
             self.waiting = self.request is SYNC
         except StopIteration as stop:
             self.done, self.result = True, stop.value
-        except Exception:
+        except WalletError:
             if self.is_user:
                 raise
+            self.done = self.failed = True
+        except Exception as exc:
+            if self.is_user:  # an answer of another shape: the next explorer may do better
+                raise UnavailableError(
+                    f"unexpected answer ({type(exc).__name__}: {exc})") from exc
             self.done = self.failed = True
 
 
@@ -211,7 +224,8 @@ class Explorers:
                 return call(client)
             except (UnavailableError, TransportError) as exc:
                 log.info("%s failed: %s", client.name, exc)
-                problem = exc
+                if problem is None or not isinstance(exc, UnsupportedError):
+                    problem = exc  # "cannot do that" must not hide why another one failed
         raise problem or UnavailableError("no explorer is configured for this chain")
 
     def batch(self, op: str, addresses: list[str], users: set[str]) -> dict[str, Any]:

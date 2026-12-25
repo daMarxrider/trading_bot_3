@@ -197,12 +197,12 @@ def decode_calls(data: str) -> tuple[str, list[str]]:
 
 
 def evm_rpc(world: dict):
-    """``world``: balance (addr -> wei), tokens (addr -> {contract: raw}), code, nonce,
+    """``world``: balance (addr -> wei), tokens (addr -> {contract: raw, None: the call fails}), code, nonce,
     block (dict with transactions), head, transfers (addr -> nr_getAssetTransfers answers)."""
     def call(params):
         owner, tokens = decode_calls(params[0]["data"])
         held = world["tokens"].get(owner, {})
-        return encode_results([held.get(t) for t in tokens])
+        return encode_results([held.get(t, 0) for t in tokens])
 
     def assets(params):
         spec = params[0]

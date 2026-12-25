@@ -297,6 +297,7 @@ class WalletsView(QWidget):
                 balances += self.service.balances(chain)
             except WalletError as exc:
                 notes.append(f"{chain.title}: {exc}")
+        notes += [b.note for b in balances if b.note]
         cache: dict[str, float | None] = {}
 
         def price(symbol: str):
