@@ -413,12 +413,9 @@ class FundamentalsClient(
     companion object {
         const val SOURCE = "Yahoo fundamentals"
         const val KEY = "fund."
-<<<<<<< HEAD
         const val FUND_KEY = "fund.holdings:" // no symbol has a colon here, so a snapshot's key never meets it
         const val FUND_MILLIS = 7 * 24 * 3_600_000L
-=======
         const val CACHE_VERSION = 2
->>>>>>> origin/fix/418-portfolio-numbers
         const val CACHE_MILLIS = 24 * 3_600_000L
     }
 }
