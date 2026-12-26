@@ -129,8 +129,8 @@ QWidget#Sidebar, #Root > QStackedWidget {{ border-top: 6px solid {text}; }}
 #: Letterpress Gazette's own rules (#391): its serif runs taller, so the navigation is tighter
 #: to keep every page on the rail at 1024x640
 GAZETTE_QSS = """
-QPushButton#Nav {{ padding: 3px 10px; }}
-QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
+QPushButton#Nav {{ padding: 2px 10px; }}
+QLabel#NavGroup {{ padding: 5px 8px 1px 8px; }}
 QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
 """
 
