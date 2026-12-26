@@ -4,7 +4,7 @@ package io.github.damarxrider.tradebot.shell
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.damarxrider.tradebot.ui.TbIcons
 
-/** A page of the app; the order inside each group is the tab order (mockup screens.js MT / ST / AT). */
+/** A page of the app, saved by its place here, so a new one goes last; the order inside each group is the tab order (mockup screens.js MT / ST / AT). */
 enum class Page(val label: String, val icon: ImageVector, val tip: String) {
     Chart("Chart", TbIcons.Chart, "Candles of one symbol, with indicators, signals and drawings. The chip at the top switches the symbol; pull up the sheet below for its quote, news and key figures."),
     Screener("Screener", TbIcons.Screener, "Filters a whole index or watchlist by conditions such as RSI below 30 or volume above average, and lists the symbols that pass. Tap a result to chart it."),
@@ -19,11 +19,12 @@ enum class Page(val label: String, val icon: ImageVector, val tip: String) {
     Bots("Bots", TbIcons.Bot, "Bots run only on the desktop app. The phone does not start or create them."),
     Portfolio("Portfolio", TbIcons.Wallet, "Your holdings across brokers: value, gains, allocation and dividends. Import a broker's CSV export or connect an API key in Settings."),
     Journal("Journal", TbIcons.Journal, "Every fill with its result, fees and holding time, notes and tags, plus a tax-year summary and exports."),
+    Company("Company", TbIcons.Company, "One company, fund or coin in plain words: where its money goes, and questions with their answers. It shows the chart's symbol; search for any other."),
 }
 
 /** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet). */
 enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Page>) {
-    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
+    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Company, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
     Account("Account", TbIcons.Wallet, listOf(Page.Portfolio, Page.Bots, Page.Journal)),
     ;

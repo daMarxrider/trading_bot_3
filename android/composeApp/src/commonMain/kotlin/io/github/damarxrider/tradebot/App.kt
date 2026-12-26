@@ -87,6 +87,9 @@ import io.github.damarxrider.tradebot.symbols.infoFor
 import io.github.damarxrider.tradebot.symbols.quoteLookup
 import io.github.damarxrider.tradebot.symbols.watchedSymbols
 import io.github.damarxrider.tradebot.theme.TradebotTheme
+import io.github.damarxrider.tradebot.company.CompanyClient
+import io.github.damarxrider.tradebot.company.CompanyPage
+import io.github.damarxrider.tradebot.company.CompanyState
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 
@@ -131,6 +134,9 @@ fun App(
             EconCalendar(http, store, wallClock),
             MarketExtras(http, NewsService.repository, store = store),
         )
+    }
+    val company = remember(eventSources, markets) {
+        CompanyState(CompanyClient(http, eventSources.fundamentals, { kotlin.time.Clock.System.now().toEpochMilliseconds() }) { coin -> markets.market.recent(coin, 5).lastOrNull()?.close })
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
@@ -245,17 +251,27 @@ fun App(
                 pageRequest = pageRequest,
                 onPageRequestHandled = { pageRequest = null },
             ) { page, modifier, openPage ->
+                val openCompany = { symbol: String ->
+                    company.open(symbol, markets.symbol.symbol)
+                    openPage(Page.Company)
+                }
                 when (page) {
                     // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
+                    Page.Company -> Readable(modifier) {
+                        CompanyPage(company, markets, io.github.damarxrider.tradebot.data.Day.ofMillis(wallNow()), onOpenChart = { symbol ->
+                            markets.chart(markets.infoFor(symbol))
+                            openPage(Page.Chart)
+                        }, modifier = it)
+                    }
                     Page.Chart -> androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
                         // a tablet shows the watchlist beside the chart; a phone on its side keeps the full width (#287)
                         if (maxWidth >= EXPANDED_WIDTH && io.github.damarxrider.tradebot.shell.LocalFullScreen.current == null) {
                             androidx.compose.foundation.layout.Row(Modifier.fillMaxSize()) {
                                 Box(Modifier.width(300.dp).fillMaxHeight()) { WatchlistPanel(markets) }
                                 androidx.compose.material3.VerticalDivider()
-                                ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.weight(1f).fillMaxHeight())
+                                ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.weight(1f).fillMaxHeight(), openCompany)
                             }
-                        } else ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.fillMaxSize())
+                        } else ChartPage(markets, studies, chartSettings, drawings, eventSources, Modifier.fillMaxSize(), openCompany)
                     }
                     Page.Screener -> ScreenerPage(
                         screener,

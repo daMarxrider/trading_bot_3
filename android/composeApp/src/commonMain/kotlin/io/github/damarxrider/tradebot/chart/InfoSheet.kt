@@ -102,6 +102,7 @@ fun InfoSheet(
     fundamentals: FundamentalsClient,
     peek: Dp,
     maxHeight: Dp,
+    onOpenCompany: (String) -> Unit,
     onOpenNews: (NewsItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -155,7 +156,7 @@ fun InfoSheet(
                     changeSince = remember(state) { state.priceChangeSince() },
                     onOpenItem = onOpenNews,
                 )
-                InfoTab.Info -> InfoPanel(state.symbol.symbol, fundamentals, active = open)
+                InfoTab.Info -> InfoPanel(state.symbol.symbol, fundamentals, active = open, onOpenCompany)
             }
         }
     }

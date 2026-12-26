@@ -18,6 +18,9 @@ alert** saves a [price alert](alerts.md).
 
 A question the sources have nothing for is left out for funds and coins.
 
+The Android app has the same page under Markets → Company, with the money as bars under each other. Tap a question for
+its figures; **Open in Company** is in the chart's sheet under Info.
+
 Ratios, indices, futures and currencies have no page.
 
 ## Reading the money flow
