@@ -53,3 +53,24 @@ def test_everything_else_stays_as_it_ended(run, jobs, messages, newest, reason):
 
 def test_versions_are_compared_as_numbers():
     assert rerun.newest_tag(["v2.9.0", "v2.57.2", "v2.57.10", "v3-beta"]) == "v2.57.10"
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """The states GitHub reports one after the other; the clock moves with every sleep."""
+    states, clock = [], [0.0]
+    monkeypatch.setattr(rerun, "api", lambda path, *args: {"id": 5, "status": states.pop(0) if len(states) > 1 else states[0]})
+    monkeypatch.setattr(rerun.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(rerun.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    return states
+
+
+def test_it_waits_until_the_run_has_ended(answers):
+    answers += ["in_progress", "queued", "completed"]
+    assert rerun.ended(5, 60)["status"] == "completed"
+
+
+def test_a_run_that_does_not_end_is_left_alone(answers):
+    answers += ["in_progress"]
+    with pytest.raises(SystemExit, match="run 5 has not ended"):
+        rerun.ended(5, 60)

@@ -5,17 +5,20 @@ name: rerun
 
 on:
   workflow_run:
-    workflows: [tests, release]
+    workflows: [tests]
     types: [completed]
+  workflow_dispatch:  # release.yml asks for it: its runs, started by tag.yml, trigger no workflow_run event
+    inputs:
+      run_id: {type: string, required: true}
 
 permissions:
   contents: read
 
 jobs:
   rerun:
-    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 40
     permissions:
       actions: write  # start the jobs again
       checks: read  # the reason a job was cancelled
@@ -29,5 +32,5 @@ jobs:
       - name: Start again what never got a machine
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-        run: python3 scripts/rerun_unstarted.py "$RUN_ID"
+          RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+        run: python3 scripts/rerun_unstarted.py "$RUN_ID" --wait  # a run can only be started again once it has ended
