@@ -75,6 +75,8 @@ CLASSES = {"stockPosition": "Stocks", "bondPosition": "Bonds", "cashPosition": "
 SAME_PRICE = onchain.SAME_PRICE
 #: what a fund or coin is compared with: name -> Yahoo's ticker
 OTHERS = {"US stocks": "^GSPC", "Gold": "GC=F", "Bitcoin": "BTC-USD", "US government bonds": "TLT"}
+RATE = "US interest rate"  #: the yield of ten-year US government bonds, in percent; among the ``others``, but not compared as they are
+RATE_TICKER = "^TNX"
 SLIVER = 0.003  #: a remainder below this share of sales isn't worth a bar
 KINDS = {"EQUITY": "company", "ETF": "fund", "MUTUALFUND": "fund", "CRYPTOCURRENCY": "coin"}
 NOT_HERE = "This page shows companies, funds and coins. Ratios, indices, futures and currencies have no such figures."
@@ -127,7 +129,7 @@ class Company:
     classes: dict[str, float] = field(default_factory=dict)  #: a fund's stocks, bonds, ...: shares of it
     sectors: dict[str, float] = field(default_factory=dict)  #: shares of its stocks
     ratings: dict[str, float] = field(default_factory=dict)  #: shares of its bonds
-    averages: dict[str, float] = field(default_factory=dict)  #: a fund's price/earnings, bond duration, ...; ``category …`` of its kind
+    averages: dict[str, float] = field(default_factory=dict)  #: a stock fund's price/earnings, price/sales, ...; ``category …`` of its kind
     network: dict[str, onchain.Points] = field(default_factory=dict)  #: a coin's (:func:`tradebot.onchain.fetch`)
     owners: dict = field(default_factory=dict)  #: the companies that hold a coin (:func:`tradebot.onchain.owners`)
     others: dict[str, onchain.Points] = field(default_factory=dict)  #: :data:`OTHERS`, weekly closes by the week's Monday
@@ -760,12 +762,21 @@ def _valued(c: Company) -> Question:
 
 
 def _bonds(c: Company) -> Question:
-    q, a, years = "What if interest rates rise?", c.averages, c.averages.get("duration")
-    if not years:
-        return _unknown("bonds", q, "duration of its bonds", c)
-    return Question("bonds", q, f"About {years:.0f}% down", "What its bonds lose when interest rates rise by one percentage point, going by their "
-                    "average duration. When rates fall by one, they gain about as much.", None,
-                    _details(("Duration", f"{years:.1f} years"), ("Average time until paid back", _of(a.get("maturity"), lambda v: f"{v:.1f} years"))))
+    """From how the fund moved with the interest rate: the duration the source has is far off (3.7 years
+    for a fund of bonds that run for 20 and more)."""
+    q = "What if interest rates rise?"
+    a, b = _paired(c, c.others.get(RATE, []), weeks=104, change=lambda now, before: now - before)
+    if c.classes.get("bondPosition", 0.0) < 0.5 or c.currency != "USD" or len(a) < 26:
+        return _unknown("bonds", q, "way to tell", c)
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    shared, own, rate = (sum(f) for f in (((x - ma) * (y - mb) for x, y in zip(a, b)), ((x - ma) ** 2 for x in a), ((y - mb) ** 2 for y in b)))
+    if not own or not rate or abs(shared) / math.sqrt(own * rate) < 0.5:
+        return Question("bonds", q, "Little changes", "Its price has hardly followed the US interest rate over the last two years.")
+    slope = shared / rate
+    return Question("bonds", q, f"About {abs(slope) * 100:.0f}% {'down' if slope < 0 else 'up'}",
+                    "For a rise of the ten-year US interest rate by one percentage point, going by its weekly moves over the last two years. "
+                    "A fall of the rate does the opposite.", None,
+                    [("US interest rate, ten years", f"{c.others[RATE][-1][1]:.2f}%")])
 
 
 def _fair(c: Company) -> Question:
@@ -790,7 +801,7 @@ def _fund_trade(c: Company) -> Question:
     details = _details(("Shares traded a day, on average", _of(volume, count)), ("Worth", _of(traded, lambda v: big(v, unit))),
                        ("Buyers offer", _of(bid or None, lambda v: per_share(v, c.currency))), ("Sellers want", _of(ask or None, lambda v: per_share(v, c.currency))))
     # at night the source has no offers, or leftovers far apart
-    if bid and ask and price and 0 < bid <= ask and ask / bid - 1 < 0.05 and abs(bid / price - 1) < 0.05:
+    if bid and ask and price and 0 < bid <= ask and ask / bid - 1 < 0.05 and abs(bid / price - 1) < 0.02:
         cost = (ask - bid) / ((ask + bid) / 2)
         return Question("trade", q, f"{per_share(cost * 1000, unit)} per {per_share(1000, unit, 0)}",
                         "What buying and selling at once loses to the gap between the two prices, before your broker's fee. "
@@ -829,16 +840,24 @@ def _swinging(c: Company) -> Question:
                     history=[Series("Usual daily move", found, "%", "Over the 90 days before.")])
 
 
+def _paired(c: Company, points: onchain.Points, weeks: int, change: Callable[[float, float], float]) -> tuple[list[float], list[float]]:
+    """The weekly changes of the fund or coin (as a logarithm) beside those of ``points`` over the last ``weeks`` weeks both have."""
+    def closes(series) -> dict[date, float]:
+        return {d - timedelta(days=d.weekday()): v for d, v in series if v > 0}
+
+    own, other = closes(c.total), closes(points)
+    shared = sorted(own.keys() & other.keys())[-weeks - 1:]
+    pairs = [(x, y) for x, y in zip(shared, shared[1:]) if (y - x).days == 7]
+    return [math.log(own[y] / own[x]) for x, y in pairs], [change(other[y], other[x]) for x, y in pairs]
+
+
 def together(c: Company, weeks: int = 104) -> dict[str, float]:
     """The correlation of the weekly changes with each of :data:`OTHERS` over ``weeks`` weeks: 1 moves alike, 0 has nothing to do with it."""
-    def closes(points) -> dict[date, float]:
-        return {d - timedelta(days=d.weekday()): v for d, v in points if v > 0}
-
-    own, out = closes(c.total), {}
+    out = {}
     for name, points in c.others.items():
-        other = closes(points)
-        shared = sorted(own.keys() & other.keys())[-weeks - 1:]
-        a, b = ([math.log(s[y] / s[x]) for x, y in zip(shared, shared[1:]) if (y - x).days == 7] for s in (own, other))
+        if name == RATE:
+            continue
+        a, b = _paired(c, points, weeks, lambda now, before: math.log(now / before))
         if len(a) < 26:
             continue
         ma, mb = sum(a) / len(a), sum(b) / len(b)
@@ -1142,21 +1161,16 @@ def fetch_raw(symbol: str, price: float | None = None) -> dict:
 
     def averages(f) -> dict[str, float]:
         out: dict[str, float] = {}
-        rows = (("equity_holdings", {"Price/Earnings": "earnings", "Price/Book": "book", "Price/Sales": "sales", "Price/Cashflow": "cashflow"}),
-                ("bond_holdings", {"Duration": "duration", "Maturity": "maturity"}))
-        for table, names in rows:
-            try:
-                frame = getattr(f, table)
-            except Exception as exc:  # a fund without stocks or bonds
-                log.debug("no %s for %s: %s", table, symbol, exc)
-                continue
-            for name, key in names.items():
-                if name not in frame.index:
-                    continue
-                for value, prefix in zip(frame.loc[name], ("", "category ")):
-                    if v := _num(value):
-                        # Yahoo gives these ratios upside down, 0.045 for a price/earnings of 22
-                        out[prefix + key] = 1 / v if table == "equity_holdings" and v < 1 else v
+        try:
+            frame = f.equity_holdings
+        except Exception as exc:  # a fund without stocks
+            log.debug("no averages for %s: %s", symbol, exc)
+            return out
+        for name, key in {"Price/Earnings": "earnings", "Price/Book": "book", "Price/Sales": "sales", "Price/Cashflow": "cashflow"}.items():
+            for value, prefix in zip(frame.loc[name] if name in frame.index else (), ("", "category ")):
+                if v := _num(value):
+                    # Yahoo gives these ratios upside down, 0.045 for a price/earnings of 22
+                    out[prefix + key] = 1 / v if v < 1 else v
         return out
 
     def history():
@@ -1271,7 +1285,7 @@ def fetch_more(symbol: str, price: float | None) -> dict:
         import yfinance as yf
 
         out = {}
-        for name, ticker in OTHERS.items():
+        for name, ticker in {**OTHERS, RATE: RATE_TICKER}.items():
             frame = yf.Ticker(ticker).history(period="3y", interval="1d", auto_adjust=True).dropna(subset=["Close"])
             week = {}
             for d, v in zip(frame.index, frame["Close"]):

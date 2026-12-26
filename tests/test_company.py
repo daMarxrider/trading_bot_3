@@ -467,9 +467,37 @@ def test_a_bond_funds_few_stocks_are_not_priced():
     assert ask(with_averages({"bondPosition": 0.95, "stockPosition": 0.05}, earnings=22.0), "valued").answer == "Not known"
 
 
-def test_the_duration_says_what_a_rate_rise_costs():
-    assert ask(with_averages(duration=6.3), "bonds").answer == "About 6% down"
-    assert ask(make(raw_fund()), "bonds").answer == "Not known"
+def bond_fund(moves, rates, classes=None, **info):
+    """Weekly prices and the interest rate beside them, both as steps from week to week."""
+    price, rate, prices, levels = 100.0, 4.0, [], []
+    for m, r in zip(moves, rates):
+        price, rate = price * (1 + m), rate + r
+        prices.append(price)
+        levels.append(rate)
+    raw = raw_fund(currency="USD", **info)
+    raw["fund"]["classes"] = classes or {"bondPosition": 1.0}
+    raw["prices"] = daily(*[v for v in prices for _ in range(7)])
+    c = co.parse("BONDS", raw)
+    c.others = {co.RATE: mondays(levels)}
+    return c
+
+
+UP_DOWN = [0.1, -0.1, 0.05, -0.05] * 15
+
+
+def test_what_a_rate_rise_costs_is_measured_from_the_funds_own_moves():
+    c = bond_fund([-0.15 * r for r in UP_DOWN], UP_DOWN)  # 15 % down for one percentage point
+    assert ask(c, "bonds").answer == "About 15% down" and co.RATE not in co.together(c)
+
+
+def test_a_fund_that_does_not_follow_the_rate():
+    assert ask(bond_fund([0.01, 0.01, -0.01, -0.01] * 15, UP_DOWN), "bonds").answer == "Little changes"
+
+
+@pytest.mark.parametrize("change", [{"classes": {"stockPosition": 1.0}}, {"weeks": 20}])
+def test_no_answer_about_rates_for_stocks_or_a_short_time(change):
+    steps = UP_DOWN[:change.get("weeks", 60)]
+    assert ask(bond_fund([-0.15 * r for r in steps], steps, change.get("classes")), "bonds").answer == "Not known"
 
 
 def us_fund(**info):

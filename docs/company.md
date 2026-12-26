@@ -13,7 +13,7 @@ alert** saves a [price alert](alerts.md).
 | | At the top | The questions |
 |---|---|---|
 | Company | where a year's sales went: costs, tax, profit, and what became of the profit | Is it expensive? Is it growing? Does it earn well? Could debt become a problem? What does it pay you? What do analysts expect? |
-| Fund (ETF) | what is inside: stocks, bonds and cash, then sectors or ratings | **What you buy:** its holdings, how expensive its companies are, what a rise of interest rates does to its bonds, its size. **What it costs you:** the fee, its price against the value of what it holds, the gap between buying and selling. **How it moves:** returns, the largest fall, daily swings, what it moves with, payments |
+| Fund (ETF) | what is inside: stocks, bonds and cash, then sectors or ratings | **What you buy:** its holdings, how expensive its companies are, what a rise of interest rates does to a bond fund, its size. **What it costs you:** the fee, its price against the value of what it holds, the gap between buying and selling. **How it moves:** returns, the largest fall, daily swings, what it moves with, payments |
 | Coin | how many coins there are, and how many can still come | **The coin:** its size, its limit, the companies that hold it. **Its network:** active wallets, transactions, transfers, money moved, fees, whether holders are in profit, coins on exchanges. **Its market:** returns, the largest fall, daily swings, what it moves with, trading volume, what traders bet on |
 
 A question the sources have nothing for is left out for funds and coins.
