@@ -245,4 +245,74 @@ class SyncClientTest {
         assertNull(p.token(FP))
         assertEquals(emptyMap(), p.base(FP))
     }
+
+    // A file that ends earlier never replaces a longer one unasked (#412).
+
+    private val export = docKey("scalable", "transactions")
+
+    private fun exportUpTo(vararg days: String) = Record(export, mapOf("packed" to pack(SCALABLE_HEADER + days.joinToString("") { "\n$it;10:00:00;Executed;R;Name;Cash;Deposit;;;;1,00;;;EUR" })))
+
+    /** The preview of a sync between a phone with [phone] and a computer with [computer]; [base] is the digest they last agreed on. */
+    private suspend fun preview(phone: Record, computer: Record, base: Record?): SyncPreview {
+        val desk = FakeDesktop(
+            "/sync/start" to """{"session":"s1"}""",
+            "/sync/status" to buildJsonObject { put("state", "accepted"); put("digests", buildJsonObject { put(computer.key, computer.digest) }) }.toString(),
+            "/sync/records" to buildJsonObject { put("records", JsonArray(listOf(SyncClient.recordJson(computer)))) }.toString(),
+        )
+        val c = SyncClient(desk.client, "h", 1, { FP }, poll = {})
+        return c.start("tok", "desk", mapOf(phone.key to phone), base?.let { mapOf(it.key to it.digest) }.orEmpty())!!.second
+    }
+
+    private val november = exportUpTo("2026-11-30", "2026-11-02")
+    private val december = exportUpTo("2026-12-20", "2026-11-30", "2026-11-02")
+
+    @Test
+    fun anOlderExportOnTheComputerIsAskedAboutInsteadOfTaken() = runTest {
+        val p = preview(phone = december, computer = november, base = december)
+        assertEquals(setOf(export) to emptyList(), p.conflicts.keys to p.take)
+        assertEquals(emptySet(), p.newerThere, "the phone's is the choice to start from")
+    }
+
+    @Test
+    fun anOlderExportOnThePhoneIsAskedAboutInsteadOfSent() = runTest {
+        val p = preview(phone = november, computer = december, base = december)
+        assertEquals(setOf(export) to emptyList(), p.conflicts.keys to p.give)
+        assertEquals(setOf(export), p.newerThere, "the computer's is the choice to start from")
+    }
+
+    @Test
+    fun anOlderExportIsAskedAboutWhenThePhonesIsRebuilt() = runTest {
+        val rebuilt = Record(export, december.data, rebuilt = true)
+        assertEquals(setOf(export), preview(phone = rebuilt, computer = november, base = null).conflicts.keys)
+    }
+
+    @Test
+    fun aNewerExportOnTheComputerIsTakenWithoutAQuestion() = runTest {
+        val p = preview(phone = november, computer = december, base = november)
+        assertEquals(listOf(export) to emptySet(), p.take.map { it.key } to p.conflicts.keys)
+    }
+
+    @Test
+    fun aNewerExportOnThePhoneIsSentWithoutAQuestion() = runTest {
+        val p = preview(phone = december, computer = november, base = november)
+        assertEquals(listOf(export) to emptySet(), p.give.map { it.key } to p.conflicts.keys)
+    }
+
+    @Test
+    fun anExportOfTheSameDaysIsTakenWithoutAQuestion() = runTest {
+        val p = preview(phone = november, computer = exportUpTo("2026-11-30"), base = november)
+        assertEquals(listOf(export) to emptySet(), p.take.map { it.key } to p.conflicts.keys)
+    }
+
+    @Test
+    fun theQuestionNamesBothDates() =
+        assertEquals(listOf("up to 2026-12-20 on this phone, up to 2026-11-30 on the computer"), differences(december, november))
+
+    @Test
+    fun aTradesFileIsReadByItsDateColumn() {
+        fun trades(text: String) = Record(docKey("traderepublic", "trades"), mapOf("packed" to pack(text)))
+        assertEquals("2026-12-01", newestDay(trades("symbol,date,quantity\nA,2026-12-01,1\nA,2026-03-01,2")).toString())
+        assertNull(newestDay(trades("symbol,quantity\nA,1")), "no dates to compare")
+        assertNull(newestDay(trades("date,symbol,quantity\nsoon,A,1")))
+    }
 }

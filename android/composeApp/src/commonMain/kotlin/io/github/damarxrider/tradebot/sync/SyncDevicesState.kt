@@ -170,7 +170,7 @@ class SyncDevicesState(
         } ?: throw SyncException("${desktop.name} didn't accept the sync.")
         val (session, preview) = started
         sessions[desktop.id] = session to c
-        step = SyncStep.Review(desktop, preview)
+        step = SyncStep.Review(desktop, preview, preview.newerThere)
         if (preview.isEmpty) apply() // nothing to review: only the agreed state is recorded
     }
 

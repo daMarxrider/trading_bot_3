@@ -135,6 +135,9 @@ data class SyncPreview(
     val theirs: Map<String, String> = emptyMap(),
 ) {
     val isEmpty: Boolean get() = take.isEmpty() && give.isEmpty() && conflicts.isEmpty()
+
+    /** The conflicts whose file on the computer goes on longer than the phone's: the choice to start from. */
+    val newerThere: Set<String> get() = conflicts.filterValues { (phone, desktop) -> endsEarlier(phone, desktop) }.keys
 }
 
 /**
@@ -176,7 +179,10 @@ class SyncClient(
         }
     }
 
-    /** Asks the desktop to sync; once accepted there, the plan against [mine] and the [base] of the last sync. */
+    /**
+     * Asks the desktop to sync; once accepted there, the plan against [mine] and the [base] of the last sync. A file that
+     * would replace one that goes on longer is a conflict to settle, whichever side changed (#412).
+     */
     suspend fun start(token: String, desktop: String, mine: Map<String, Record>, base: Map<String, String>): Pair<String, SyncPreview>? {
         val digests = JsonObject(mine.mapValues { JsonPrimitive(it.value.digest) })
         val session = post("/sync/start", token, buildJsonObject {
@@ -196,13 +202,18 @@ class SyncClient(
             poll()
         }
         val p = plan(yieldRebuilt(mine, theirs).mapValues { it.value.digest }, theirs, base)
-        val fetched = records(token, session, p.take + p.conflicts)
+        val replaced = p.give.filter { it.startsWith("doc:") && theirs[it].let { d -> d != null && d != DELETED } }
+        val fetched = records(token, session, p.take + p.conflicts + replaced)
         val replace = fetched.values.filter { replacesRebuilt(mine[it.key], it) }.map { it.key }.toSet()
+        val give = p.give + replace
+        val take = p.take - replace
+        val older = give.filter { k -> fetched[k]?.let { endsEarlier(mine.getValue(k), it) } == true } +
+            take.filter { k -> mine[k]?.let { endsEarlier(fetched[k] ?: return@let false, it) } == true }
         val preview = SyncPreview(
             desktop,
-            take = (p.take - replace).mapNotNull { fetched[it] },
-            give = (p.give + replace).map { mine.getValue(it) },
-            conflicts = (p.conflicts - replace).mapNotNull { k -> fetched[k]?.let { k to (mine.getValue(k) to it) } }.toMap(),
+            take = (take - older.toSet()).mapNotNull { fetched[it] },
+            give = (give - older.toSet()).map { mine.getValue(it) },
+            conflicts = (p.conflicts - replace + older).mapNotNull { k -> fetched[k]?.let { k to (mine.getValue(k) to it) } }.toMap(),
             mine = mine.mapValues { it.value.digest },
             theirs = theirs,
         )

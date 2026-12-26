@@ -70,7 +70,8 @@ passwords, wallets or settings. There is no cloud or relay; the phone talks to t
   device unlock before anything is written.
 * **How it merges.** A trade is the same record on both devices (by broker and order id, or by time, symbol, side,
   amount and price), so nothing is imported twice and a second sync with nothing new does nothing. A change made on
-  one side since the last sync wins; one made on both is a conflict you settle. A deleted trade is deleted on the
+  one side since the last sync wins; one made on both is a conflict you settle. So is a transactions or trades
+  file that ends earlier than the one it would replace: the phone shows both dates and starts from the newer file. A deleted trade is deleted on the
   other side too. A broker file is exchanged whole and imported as if you had chosen it, so holdings, cost and
   dividends are rebuilt rather than copied. Files travel compressed.
 * **Where received files go.** A broker file from the phone is written to the `sync` folder beside the config, and

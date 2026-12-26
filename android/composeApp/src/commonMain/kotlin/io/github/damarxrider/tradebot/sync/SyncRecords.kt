@@ -6,6 +6,7 @@ import io.github.damarxrider.tradebot.account.Fill
 import io.github.damarxrider.tradebot.account.Journal
 import io.github.damarxrider.tradebot.account.PortfolioState
 import io.github.damarxrider.tradebot.account.pyFloat
+import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.sha256
 import io.github.damarxrider.tradebot.zlibCompress
 import io.github.damarxrider.tradebot.zlibDecompress
@@ -132,6 +133,24 @@ fun yieldRebuilt(mine: Map<String, Record>, theirs: Map<String, String>): Map<St
 /** True when the computer's version of a document, [theirs], is a rebuilt export and [mine] a real one: this phone's is sent, whatever the plan said. */
 fun replacesRebuilt(mine: Record?, theirs: Record): Boolean =
     mine != null && !mine.rebuilt && theirs.key == docKey("scalable", "transactions") && packedRebuilt(theirs.data?.get("packed"))
+
+/** The last day in a transactions or trades file's date column (dates as 2026-12-31); null for any other record or without one. */
+fun newestDay(r: Record): Day? {
+    val packed = r.data?.get("packed") ?: return null
+    if (!r.key.startsWith("doc:") || r.key.endsWith(":holdings")) return null
+    val lines = runCatching { unpack(packed) }.getOrNull()?.lines() ?: return null
+    val delimiter = if (';' in lines.first()) ';' else ','
+    val column = lines.first().removePrefix("\uFEFF").split(delimiter).indexOfFirst { it.trim().trim('"').equals("date", ignoreCase = true) }
+    if (column < 0) return null
+    return lines.drop(1).mapNotNull { line -> line.split(delimiter).getOrNull(column)?.trim()?.trim('"')?.takeIf { it.length == 10 }?.let { Day.parse(it) } }.maxByOrNull { it.epochDay }
+}
+
+/** True when [older]'s file ends on an earlier day than [newer]'s: taking it would lose the days since (#412). */
+fun endsEarlier(older: Record, newer: Record): Boolean {
+    val a = newestDay(older) ?: return false
+    val b = newestDay(newer) ?: return false
+    return a.epochDay < b.epochDay
+}
 
 private fun packedRebuilt(packed: String?): Boolean = packed != null && runCatching { isRebuilt(unpack(packed)) }.getOrDefault(false)
 
@@ -287,7 +306,7 @@ fun describe(r: Record): String {
     }
     val d = r.data ?: return "a deleted trade"
     val amount = d["amount"]?.toDoubleOrNull()?.let { io.github.damarxrider.tradebot.account.plainNumber(it) } ?: d["amount"]
-    val day = d["time"]?.toLongOrNull()?.let { io.github.damarxrider.tradebot.data.Day.ofMillis(it).toString() }.orEmpty()
+    val day = d["time"]?.toLongOrNull()?.let { Day.ofMillis(it).toString() }.orEmpty()
     return "${d["side"]} $amount ${d["symbol"]} · $day"
 }
 
@@ -297,7 +316,11 @@ fun differences(phone: Record, desktop: Record): List<String> {
     val b = desktop.data
     if (a == null) return listOf("deleted on this phone, changed on the computer")
     if (b == null) return listOf("changed on this phone, deleted on the computer")
-    if (phone.key.startsWith("doc:")) return listOf("a different file on each side")
+    if (phone.key.startsWith("doc:")) {
+        val here = newestDay(phone)
+        val there = newestDay(desktop)
+        return listOf(if (here == null || there == null || here == there) "a different file on each side" else "up to $here on this phone, up to $there on the computer")
+    }
     if (phone.key.startsWith(SETTING)) return listOf("changed differently on each side")
     return (a.keys + b.keys).filter { a[it] != b[it] }.sorted().map { k ->
         val label = k.replace('_', ' ')

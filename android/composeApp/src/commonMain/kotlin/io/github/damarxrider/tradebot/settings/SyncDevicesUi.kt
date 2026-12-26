@@ -222,7 +222,7 @@ private fun ReviewDialog(state: SyncDevicesState, step: SyncStep.Review) {
                 Changes("This phone gets", p.take)
                 Changes("${step.desktop.name} gets", p.give)
                 if (p.conflicts.isNotEmpty()) {
-                    Text("Changed on both: keep which?", color = colors.text, style = type.title)
+                    Text("Different on each side: keep which?", color = colors.text, style = type.title)
                     p.conflicts.forEach { (key, versions) ->
                         val (phone, desktop) = versions
                         Text(describe(phone.takeIf { it.data != null } ?: desktop), color = colors.text, style = type.body)
