@@ -111,7 +111,7 @@ QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-family: {headline}; font
 QLabel#Title {{ font-size: 22px; }}
 QLabel#Brand {{ font-size: 21px; }}
 QLabel#SidebarTitle {{ font-size: 17px; }}
-QLabel#NavGroup {{ color: {text}; font-weight: 700; padding: 6px 8px 2px 8px; }}
+QLabel#NavGroup {{ color: {text}; font-weight: 700; padding: 4px 8px 2px 8px; }}
 QPushButton#Nav {{ border-radius: 0; border-bottom: 2px solid {text}; color: {text};
     font-weight: 600; padding: 2px 10px; margin-bottom: 1px; }}
 QPushButton#Nav:hover {{ background: {selection}; color: {text}; }}

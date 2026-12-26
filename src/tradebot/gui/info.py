@@ -9,9 +9,10 @@ from __future__ import annotations
 import html
 from datetime import date
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QScrollArea, QVBoxLayout, QWidget
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtWidgets import QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
+from tradebot import company
 from tradebot import fundamentals as fund
 from tradebot.gui.common import up_down_mark
 from tradebot.gui.theme import ThemeManager
@@ -29,11 +30,16 @@ def event_colour(theme, kind: str) -> str:
 
 
 class InfoPanel(QWidget):
+    open_company = pyqtSignal(str)  #: show the symbol on the Company page (#435)
+
     def __init__(self, themes: ThemeManager, parent=None):
         super().__init__(parent)
         self.themes = themes
         self.symbol = ""
         self.snap: fund.Snapshot | None = None
+        self.company_btn = QPushButton("Open in Company", toolTip="Where its money goes, and six questions answered")
+        self.company_btn.clicked.connect(lambda: self.open_company.emit(self.symbol))
+        self.company_btn.hide()
         self.header = QLabel(objectName="Muted", wordWrap=True)
         self.facts = QLabel(wordWrap=True, textFormat=Qt.TextFormat.RichText)
         self.facts.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -60,6 +66,7 @@ class InfoPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.header)
+        lay.addWidget(self.company_btn)
         lay.addWidget(scroll, 1)
         self.events.setMinimumHeight(180)
         themes.changed.connect(lambda _: self._render())
@@ -67,9 +74,11 @@ class InfoPanel(QWidget):
 
     def set_symbol(self, symbol: str, name: str | None = None):
         self.header.setText(html.escape(f"{name} ({symbol})" if name and name != symbol else symbol))
+        self.company_btn.setVisible(company.supported(symbol))
         if symbol != self.symbol:
             self.symbol, self.snap = symbol, None
             self.show_message(f"Loading {symbol} …" if fund.supported(symbol)
+                              else "The Company page has this coin's figures." if company.supported(symbol)
                               else "Fundamentals exist for stocks only, not for crypto, pairs or indices.")
 
     def show_message(self, text: str):

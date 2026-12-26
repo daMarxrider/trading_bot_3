@@ -152,7 +152,8 @@ The grid and every panel come back on the next start. The Android app keeps a si
 
 A panel at the right of the chart with one page per category. The topmost button collapses it to a narrow strip (`»`)
 and expands it again (`«`); the category buttons below it switch pages and also open a collapsed sidebar. The app
-remembers whether it was open and which category was shown.
+remembers whether it was open and which category was shown. Drag its left edge to make it wider or narrower;
+double-click the edge for the default width.
 
 * **📰 News**: headlines for the symbol on the chart, for stocks and crypto pairs alike (Yahoo Finance). They follow
   the chart when you switch symbols and refresh every 5 minutes, and load only while the sidebar shows them. Click a

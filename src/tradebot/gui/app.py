@@ -57,6 +57,7 @@ from tradebot.gui.touch import has_touchscreen
 from tradebot.gui.updates import UpdateBanner, check_enabled
 from tradebot.gui.scanner import ScannerView
 from tradebot.gui.views import BacktestView, NewsView, PortfolioView, ScreenerView
+from tradebot.gui.company import CompanyPage
 from tradebot.gui.symbol_dialog import SymbolContext
 from tradebot.symbols import disk_symbol_search, symbol_name, yahoo_search
 
@@ -96,6 +97,7 @@ class MainWindow(QMainWindow):
         # after a closed window is gone, and keep it alive until then)
         QTimer.singleShot(1500, self._prewarm_symbol_dialog)
         QTimer.singleShot(2000, self.chart.prewarm_studies)  # and the indicator dialog before the first "/" (#230)
+        self.company = CompanyPage(engine, themes, search, lambda: self.chart.symbol.text().strip())  # #435
         self.screener = ScreenerView(engine, themes, symbols)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
         self.chart.watchlists.changed.connect(self.scanner.watchlists_changed)
@@ -117,7 +119,8 @@ class MainWindow(QMainWindow):
         self.bots.running_changed.connect(self._bots_running)
         self.scripts_page = ScriptsView(themes)
         self.scripts_page.reloaded.connect(self.scanner._script_reloaded)  # the scanner and the charts follow a reload
-        groups = [("Markets", [("Chart", "chart", self.chart), ("Screener", "screener", self.screener),
+        groups = [("Markets", [("Chart", "chart", self.chart), ("Company", "company", self.company),
+                               ("Screener", "screener", self.screener),
                                ("Scanner", "scanner", self.scanner), ("Pairs", "pairs", self.pairs), ("News", "news", self.news),
                                ("Calendar", "calendar", self.calendar)]),
                   ("Strategies", [("Backtest", "flask", self.lab), ("Evolve", "dna", self.evolve), ("Basket", "basket", self.basket),
@@ -204,6 +207,13 @@ class MainWindow(QMainWindow):
             self.chart.open_symbol(sym)
 
         self.screener.open_symbol.connect(chart_symbol)
+        self.company.open_symbol.connect(chart_symbol)
+
+        def company_page(sym):
+            self.company.show_symbol(sym)  # first, so showing the page doesn't load the chart's symbol
+            next(b for b in group.buttons() if b.text() == "Company").click()
+
+        self.chart.info.open_company.connect(company_page)
 
         def release_on_chart(when):
             self.stack.setCurrentWidget(self.chart)
