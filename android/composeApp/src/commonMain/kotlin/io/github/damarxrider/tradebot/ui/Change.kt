@@ -35,7 +35,7 @@ data class FormattedChange(val direction: Direction, val text: String) {
 }
 
 private const val MINUS = "−" // typographic minus, as in the mockups
-private const val MAX_DECIMALS = 8
+private const val MAX_DECIMALS = 9
 
 /**
  * Formats a change the way the mockups do: sign, en-US digit grouping, fixed [decimals], [suffix].

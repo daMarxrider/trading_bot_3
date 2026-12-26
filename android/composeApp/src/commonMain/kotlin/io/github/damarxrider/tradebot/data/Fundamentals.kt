@@ -292,12 +292,23 @@ class FundamentalsClient(
     }
 
     /** quoteSummary's answer for [modules]; null when Yahoo has none of them for [symbol] (its 404), a throw when it fails. */
-    private suspend fun summary(symbol: String, modules: String): JsonObject? {
+    internal suspend fun summary(symbol: String, modules: String): JsonObject? = signed(symbol, "quoteSummary") {
+        appendPathSegments("v10", "finance", "quoteSummary", symbol)
+        parameters.append("modules", modules)
+    }
+
+    /** The quote's fields, some of which quoteSummary doesn't have (a fund's fee); null when Yahoo doesn't know [symbol]. */
+    internal suspend fun quoteFields(symbol: String): JsonObject? = signed(symbol, "quoteResponse") {
+        appendPathSegments("v7", "finance", "quote")
+        parameters.append("symbols", symbol)
+    }
+
+    /** The first result of [answer] from an address that needs the session; null for a 404. */
+    private suspend fun signed(symbol: String, answer: String, address: URLBuilder.() -> Unit): JsonObject? {
         for (attempt in 0..1) {
             val (cookie, crumb) = session(renew = attempt > 0)
             val url = URLBuilder(baseUrl).apply {
-                appendPathSegments("v10", "finance", "quoteSummary", symbol)
-                parameters.append("modules", modules)
+                address()
                 parameters.append("crumb", crumb)
             }.build()
             val response = try {
@@ -311,7 +322,7 @@ class FundamentalsClient(
             val text = response.bodyAsText()
             if (response.status.value == 404) return null
             if (!response.status.isSuccess()) throw MarketDataException("$SOURCE: HTTP ${response.status.value} for $symbol")
-            return runCatching { Json.parseToJsonElement(text).jsonObject["quoteSummary"]!!.jsonObject["result"]!!.jsonArray[0].jsonObject }
+            return runCatching { Json.parseToJsonElement(text).jsonObject[answer]!!.jsonObject["result"]!!.jsonArray[0].jsonObject }
                 .getOrElse { throw MarketDataException("$SOURCE: no data for $symbol") }
         }
         throw MarketDataException("$SOURCE: refused")

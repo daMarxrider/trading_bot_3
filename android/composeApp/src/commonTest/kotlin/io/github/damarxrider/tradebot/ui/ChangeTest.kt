@@ -57,7 +57,7 @@ class ChangeTest {
     @Test
     fun fixedFormatRejectsBadInput() {
         assertFailsWith<IllegalArgumentException> { formatFixed(1.0, -1) }
-        assertFailsWith<IllegalArgumentException> { formatFixed(1.0, 9) }
+        assertFailsWith<IllegalArgumentException> { formatFixed(1.0, 10) }
         assertFailsWith<IllegalArgumentException> { formatFixed(Double.NaN, 2) }
     }
 }

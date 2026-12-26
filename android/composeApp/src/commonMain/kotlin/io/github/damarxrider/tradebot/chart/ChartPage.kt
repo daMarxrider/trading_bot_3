@@ -95,6 +95,7 @@ fun ChartPage(
     drawings: DrawingsState,
     sources: EventSources,
     modifier: Modifier = Modifier,
+    onOpenCompany: (String) -> Unit = {},
 ) {
     val symbol = state.symbol.symbol
     val timeframe = state.timeframe
@@ -374,6 +375,7 @@ fun ChartPage(
             sources.fundamentals,
             peek = SHEET_PEEK,
             maxHeight = sheetMax,
+            onOpenCompany = onOpenCompany,
             onOpenNews = { reading = it },
             modifier = Modifier.align(Alignment.BottomCenter),
         )

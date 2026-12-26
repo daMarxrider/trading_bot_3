@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.company.companySupported
 import io.github.damarxrider.tradebot.data.Day
 import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.FundamentalsParser
@@ -39,9 +41,16 @@ import io.github.damarxrider.tradebot.ui.Tip
  * next and past earnings, split and ex-dividend dates. Growth figures carry a direction: colour plus a triangle.
  */
 @Composable
-internal fun InfoPanel(symbol: String, client: FundamentalsClient, active: Boolean) {
+internal fun InfoPanel(symbol: String, client: FundamentalsClient, active: Boolean, onOpenCompany: (String) -> Unit) {
+    val company: (@Composable () -> Unit)? = if (!companySupported(symbol)) null else {
+        { TextButton(onClick = { onOpenCompany(symbol) }, Modifier.padding(horizontal = 4.dp)) { Text("Open in Company") } }
+    }
     if (!FundamentalsParser.supported(symbol)) {
-        Note("No fundamentals for $symbol. Yahoo has them for stocks and ETFs, not for crypto pairs, indices or ratios.")
+        if (company == null) Note("No fundamentals for $symbol. Yahoo has them for stocks and ETFs, not for indices or ratios.")
+        else Column {
+            company()
+            Note("The Company page has this coin's figures.")
+        }
         return
     }
     var snap by remember(symbol) { mutableStateOf<Snapshot?>(null) }
@@ -50,7 +59,7 @@ internal fun InfoPanel(symbol: String, client: FundamentalsClient, active: Boole
     when {
         s == null -> Note("Loading $symbol's fundamentals…")
         !s.fundamentals.hasData && s.events.isEmpty() -> Note("Couldn't load $symbol's fundamentals. ${s.error}")
-        else -> Facts(s)
+        else -> Facts(s, company)
     }
 }
 
@@ -68,7 +77,7 @@ private val FIELD_TIPS = mapOf(
 )
 
 @Composable
-private fun Facts(s: Snapshot) {
+private fun Facts(s: Snapshot, company: (@Composable () -> Unit)?) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val f = s.fundamentals
@@ -79,6 +88,7 @@ private fun Facts(s: Snapshot) {
         if (s.error.isNotEmpty()) {
             Text("Not updated: ${s.error}", Modifier.padding(horizontal = 16.dp), color = colors.warn, style = type.label)
         }
+        company?.invoke()
         for ((label, value, kind) in f.fields) {
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 16.dp),

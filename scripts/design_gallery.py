@@ -33,7 +33,7 @@ SIZES = ((1440, 900), (1024, 640))
 THEMES = ("graphite", "paper", "liquid", "rune")
 #: the Android app's pages: the bottom-bar group, then the tab
 ANDROID_PAGES = (
-    [("Markets", t) for t in ("Chart", "Screener", "Scanner", "Pairs", "News", "Calendar")]
+    [("Markets", t) for t in ("Chart", "Company", "Screener", "Scanner", "Pairs", "News", "Calendar")]
     + [("Strategies", t) for t in ("Backtest", "Evolve", "Basket", "Scripts")]
     + [("Account", t) for t in ("Bots", "Portfolio", "Journal")]
 )

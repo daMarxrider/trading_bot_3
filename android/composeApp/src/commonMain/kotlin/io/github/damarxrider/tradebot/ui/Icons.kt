@@ -54,6 +54,7 @@ object TbIcons {
     val Refresh = icon("refresh", "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7")
     val Share = icon("share", "M12 4v12M7 9l5-5 5 5M5 14v6h14v-6")
     val Calendar = icon("calendar", "M4 6h16v14H4zM4 10h16M8 3v5M16 3v5")
+    val Company = icon("company", "M4 21V5l8-2v18M12 9h8v12M3 21h18M7 8h2M7 12h2M7 16h2M15 13h2M15 17h2")
     val Alert = icon("alert", "M12 3l10 18H2zM12 10v5M12 18h.01")
     val Stop = icon("stop", "M6 6h12v12H6z")
     val More = icon("more", "M12 5h.01M12 12h.01M12 19h.01")
