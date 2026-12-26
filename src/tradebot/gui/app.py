@@ -59,10 +59,13 @@ from tradebot.gui.updates import UpdateBanner, check_enabled
 from tradebot.gui.scanner import ScannerView
 from tradebot.gui.views import BacktestView, NewsView, PortfolioView, ScreenerView
 from tradebot.gui.company import CompanyPage
+from tradebot.gui.start import StartPage
 from tradebot.gui.symbol_dialog import SymbolContext
 from tradebot.symbols import disk_symbol_search, symbol_name, yahoo_search
 
 log = logging.getLogger(__name__)
+
+START_LAST = "last_page"  #: the settings key of the page that was open last
 
 THEME_CHANGE = QEvent.Type(210)  #: QEvent::ThemeChange, which PyQt6 doesn't name
 #: a system theme change, or a new application font reaching the window (Qt hands
@@ -74,7 +77,7 @@ SYSTEM_LOOK_CHANGES = (THEME_CHANGE, QEvent.Type.FontChange, QEvent.Type.StyleCh
 
 class MainWindow(QMainWindow):
     def __init__(self, themes: ThemeManager, theme_key: str = "graphite", settings: Settings | None = None,
-                 opengl: bool = False, glass_blur: bool = False, glass_motion: str = "system"):
+                 opengl: bool = False, glass_blur: bool = False, glass_motion: str = "system", start_page: str = "chart"):
         super().__init__()
         plot_hover.install()  # every chart shows its values on hover
         self.setWindowTitle("tradebot")
@@ -99,6 +102,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1500, self._prewarm_symbol_dialog)
         QTimer.singleShot(2000, self.chart.prewarm_studies)  # and the indicator dialog before the first "/" (#230)
         self.company = CompanyPage(engine, themes, search, lambda: self.chart.symbol.text().strip())  # #435
+        self.start = StartPage(engine, themes, lambda: self.chart.watchlists.symbols())  # #440
         self.screener = ScreenerView(engine, themes, symbols)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
         self.chart.watchlists.changed.connect(self.scanner.watchlists_changed)
@@ -120,7 +124,8 @@ class MainWindow(QMainWindow):
         self.bots.running_changed.connect(self._bots_running)
         self.scripts_page = ScriptsView(themes)
         self.scripts_page.reloaded.connect(self.scanner._script_reloaded)  # the scanner and the charts follow a reload
-        groups = [("Markets", [("Chart", "chart", self.chart), ("Company", "company", self.company),
+        groups = [("", [("Start", "start", self.start)]),
+                  ("Markets", [("Chart", "chart", self.chart), ("Company", "company", self.company),
                                ("Screener", "screener", self.screener),
                                ("Scanner", "scanner", self.scanner), ("Pairs", "pairs", self.pairs), ("News", "news", self.news),
                                ("Calendar", "calendar", self.calendar)]),
@@ -154,12 +159,14 @@ class MainWindow(QMainWindow):
         nav.setContentsMargins(0, 0, 0, 0)
         nav.setSpacing(2)
         group = QButtonGroup(self)
+        self._nav_buttons: dict[str, QPushButton] = {}
         self._nav_icons: list[tuple[QPushButton, str]] = []
         index = 0
         for title, items in groups:
-            heading = QLabel(title)
-            heading.setObjectName("NavGroup")
-            nav.addWidget(heading)
+            if title:
+                heading = QLabel(title)
+                heading.setObjectName("NavGroup")
+                nav.addWidget(heading)
             for name, glyph, page in items:
                 n = index
                 index += 1
@@ -170,8 +177,7 @@ class MainWindow(QMainWindow):
                 group.addButton(btn)
                 nav.addWidget(btn)
                 self._nav_icons.append((btn, glyph))
-                if n == 0:
-                    btn.setChecked(True)
+                self._nav_buttons[name] = btn
         nav.addStretch()
         self.alerts_btn = QPushButton("Alerts", objectName="Nav", toolTip="Price/indicator alerts and scheduled scans")
         self.alerts_btn.clicked.connect(self.show_alerts)  # #156
@@ -203,8 +209,7 @@ class MainWindow(QMainWindow):
 
         # cross-page navigation
         def chart_symbol(sym):
-            self.stack.setCurrentWidget(self.chart)
-            group.buttons()[0].setChecked(True)
+            self.show_page("Chart")
             self.chart.open_symbol(sym)
 
         self.screener.open_symbol.connect(chart_symbol)
@@ -212,21 +217,22 @@ class MainWindow(QMainWindow):
 
         def company_page(sym):
             self.company.show_symbol(sym)  # first, so showing the page doesn't load the chart's symbol
-            next(b for b in group.buttons() if b.text() == "Company").click()
+            self.show_page("Company")
 
         self.chart.info.open_company.connect(company_page)
+        self.start.open_symbol.connect(chart_symbol)
+        self.start.open_company.connect(company_page)
+        self.start.open_page.connect(self.show_page)
 
         def release_on_chart(when):
-            self.stack.setCurrentWidget(self.chart)
-            group.buttons()[0].setChecked(True)
+            self.show_page("Chart")
             self.chart.show_time(when)
 
         self.calendar.open_time.connect(release_on_chart)
         self.news.open_symbol.connect(chart_symbol)
 
         def scanned_symbol(sym, timeframe, indicator, params):
-            self.stack.setCurrentWidget(self.chart)
-            group.buttons()[0].setChecked(True)
+            self.show_page("Chart")
             self.chart.show_scanned(sym, timeframe, indicator, params)
 
         self.scanner.open_chart.connect(scanned_symbol)
@@ -297,6 +303,9 @@ class MainWindow(QMainWindow):
         blur.prepare(self, self.blur_backend)
         themes.changed.connect(lambda _: self._sync_blur())
         themes.apply(self.theme_key)  # starting with the configured theme isn't a choice to save
+        wanted = settings.get(START_LAST, "Chart") if start_page == "last" and settings else {"start": "Start"}.get(start_page, "Chart")
+        self.show_page(wanted if wanted in self._nav_buttons else "Chart")
+        self.stack.currentChanged.connect(self._remember_page)
         self.chart.load()
         if self.chart.opengl_note:  # GPU rendering is on but OpenGL isn't available (#71)
             self.statusBar().showMessage(self.chart.opengl_note, 15000)
@@ -314,6 +323,16 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self.bots.shutdown()  # the bots' state is saved, they resume when started again
         super().closeEvent(event)
+
+    def show_page(self, name: str):
+        """A page of the sidebar, by its name."""
+        self._nav_buttons[name].click()
+
+    def _remember_page(self, _index: int):
+        """For "the last page open" as the first page (#440)."""
+        name = next((n for n, b in self._nav_buttons.items() if b.isChecked()), None)
+        if name and self._app_settings is not None:
+            self._app_settings.set(START_LAST, name)
 
     def show_about(self):
         dialogs.exec_dialog(AboutDialog(self))
@@ -473,7 +492,8 @@ def main(argv: list[str] | None = None) -> int:
     themes = ThemeManager(touch=mode == "on" or (mode == "auto" and has_touchscreen()))
     window = MainWindow(themes, config.get("theme", "graphite"), Settings(), opengl=bool(config.get("gpu_rendering", False)),
                         glass_blur=blur.wants_blur(config),
-                        glass_motion=str(config.get(motion.CONFIG_KEY, motion.DEFAULT)))
+                        glass_motion=str(config.get(motion.CONFIG_KEY, motion.DEFAULT)),
+                        start_page=str(config.get("start_page", "start")))
     window.show()
     if getattr(sys, "frozen", False) and check_enabled():  # a source install's version number says nothing (#302)
         QTimer.singleShot(3000, window.update_banner.check)  # in the background, after the window is up

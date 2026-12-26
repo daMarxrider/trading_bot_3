@@ -166,6 +166,7 @@ class SettingsDialog(QDialog):
         form.addRow("Glass motion", self._glass_motion_box())
         col.addLayout(form)
         lay.addWidget(box)
+        lay.addWidget(self._opening_box())
         lay.addWidget(self._rendering_box())
         lay.addStretch()
         return page
@@ -189,6 +190,24 @@ class SettingsDialog(QDialog):
         box.setEnabled(self.themes.current.liquid or self.themes.current.rune)
         self.themes.changed.connect(lambda t: box.setEnabled(t.liquid or t.rune))
         return box
+
+    def _opening_box(self) -> QGroupBox:
+        """Which page tradebot opens with (#440), read at startup."""
+        box = QGroupBox("Opening")
+        form = QFormLayout(box)
+        self.start_box = QComboBox()
+        for key, text in (("start", "Start: the markets today"), ("chart", "Chart"), ("last", "The page that was open last")):
+            self.start_box.addItem(text, key)
+        self.start_box.setCurrentIndex(max(self.start_box.findData(load_config().get("start_page", "start")), 0))
+        self.start_box.currentIndexChanged.connect(self._save_start_page)
+        form.addRow("tradebot opens with", self.start_box)
+        return box
+
+    def _save_start_page(self, _index: int):
+        if save_config_value("start_page", self.start_box.currentData()):
+            self.message.emit(f"tradebot opens with: {self.start_box.currentText()}")
+        else:
+            self.message.emit(f"First page not saved: couldn't write {config_path()}")
 
     def _rendering_box(self) -> QGroupBox:
         """The interface size and GPU rendering of the chart (#71), both read at startup."""

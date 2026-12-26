@@ -15,6 +15,8 @@ file is created, and an empty field removes its line.
   macOS (needs `pyobjc`). On native Wayland (including Hyprland and other wlroots compositors, where blur is a
   compositor rule) and wherever the call fails, the painted gradient stays. The UI font is IBM Plex Sans (SIL Open Font License, bundled). It applies right away
   (`theme = "graphite"` in the config).
+* **Opening**: which page tradebot opens with: [Start](start.md) (the default), the chart, or the page that was open
+  last (`start_page = "start"`, `"chart"` or `"last"`).
 * **GPU rendering (experimental)**: draws the chart through OpenGL for smoother panning (`gpu_rendering = true`). Off
   by default, applies after a restart. Without OpenGL (no driver, a VM, a remote desktop) the chart uses the normal
   renderer and the status bar says so.
