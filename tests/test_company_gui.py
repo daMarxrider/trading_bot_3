@@ -4,6 +4,7 @@
 
 import os
 import sys
+from datetime import date, timedelta
 
 import pytest
 
@@ -11,7 +12,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
@@ -93,9 +95,87 @@ def test_a_row_opens_and_closes_by_click_and_by_key(page):
 
 def test_a_row_without_details_stays_shut(page):
     page.load("BTC/USDT")
-    row = page.rows[-1]
+    row = next(r for r in page.rows if r.q.id == "paying")
     QTest.mouseClick(row, Qt.MouseButton.LeftButton)
     assert not row.is_open and row.focusPolicy() == Qt.FocusPolicy.NoFocus
+
+
+@pytest.fixture
+def networked(page, monkeypatch):
+    """Bitcoin with three years of wallets and 20 weeks of transactions."""
+    def more(c):
+        c.network = {"wallets": [(date(2023, 12, 25) + timedelta(weeks=i), 1000.0 + i) for i in range(156)],
+                     "transactions": [(date(2026, 8, 10) + timedelta(weeks=i), 5000.0) for i in range(20)]}
+        return True
+
+    monkeypatch.setattr(co, "load_more", more)
+    page.load("BTC/USDT")
+    row = next(r for r in page.rows if r.q.id == "used")
+    row.set_open(True)
+    return row
+
+
+def test_an_opened_question_shows_its_history_and_the_time_can_be_chosen(networked):
+    view = networked.history
+    assert view.isVisible() and len(view.chart.points) == 156  # five years are chosen, there are three
+    view.spans.button(0).click()
+    assert len(view.chart.points) == 53 and view.chart.points[-1][1] == 1155.0
+    assert "1,155" in view.chart.accessibleName()
+    assert not view.spans.button(1).isEnabled()
+
+
+def test_another_series_of_a_question(networked):
+    view = networked.history
+    view.names.button(1).click()
+    assert view.chart.series.name == "Transactions" and "Transactions a day" in view.text.text()
+    assert not view.spans.button(0).isEnabled() and len(view.chart.points) == 20
+
+
+def test_pointing_at_the_history_tells_the_week(networked, app):
+    chart = networked.history.chart
+    QTest.mouseMove(chart, chart.rect().center())
+    chart._at = None
+    chart.mouseMoveEvent(QMouseEvent(QEvent.Type.MouseMove, QPointF(1, 50), QPointF(1, 50), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                                     Qt.KeyboardModifier.NoModifier))
+    assert chart._at == 0
+    chart.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert chart._at is None
+
+
+def test_a_click_in_the_history_does_not_close_it(networked):
+    QTest.mouseClick(networked, Qt.MouseButton.LeftButton, pos=networked.history.geometry().center())
+    assert networked.is_open
+    QTest.mouseClick(networked, Qt.MouseButton.LeftButton, pos=QPoint(20, 20))
+    assert not networked.is_open and not networked.history.isVisible()
+
+
+def test_what_takes_longer_arrives_on_the_open_page_and_keeps_what_is_open(page, monkeypatch):
+    monkeypatch.setattr(co, "load_more", lambda c: c.network.update(mood=[(date(2026, 12, 14), 50.0), (date(2026, 12, 21), 13.0)]) or True)
+    page.slow = True
+    page.load("BTC/USDT")
+    page.waiting.pop(0)()
+    assert "Loading its network" in page.source.text() and "bets" not in [r.q.id for r in page.rows]
+    next(r for r in page.rows if r.q.id == "size").set_open(True)
+    page.waiting.pop(0)()
+    assert "Loading" not in page.source.text() and "bets" in [r.q.id for r in page.rows]
+    assert [r.q.id for r in page.rows if r.is_open] == ["size"]
+
+
+def test_what_arrives_after_another_symbol_was_opened_is_dropped(page, monkeypatch):
+    monkeypatch.setattr(co, "load_more", lambda c: True)
+    page.slow = True
+    page.load("BTC/USDT")
+    page.waiting.pop(0)()
+    page.load("EX.DE")
+    page.waiting.pop()()
+    rows = page.rows
+    page.waiting.pop(0)()  # the coin's network
+    assert page.company.symbol == "EX.DE" and page.rows is rows
+
+
+def test_a_network_that_cannot_be_loaded_leaves_the_page_as_it_is(page):
+    page.load("BTC/USDT")  # fetch_more is offline here
+    assert page.rows and "Loading" not in page.source.text() and "Coin Metrics" not in page.source.text()
 
 
 def test_a_fund_and_a_coin_have_their_own_content(page):

@@ -193,6 +193,14 @@ jobs:
           ${{ matrix.gui }} & pid=$!
           sleep 20
           kill -0 $pid  # still running after 20 s = the GUI started fine
+          # the launcher entry on the first start (#436): Windows adds it, Linux asks first and has written nothing
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            lnk="$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/Tradebot.lnk"
+            for _ in {1..20}; do [[ -f "$lnk" ]] && break; sleep 2; done  # PowerShell can be slow to start
+            test -f "$lnk"
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            test ! -e "${XDG_DATA_HOME:-$HOME/.local/share}/applications/tradebot.desktop"
+          fi
           kill $pid
 
       - name: Package
@@ -212,12 +220,29 @@ jobs:
           elif [[ "$RUNNER_OS" == macOS ]]; then
             asset=tradebot-$version-${{ matrix.platform }}.zip
             ditto -c -k --keepParent dist/tradebot.app "$asset"  # keeps the bundle's symlinks and ad-hoc signature
+            # the disk image: the app next to a link to /Applications to drag it to (#436)
+            dmg=tradebot-$version-${{ matrix.platform }}.dmg
+            folder=$(mktemp -d)
+            ditto dist/tradebot.app "$folder/tradebot.app"
+            ln -s /Applications "$folder/Applications"
+            for try in 1 2 3; do  # hdiutil fails now and then with "Resource busy" on the runners
+              hdiutil create -volname tradebot -srcfolder "$folder" -fs HFS+ -format UDZO -ov "$dmg" && break
+              if [[ $try == 3 ]]; then exit 1; fi
+              sleep 10
+            done
+            hdiutil verify "$dmg"
+            mnt=$(mktemp -d)
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+            codesign --verify --deep --strict "$mnt/tradebot.app"
+            [[ "$(readlink "$mnt/Applications")" == /Applications ]]
+            hdiutil detach "$mnt" || { sleep 5; hdiutil detach -force "$mnt"; }
           else
             asset=tradebot-$version-${{ matrix.platform }}.tar.gz
             tar -czf "$asset" -C dist tradebot  # tar keeps the executable bit, which artifact zips would drop
           fi
           if [[ "$RUNNER_OS" == macOS ]]; then sha="shasum -a 256"; else sha=sha256sum; fi  # each OS lacks the other
           $sha "$asset" > "$asset.sha256"
+          if [[ "$RUNNER_OS" == macOS ]]; then $sha "$dmg" > "$dmg.sha256"; fi
 
       - uses: actions/upload-artifact@v7
         with:

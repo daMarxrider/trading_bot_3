@@ -105,10 +105,10 @@ def base_asset(symbol: str) -> str:
     return symbol.split("/")[0].lower()
 
 
-def http_json(url: str):
+def http_json(url: str, timeout: float = TIMEOUT):
     """GET ``url`` as JSON (standard library only); raises on network or HTTP errors."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 - fixed https endpoints
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed https endpoints
         return json.loads(resp.read().decode("utf-8"))
 
 

@@ -239,7 +239,11 @@ def test_a_bond_fund_shows_ratings_and_not_the_overlapping_government_share():
 
 def test_a_fund_has_its_own_questions():
     c = make(raw_fund())
-    assert [q.id for q in co.questions(c, TODAY)] == ["holding", "cost", "done", "falling", "paying", "size"]
+    groups = {}
+    for q in co.questions(c, TODAY):
+        groups.setdefault(q.group, []).append(q.id)
+    assert groups == {"What you buy": ["holding", "valued", "bonds", "size"], "What it costs you": ["cost", "fair", "trade"],
+                      "How it moves": ["done", "falling", "swinging", "with", "paying"]}
     assert ask(c, "holding").answer == "15% in the 2 largest"
     assert ask(c, "cost").answer == "€2.00 a year"  # 0.2% of 1,000
     assert ask(c, "paying").answer == "Nothing"
@@ -441,3 +445,235 @@ def test_amounts_read_short(value, currency, text):
 
 def test_fetched_is_the_time_of_the_request():
     assert abs(co.load("EX.DE", lambda s: raw_company()).fetched - time.time()) < 60
+
+
+# -- more about a fund -----------------------------------------------------------------------------
+
+
+def with_averages(classes=None, **averages):
+    raw = raw_fund()
+    raw["fund"]["averages"] = averages
+    raw["fund"]["classes"] = classes or raw["fund"]["classes"]
+    return make(raw)
+
+
+def test_a_stock_funds_companies_are_priced_in_years_of_profit():
+    q = ask(with_averages(earnings=22.2, book=4.9, **{"category earnings": 25.0}), "valued")
+    assert q.answer == "22 years of profit"
+    assert q.details == [("Price / earnings", "22.2"), ("Price / book value", "4.9"), ("Price / earnings, funds of its kind", "25.0")]
+
+
+def test_a_bond_funds_few_stocks_are_not_priced():
+    assert ask(with_averages({"bondPosition": 0.95, "stockPosition": 0.05}, earnings=22.0), "valued").answer == "Not known"
+
+
+def bond_fund(moves, rates, classes=None, **info):
+    """Weekly prices and the interest rate beside them, both as steps from week to week."""
+    price, rate, prices, levels = 100.0, 4.0, [], []
+    for m, r in zip(moves, rates):
+        price, rate = price * (1 + m), rate + r
+        prices.append(price)
+        levels.append(rate)
+    raw = raw_fund(currency="USD", **info)
+    raw["fund"]["classes"] = classes or {"bondPosition": 1.0}
+    raw["prices"] = daily(*[v for v in prices for _ in range(7)])
+    c = co.parse("BONDS", raw)
+    c.others = {co.RATE: mondays(levels)}
+    return c
+
+
+UP_DOWN = [0.1, -0.1, 0.05, -0.05] * 15
+
+
+def test_what_a_rate_rise_costs_is_measured_from_the_funds_own_moves():
+    c = bond_fund([-0.15 * r for r in UP_DOWN], UP_DOWN)  # 15 % down for one percentage point
+    assert ask(c, "bonds").answer == "About 15% down" and co.RATE not in co.together(c)
+
+
+def test_a_fund_that_does_not_follow_the_rate():
+    assert ask(bond_fund([0.01, 0.01, -0.01, -0.01] * 15, UP_DOWN), "bonds").answer == "Little changes"
+
+
+@pytest.mark.parametrize("change", [{"classes": {"stockPosition": 1.0}}, {"weeks": 20}])
+def test_no_answer_about_rates_for_stocks_or_a_short_time(change):
+    steps = UP_DOWN[:change.get("weeks", 60)]
+    assert ask(bond_fund([-0.15 * r for r in steps], steps, change.get("classes")), "bonds").answer == "Not known"
+
+
+def us_fund(**info):
+    return co.parse("FUND", raw_fund(**{"currency": "USD", "regularMarketPrice": 102.0, "previousClose": 102.0, "navPrice": 100.0, **info}))
+
+
+@pytest.mark.parametrize("price, answer", [(102.0, "2.0% too much"), (97.0, "3.0% too little"), (100.05, "Yes, as good as exact")])
+def test_the_price_of_a_fund_against_what_it_holds(price, answer):
+    assert ask(us_fund(regularMarketPrice=price, previousClose=price), "fair").answer == answer
+
+
+def test_a_days_move_is_not_taken_for_a_gap():
+    # the value is the last close's: 100 against 100 then, not against today's 103
+    assert ask(us_fund(regularMarketPrice=103.0, previousClose=100.0), "fair").answer == "Yes, as good as exact"
+
+
+def test_a_value_in_an_unnamed_currency_is_not_compared():
+    assert ask(make(raw_fund(navPrice=58.0)), "fair").answer == "Not known"
+
+
+def test_the_gap_between_buying_and_selling():
+    assert ask(us_fund(bid=101.9, ask=102.1), "trade").answer == "$1.96 per $1,000"  # 0.2 / 102 of 1,000
+
+
+@pytest.mark.parametrize("bid, ask_price", [(0.0, 102.1), (50.0, 102.1), (102.1, 101.9), (10.0, 10.1)])
+def test_leftover_offers_at_night_are_not_a_gap(bid, ask_price):
+    q = ask(us_fund(bid=bid, ask=ask_price, averageVolume=1e6), "trade")
+    assert q.answer == "$102 m a day"
+
+
+# -- how a fund or coin moves ------------------------------------------------------------------------
+
+
+def moving(*values, **info):
+    raw = raw_coin(**info)
+    raw["prices"] = daily(*values)
+    return co.parse("BTC/USDT", raw)
+
+
+def test_the_daily_swing_is_the_deviation_of_the_daily_changes():
+    # up and down by the same factor every day: ln(1.02) = 1.98 % either way
+    q = ask(moving(*[100.0, 102.0] * 100), "swinging")
+    assert q.answer == "2.0% a day" and "about as always" in q.text
+
+
+def test_too_few_days_have_no_swing():
+    assert ask(moving(*[100.0, 102.0] * 40), "swinging").answer == "Not known"
+
+
+def mondays(values, start=date(2024, 1, 1)):  # a Monday
+    return [(start + timedelta(weeks=i), v) for i, v in enumerate(values)]
+
+
+def test_what_moves_the_same_way_every_week_correlates_fully_and_the_opposite_reversed():
+    wave = [100.0, 110.0, 105.0, 120.0, 90.0] * 12
+    c = moving(*[v for v in wave for _ in range(7)])
+    c.others = {"Gold": mondays(wave), "US stocks": mondays([1 / v for v in wave]), "Short": mondays(wave[:10])}
+    assert co.together(c) == pytest.approx({"Gold": 1.0, "US stocks": -1.0})
+    c.others = {"Gold": mondays(wave)}
+    assert ask(c, "with").answer == "Gold"
+    c.others = {"US stocks": mondays([1 / v for v in wave])}
+    assert ask(c, "with").answer == "Against US stocks"
+
+
+def test_bitcoin_is_not_compared_with_itself():
+    wave = [100.0, 110.0, 105.0, 120.0, 90.0] * 12
+    c = moving(*[v for v in wave for _ in range(7)])
+    c.others = {"Bitcoin": mondays(wave)}
+    assert ask(c, "with").answer == "Not known"
+
+
+# -- a coin's network --------------------------------------------------------------------------------
+
+
+def networked(**series):
+    c = coin()
+    c.network = {name: mondays(values, date(2025, 12, 1)) for name, values in series.items()}
+    return c
+
+
+def test_active_wallets_against_a_year_ago():
+    q = ask(networked(wallets=[400_000.0] * 5 + [500_000.0] * 50, transactions=[1000.0] * 55), "used")
+    assert q.answer == "500,000 active wallets a day" and q.trend == 1 and "25% more than a year ago" in q.text
+    assert [s.name for s in q.history] == ["Active wallets", "Transactions"]
+    assert ("Active wallets", "500,000 (+25% in a year)") in q.details
+
+
+def test_a_coin_without_a_known_network_has_no_question_about_it():
+    ids = [q.id for q in co.questions(coin(), TODAY)]
+    assert not {"used", "moved", "fees", "in_profit", "on_exchanges", "bets", "owned"} & set(ids)
+
+
+def test_what_is_traded_on_exchanges_and_what_moves_on_the_chain_stay_apart():
+    c = networked(volume=[9e9] * 10, moved=[18e9] * 10)
+    assert ask(c, "moved").answer == "$18.0 bn a day" and [s.name for s in ask(c, "moved").history] == ["Moved on the chain"]
+    assert [s.name for s in ask(c, "trade").history] == ["Traded on exchanges"]
+
+
+@pytest.mark.parametrize("ratio, answer, trend", [(1.8, "80% up", 1), (0.7, "30% down", -1), (1.01, "About even", 0)])
+def test_whether_holders_are_in_profit(ratio, answer, trend):
+    q = ask(networked(paid=[2.0, ratio]), "in_profit")
+    assert (q.answer, q.trend) == (answer, trend)
+
+
+def test_coins_on_exchanges_are_counted_not_added_up_from_the_flows():
+    q = ask(networked(on_exchanges=[0.13] * 5 + [0.12] * 50, to_exchanges=[-1e9] * 55), "on_exchanges")
+    assert q.answer == "12.0% of all" and q.details[:2] == [("A month ago", "12.0%"), ("A year ago", "13.0%, 200,000 coins more")]  # 1 % of 20 m
+
+
+@pytest.mark.parametrize("rate, answer", [(0.11, "Neither way"), (0.40, "On a rise"), (-0.10, "On a fall")])
+def test_the_usual_funding_is_no_bet_on_a_rise(rate, answer):
+    assert ask(networked(funding=[0.1, rate]), "bets").answer == answer
+
+
+def test_the_mood_alone_when_there_is_no_perpetual():
+    assert ask(networked(mood=[50.0, 13.0]), "bets").answer == "13 of 100: extreme fear"
+
+
+def test_fees_against_the_market_value():
+    q = ask(networked(fees=[1e6] * 60), "fees")
+    assert q.answer == "$1.0 m a day" and ("Market value / fees of a year", "2,740") in q.details  # 1e12 / 365e6
+
+
+def test_the_companies_that_hold_a_coin():
+    c = coin()
+    c.owners = {"coins": 1e6, "count": 2, "companies": [["Big Corp", "US", 9e5, 0.045], ["Small Corp", "", 1e5, 0.005]]}
+    q = ask(c, "owned")
+    assert q.answer == "5.0% of all coins" and q.details == [("Big Corp (US)", "900,000, 4.50%"), ("Small Corp", "100,000, 0.50%")]
+
+
+@pytest.mark.parametrize("lo, hi, marks", [(595_583, 1_100_000, [400_000, 600_000, 800_000, 1_000_000, 1_200_000]), (0, 0.018, [0, 0.005, 0.01, 0.015, 0.02]),
+                                           (-3.0, 4.0, [-4, -2, 0, 2, 4])])
+def test_an_axis_has_round_values_around_the_line(lo, hi, marks):
+    assert co.round_marks(lo, hi) == pytest.approx(marks)
+
+
+@pytest.mark.parametrize("unit, value, text", [("n", 622_944.5, "622,944"), ("$", 0.0, "$0"), ("$", 1.4e5, "$0.14 m"), ("%", 0.1195, "11.9%"), ("hash", 825_132_811.0, "825 EH/s"),
+                                               ("x", 0.955, "0.95")])
+def test_how_a_series_says_its_values(unit, value, text):
+    assert co.Series("", [], unit).say(value) == text
+
+
+# -- loading what takes longer ------------------------------------------------------------------------
+
+MORE = {"others": {"Gold": [["2026-12-14", 1.0], ["2026-12-21", 2.0]]}, "network": {"wallets": [["2026-12-21", 5.0]]}, "owners": {"coins": 1.0, "companies": []}}
+
+
+def test_more_is_kept_and_not_asked_for_again(cache):
+    asked = []
+    c = coin()
+    assert co.load_more(c, lambda *a: asked.append(a) or MORE) and asked == [("BTC/USDT", 50000.0)]
+    assert c.network == {"wallets": [(date(2026, 12, 21), 5.0)]} and c.others["Gold"][1] == (date(2026, 12, 21), 2.0)
+    again = coin()
+    assert co.load_more(again, offline) and again.network == c.network
+
+
+def test_a_source_that_fails_keeps_what_it_had(cache):
+    co.load_more(coin(), lambda *a: MORE)
+    c = coin()
+    assert co.load_more(c, lambda *a: {"network": {"fees": [["2026-12-21", 9.0]]}, "others": {}}, max_age=0)
+    assert set(c.network) == {"wallets", "fees"} and "Gold" in c.others
+    assert co.load_more(c := coin(), offline, max_age=0) and "wallets" in c.network
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"version": 2, "fetched": 9e12, "raw": {"network": {"wallets": [["never", 1]]}}}'])
+def test_an_unreadable_file_leaves_the_page_without_more(cache, content):
+    cache.mkdir(parents=True, exist_ok=True)
+    c = coin()
+    co._path(c.symbol).with_suffix(".more.json").write_text(content, encoding="utf-8")
+    assert not co.load_more(c, offline) and c.network == {}
+
+
+def test_a_company_has_nothing_that_takes_longer():
+    assert not co.load_more(make(), lambda *a: pytest.fail("asked for"))
+
+
+def test_fewer_wallets_point_down():
+    q = ask(networked(wallets=[500_000.0] * 5 + [400_000.0] * 50), "used")
+    assert q.trend == -1 and q.text.startswith("20% fewer than a year ago.")

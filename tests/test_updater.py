@@ -136,3 +136,11 @@ def test_swap_drops_a_stage_that_is_not_newer(tmp_path):
     stage_dir, current, old = layout(tmp_path, "2.29.0")
     assert not updater.swap(stage_dir, current, old, running="2.29.0")
     assert (current / "tradebot").read_text(encoding="utf-8") == "old" and not stage_dir.exists()
+
+
+def test_the_macos_disk_image_is_not_taken_for_the_archive():
+    base = "https://github.com/x/releases/download/v2.30.0/"
+    names = [f"tradebot-v2.30.0-macos-arm64.{ext}" for ext in ("dmg", "dmg.sha256", "zip", "zip.sha256")]
+    data = {"tag_name": "v2.30.0", "assets": [{"name": n, "browser_download_url": base + n} for n in names]}
+    release = updater.parse_release(data, "macos-arm64")
+    assert release.asset_name == names[2] and release.checksum_url == base + names[3]

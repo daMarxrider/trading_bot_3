@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""The Company page (#435): one company, fund or coin. The money flow at the top, below it six
-questions with their answers; a question opens for its details. The figures and wording come from
+"""The Company page (#435): one company, fund or coin. The money flow at the top, below it the
+questions with their answers; a question opens for its details and its history. The figures and wording come from
 :mod:`tradebot.company`."""
 
 from __future__ import annotations
 
 import html
+import itertools
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -225,7 +226,7 @@ class MiniChart(QWidget):
         base = line + 1 + top * scale
         step = self.width() / len(c.values)
         for i, v in enumerate(c.values):
-            x, h, last = i * step, max(abs(v) * scale, 1.0), i == len(c.values) - 1
+            x, h, last = i * step, max(abs(v) * scale, 1.0), not c.stress or i == len(c.values) - 1
             fill = qcolor(t.accent)
             fill.setAlphaF(1.0 if last else 0.42)
             p.setPen(Qt.PenStyle.NoPen)
@@ -290,12 +291,166 @@ class MiniChart(QWidget):
             p.drawText(QRectF(self.width() - side, places[k], side, line), LEFT, f"{c.texts[i]} {c.labels[i]}")
 
 
+class HistoryChart(QWidget):
+    """A :class:`~tradebot.company.Series` over the years. Pointing at it tells the week's figure."""
+
+    def __init__(self, themes: ThemeManager):
+        super().__init__()
+        self.themes = themes
+        self.series: co.Series | None = None
+        self.points: list = []
+        self._at: int | None = None
+        self.setMouseTracking(True)
+        self.setMinimumHeight(200)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        themes.changed.connect(self.update)
+
+    def sizeHint(self) -> QSize:
+        return QSize(600, 200)
+
+    def show_series(self, series: co.Series, years: int):
+        """``years`` back from its end; 0 is all of it."""
+        end = series.points[-1][0]
+        self.series, self._at = series, None
+        self.points = [p for p in series.points if not years or (end - p[0]).days <= years * 366] or series.points
+        first, last = self.points[0], self.points[-1]
+        self.setAccessibleName(f"{series.name} from {first[0]:%B %Y}, {series.say(first[1])}, to {last[0]:%B %Y}, {series.say(last[1])}")
+        self.update()
+
+    def _plot(self) -> tuple[QRectF, float, float, list[float]]:
+        """Where the line goes, the lowest and highest value there, and the values with a line of their own."""
+        values = [v for _, v in self.points]
+        lo, hi = min(values), max(values)
+        if lo >= 0 and lo < hi * 0.5:
+            lo = 0.0
+        if hi == lo:
+            hi, lo = hi + (abs(hi) or 1) / 2, lo - (abs(lo) or 1) / 2
+        marks = co.round_marks(lo, hi)
+        lo, hi = marks[0], marks[-1]
+        fm = self.fontMetrics()
+        side = max(fm.horizontalAdvance(self.series.say(m)) for m in marks) + 12
+        return QRectF(1, fm.height(), self.width() - side - 2, self.height() - 2 * fm.height() - 8), lo, hi, marks
+
+    def _x(self, plot: QRectF, i: int) -> float:
+        first, last = self.points[0][0], self.points[-1][0]
+        return plot.left() + (self.points[i][0] - first).days / max((last - first).days, 1) * plot.width()
+
+    def mouseMoveEvent(self, event):
+        plot = self._plot()[0] if self.series else None
+        if plot is not None:
+            x = event.position().x()
+            self._at = min(range(len(self.points)), key=lambda i: abs(self._x(plot, i) - x))
+            self.update()
+
+    def leaveEvent(self, event):
+        self._at = None
+        self.update()
+
+    def paintEvent(self, _event):
+        if not self.series:
+            return
+        t, fm = self.themes.current, self.fontMetrics()
+        plot, lo, hi, marks = self._plot()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        line = fm.height()
+
+        def y(v: float) -> float:
+            return plot.bottom() - (v - lo) / (hi - lo) * plot.height()
+
+        for m in marks:
+            p.fillRect(QRectF(plot.left(), y(m), plot.width(), 1), qcolor(t.panel_border))
+            p.setPen(qcolor(t.muted))
+            p.drawText(QRectF(plot.right() + 10, y(m) - line / 2, self.width() - plot.right() - 10, line), LEFT, self.series.say(m))
+        path = QPainterPath()
+        for i, (_, v) in enumerate(self.points):
+            at = QPointF(self._x(plot, i), y(v))
+            path.lineTo(at) if i else path.moveTo(at)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(qcolor(t.accent), 1.5))
+        p.drawPath(path)
+        p.setPen(qcolor(t.muted))
+        foot = QRectF(plot.left(), self.height() - line, plot.width(), line)
+        # a date says more than the year on a short stretch
+        style = "%Y" if (self.points[-1][0] - self.points[0][0]).days > 3 * 366 else "%b %Y"
+        middle = self.points[min(range(len(self.points)), key=lambda i: abs(self._x(plot, i) - plot.center().x()))][0]
+        for day, side in ((self.points[0][0], LEFT), (middle, CENTRE), (self.points[-1][0], RIGHT)):
+            p.drawText(foot, side, f"{day:{style}}")
+        if self._at is not None and self._at < len(self.points):
+            day, v = self.points[self._at]
+            x = self._x(plot, self._at)
+            p.fillRect(QRectF(x, plot.top(), 1, plot.height()), qcolor(t.muted))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcolor(t.accent))
+            p.drawEllipse(QPointF(x, y(v)), 3.5, 3.5)
+            words = f"{day:%d %b %Y}: {self.series.say(v)}"
+            w = fm.horizontalAdvance(words) + 4
+            p.setPen(qcolor(t.text))
+            p.drawText(QRectF(min(max(x - w / 2, 0), plot.right() - w), 0, w, line), CENTRE, words)
+        p.end()
+
+
+class HistoryView(QWidget):
+    """The history of an opened question: a switch between its series, one for the time, the chart and what it is."""
+
+    SPANS = (("1 year", 1), ("5 years", 5), ("All", 0))
+
+    def __init__(self, themes: ThemeManager, series: list[co.Series]):
+        super().__init__()
+        self.series, self.chart = series, HistoryChart(themes)
+        self.text = QLabel(objectName="Muted", wordWrap=True)
+        top = QHBoxLayout()
+        top.setSpacing(12)
+        names, self.names = self._switch([s.name for s in series])
+        spans, self.spans = self._switch([n for n, _ in self.SPANS])
+        top.addWidget(names if len(series) > 1 else QLabel(series[0].name))
+        if len(series) == 1:
+            names.setParent(self)
+            names.hide()
+        top.addStretch()
+        top.addWidget(spans)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 0, 32, 16)
+        lay.setSpacing(8)
+        lay.addLayout(top)
+        lay.addWidget(self.chart)
+        lay.addWidget(self.text)
+        self.names.button(0).setChecked(True)
+        self.spans.button(1).setChecked(True)
+        for group in (self.names, self.spans):
+            group.idClicked.connect(self.refresh)
+        self.refresh()
+
+    def _switch(self, labels: list[str]) -> tuple[QFrame, QButtonGroup]:
+        frame = QFrame(objectName="Segmented")
+        row = QHBoxLayout(frame)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        group = QButtonGroup(frame)
+        for i, label in enumerate(labels):
+            b = QToolButton(text=label, checkable=True)
+            group.addButton(b, i)
+            row.addWidget(b)
+        SegmentKnob(frame, group)
+        return frame, group
+
+    def refresh(self, _id: int = 0):
+        s = self.series[max(self.names.checkedId(), 0)]
+        end, span = s.points[-1][0], (s.points[-1][0] - s.points[0][0]).days
+        for i, (_, years) in enumerate(self.SPANS):  # a stretch longer than what there is says nothing new
+            self.spans.button(i).setEnabled(not years or span > years * 300)
+        i = self.spans.checkedId()
+        self.chart.show_series(s, self.SPANS[i][1] if self.spans.button(i).isEnabled() else 0)
+        self.text.setText(f"{s.text} Averages of a week, until the one from {end:%d %b %Y}." if s.weekly else s.text)
+        self.text.setVisible(bool(self.text.text()))
+
+
 class QuestionRow(QFrame):
     """A question, its answer and its small chart. A click, Enter or Space opens the details."""
 
     def __init__(self, themes: ThemeManager, q: co.Question, last: bool = False):
         super().__init__(objectName="QuestionRow")
-        self.themes, self.q, self.last = themes, q, last
+        self.themes, self.q, self.last, self._open = themes, q, last, False
         self.question = QLabel(q.question, wordWrap=True)
         self.answer = QLabel(textFormat=Qt.TextFormat.RichText, wordWrap=True)
         self.text = QLabel(q.text, objectName="Muted", wordWrap=True)
@@ -332,12 +487,14 @@ class QuestionRow(QFrame):
             grid.setColumnStretch(column, stretch)
         grid.setColumnMinimumWidth(2, 36)
         self.details.hide()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addLayout(head)
-        lay.addWidget(self.details)
-        if q.details:
+        self.history: HistoryView | None = None  # made when it is first opened
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(0, 0, 0, 0)
+        self.body.setSpacing(0)
+        self.body.addLayout(head)
+        self.body.addWidget(self.details)
+        self.opens = bool(q.details or q.history)
+        if self.opens:
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         themes.changed.connect(self._recolour)
@@ -345,10 +502,16 @@ class QuestionRow(QFrame):
 
     @property
     def is_open(self) -> bool:
-        return not self.details.isHidden()
+        return self._open
 
     def set_open(self, on: bool):
+        self._open = on = on and self.opens
         self.details.setVisible(on and bool(self.q.details))
+        if on and self.q.history and not self.history:
+            self.history = HistoryView(self.themes, self.q.history)
+            self.body.insertWidget(1, self.history)
+        if self.history:
+            self.history.setVisible(on)
         self._recolour()
 
     def _recolour(self, _theme=None):
@@ -358,19 +521,22 @@ class QuestionRow(QFrame):
         big = _bold(self.font())
         big.setPixelSize(15)
         self.question.setFont(big)
-        if q.details:
+        if self.opens:
             self.arrow.setPixmap(pixmap("chev" if self.is_open else "chevr", t.muted, 18))
         way = {1: "up ", -1: "down "}.get(q.trend, "")
         self.setAccessibleName(f"{q.question} {way}{q.answer}. {q.text}")
-        self.setAccessibleDescription("" if not q.details else "Details shown" if self.is_open else "Press Enter for details")
+        self.setAccessibleDescription("" if not self.opens else "Details shown" if self.is_open else "Press Enter for details")
         self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+        at = event.position().toPoint()
+        # a click in what is open is meant for that, not for closing it
+        below = min((w.y() for w in (self.history, self.details) if w and not w.isHidden()), default=self.height())
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(at) and at.y() < below:
             self.set_open(not self.is_open)
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.q.details:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.opens:
             self.set_open(not self.is_open)
         else:
             super().keyPressEvent(event)
@@ -407,6 +573,8 @@ class CompanyPage(QWidget):
         self.symbol = ""
         self.company: co.Company | None = None
         self.rows: list[QuestionRow] = []
+        self.cards: list[QFrame] = []
+        self.loading = False  # the figures that take longer
         self._followed: str | None = None  # the chart's symbol when this page last looked
 
         self.name = QLabel(objectName="Title", wordWrap=True)
@@ -450,10 +618,8 @@ class CompanyPage(QWidget):
         fl.addLayout(top)
         fl.addWidget(self.flow)
         fl.addWidget(self.no_flow)
-        self.question_card = QFrame(objectName="Card")
-        self.question_rows = QVBoxLayout(self.question_card)
-        self.question_rows.setContentsMargins(12, 0, 12, 0)
-        self.question_rows.setSpacing(0)
+        self.question_groups = QVBoxLayout()  # a card for each heading
+        self.question_groups.setSpacing(12)
         self.source = QLabel(objectName="Muted", wordWrap=True)
 
         body = QWidget(objectName="CompanyBody")
@@ -462,7 +628,7 @@ class CompanyPage(QWidget):
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(12)
         bl.addWidget(flow_card)
-        bl.addWidget(self.question_card)
+        bl.addLayout(self.question_groups)
         bl.addWidget(self.source)
         bl.addStretch()
         self.scroll = QScrollArea(widgetResizable=True, frameShape=QFrame.Shape.NoFrame)
@@ -542,14 +708,8 @@ class CompanyPage(QWidget):
         self._header()
         self._years()
         self._questions()
-        note = "Yahoo Finance"
-        if c.years:
-            note += f", business year {c.years[-1].label} and the latest quarter"
-        if c.fetched:
-            note += f". Loaded {datetime.fromtimestamp(c.fetched):%d %b %Y, %H:%M}"
-        if c.error:
-            note += f". Not up to date: {c.error}"
-        self.source.setText(note + ". Not investment advice.")
+        self._more(c)
+        self._source()
         self.pages.setCurrentWidget(self.scroll)
         self.scroll.verticalScrollBar().setValue(0)
 
@@ -639,16 +799,64 @@ class CompanyPage(QWidget):
         self.flow.set_flow(flow, text, tip)
 
     def _questions(self):
-        for row in self.rows:
-            self.question_rows.removeWidget(row)
-            row.hide()
-            row.deleteLater()
+        opened = {r.q.id for r in self.rows if r.is_open}
+        for card in self.cards:
+            self.question_groups.removeWidget(card)
+            card.hide()
+            card.deleteLater()
         found = co.questions(self.company)
         if self.company.kind != "company":  # a gold note has no fee, holdings or size: say what is known
             found = [q for q in found if q.answer != "Not known"] or found
-        self.rows = [QuestionRow(self.themes, q, last=i == len(found) - 1) for i, q in enumerate(found)]
-        for row in self.rows:
-            self.question_rows.addWidget(row)
+        self.rows, self.cards = [], []
+        for group, part in itertools.groupby(found, key=lambda q: q.group):
+            card = QFrame(objectName="Card")
+            rows = QVBoxLayout(card)
+            rows.setContentsMargins(12, 0, 12, 0)
+            rows.setSpacing(0)
+            if group:
+                heading = QLabel(f"<b>{html.escape(group)}</b>")
+                heading.setContentsMargins(4, 12, 4, 0)
+                rows.addWidget(heading)
+            part = list(part)
+            for i, q in enumerate(part):
+                row = QuestionRow(self.themes, q, last=i == len(part) - 1)
+                rows.addWidget(row)
+                self.rows.append(row)
+                if q.id in opened:
+                    row.set_open(True)
+            self.cards.append(card)
+            self.question_groups.addWidget(card)
+
+    def _more(self, c: co.Company):
+        """A coin's network and the prices to compare with take longer: the page is shown without them first."""
+        def done(found: bool):
+            if self.company is not c:
+                return
+            self.loading = False
+            if found:
+                at = self.scroll.verticalScrollBar().value()
+                self._questions()
+                self.scroll.verticalScrollBar().setValue(at)
+            self._source()
+
+        self.loading = c.kind in ("fund", "coin")
+        if self.loading:
+            run_async(lambda: co.load_more(c), done, lambda _error: done(False))
+
+    def _source(self):
+        c = self.company
+        note = "Yahoo Finance"
+        if c.network:
+            note += ", Coin Metrics, DefiLlama, blockchain.info, Binance, alternative.me and CoinGecko"
+        if c.years:
+            note += f", business year {c.years[-1].label} and the latest quarter"
+        if c.fetched:
+            note += f". Loaded {datetime.fromtimestamp(c.fetched):%d %b %Y, %H:%M}"
+        if c.error:
+            note += f". Not up to date: {c.error}"
+        if self.loading:
+            note = ("Loading its network …  " if c.kind == "coin" else "Loading what it moves with …  ") + note
+        self.source.setText(note + ". Not investment advice.")
 
     # -- alert -------------------------------------------------------------------------------------
     def ask_alert(self):
@@ -689,4 +897,4 @@ def _digits(price: float | None) -> int:
     return next((d for d in range(2, 11) if price * 10**d >= 1000), 10)
 
 
-__all__ = ["CompanyPage", "FlowChart", "MiniChart", "QuestionRow"]
+__all__ = ["CompanyPage", "FlowChart", "HistoryChart", "HistoryView", "MiniChart", "QuestionRow"]

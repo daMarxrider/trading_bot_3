@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 """One company, fund or coin on one page (#435): a flow (:func:`flow_of`: where a company's sales
-went, what is inside a fund, how many coins there are) and six plain questions with their answers
-(:func:`questions`).
+went, what is inside a fund, how many coins there are) and plain questions with their answers
+(:func:`questions`), six for a company, more for a fund and a coin.
 
 The accounts come from Yahoo Finance, four or five years of them, cached for an
 hour. They are incomplete and don't always add up (a gross profit that isn't
@@ -13,6 +13,9 @@ source doesn't have is None and is left out, never 0.
 
 Yahoo knows some coins by another name: its ``TON-USD`` is a worthless namesake of the Toncoin. A
 coin is therefore only taken when its price fits the one the exchanges give (:func:`fetch_raw`).
+
+What takes longer comes second (:func:`load_more`): a coin's network (:mod:`tradebot.onchain`) and
+the prices a fund or coin is compared with, cached for half a day.
 """
 
 from __future__ import annotations
@@ -24,18 +27,19 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from tradebot.config import os_cache_dir
 from tradebot.data.currency import split_subunit
 from tradebot.data.market import base_asset, is_crypto
-from tradebot import fundamentals
+from tradebot import fundamentals, onchain
 from tradebot.xray import short_name
 
 log = logging.getLogger(__name__)
 
 CACHE_SECONDS = 3600  # it carries the price too
-CACHE_VERSION = 1
+CACHE_VERSION = 2
+MORE_SECONDS = 12 * 3600  #: :func:`load_more`: daily figures
 #: a year's figure -> the source's rows, the first one it has
 ACCOUNTS = {
     "sales": ("Operating Revenue", "Total Revenue"),
@@ -59,7 +63,7 @@ INFO = ("name", "longName", "shortName", "sector", "industry", "country", "fullT
         "freeCashflow", "dividendRate", "payoutRatio", "targetLowPrice", "targetMeanPrice", "targetHighPrice",
         "numberOfAnalystOpinions", "regularMarketChangePercent", "totalAssets", "netExpenseRatio", "category",
         "fundFamily", "fundInceptionDate", "firstTradeDateMilliseconds", "startDate", "circulatingSupply",
-        "totalSupply", "maxSupply", "volume24Hr", "website")  # fmt: skip
+        "totalSupply", "maxSupply", "volume24Hr", "website", "navPrice", "bid", "ask", "averageVolume")  # fmt: skip
 SECTORS = {"realestate": "Real estate", "consumer_cyclical": "Consumer goods, cyclical", "basic_materials": "Materials",
            "consumer_defensive": "Everyday goods", "technology": "Technology", "communication_services": "Communication",
            "financial_services": "Finance", "utilities": "Utilities", "industrials": "Industry", "energy": "Energy",
@@ -68,7 +72,11 @@ RATINGS = {"aaa": "Rated AAA", "aa": "Rated AA", "a": "Rated A", "bbb": "Rated B
            "below_b": "Rated below B", "other": "Not rated"}
 CLASSES = {"stockPosition": "Stocks", "bondPosition": "Bonds", "cashPosition": "Cash", "preferredPosition": "Preferred shares",
            "convertiblePosition": "Convertible bonds", "otherPosition": "Other"}
-SAME_PRICE = 0.15  #: two quotes of one coin differ less than this
+SAME_PRICE = onchain.SAME_PRICE
+#: what a fund or coin is compared with: name -> Yahoo's ticker
+OTHERS = {"US stocks": "^GSPC", "Gold": "GC=F", "Bitcoin": "BTC-USD", "US government bonds": "TLT"}
+RATE = "US interest rate"  #: the yield of ten-year US government bonds, in percent; among the ``others``, but not compared as they are
+RATE_TICKER = "^TNX"
 SLIVER = 0.003  #: a remainder below this share of sales isn't worth a bar
 KINDS = {"EQUITY": "company", "ETF": "fund", "MUTUALFUND": "fund", "CRYPTOCURRENCY": "coin"}
 NOT_HERE = "This page shows companies, funds and coins. Ratios, indices, futures and currencies have no such figures."
@@ -121,6 +129,10 @@ class Company:
     classes: dict[str, float] = field(default_factory=dict)  #: a fund's stocks, bonds, ...: shares of it
     sectors: dict[str, float] = field(default_factory=dict)  #: shares of its stocks
     ratings: dict[str, float] = field(default_factory=dict)  #: shares of its bonds
+    averages: dict[str, float] = field(default_factory=dict)  #: a stock fund's price/earnings, price/sales, ...; ``category …`` of its kind
+    network: dict[str, onchain.Points] = field(default_factory=dict)  #: a coin's (:func:`tradebot.onchain.fetch`)
+    owners: dict = field(default_factory=dict)  #: the companies that hold a coin (:func:`tradebot.onchain.owners`)
+    others: dict[str, onchain.Points] = field(default_factory=dict)  #: :data:`OTHERS`, weekly closes by the week's Monday
     fetched: float = 0.0
     error: str = ""
 
@@ -179,7 +191,7 @@ def big(v: float, currency: str) -> str:
     """``€36.8 bn``, ``€850 m``, ``3,809 bn TWD``: an amount from the accounts."""
     a = abs(v)
     n, unit = (a / 1e9, " bn") if a >= 9.5e8 else (a / 1e6, " m") if a >= 1e5 else (a, "")
-    text = f"{n:,.0f}" if not unit or n >= (1000 if unit == " bn" else 100) else f"{n:,.1f}"
+    text = f"{n:,.2f}" if unit and n < 0.995 else f"{n:,.0f}" if not unit or n >= (1000 if unit == " bn" else 100) else f"{n:,.1f}"
     minus = "-" if v < 0 else ""
     s = sign(currency)
     return f"{minus}{s}{text}{unit}" if s else f"{minus}{text}{unit} {currency}".rstrip()
@@ -356,6 +368,31 @@ class Chart:
     labels: list[str]
     texts: list[str] = field(default_factory=list)
     ends: list[float] = field(default_factory=list)
+    stress: bool = True  #: the last bar stands out
+
+
+@dataclass
+class Series:
+    """A figure over the years, for an opened question. ``unit``: ``n`` a number, ``$`` dollars, ``%`` a
+    share, ``x`` a ratio, ``hash`` a hash rate in TH/s."""
+
+    name: str
+    points: onchain.Points
+    unit: str = "n"
+    text: str = ""
+    weekly: bool = False  #: the points are averages of a week
+
+    def say(self, v: float) -> str:
+        if self.unit == "$":
+            return big(v, "USD") if v else "$0"
+        if self.unit == "%":
+            return _pct(v, 1)
+        if self.unit == "x":
+            return f"{v:,.2f}"
+        if self.unit == "hash":
+            power = min(int(math.log10(v) // 3), 3) if v >= 1 else 0
+            return f"{v / 1000**power:,.0f} {('TH/s', 'PH/s', 'EH/s', 'ZH/s')[power]}"
+        return count(v)
 
 
 @dataclass
@@ -367,6 +404,8 @@ class Question:
     chart: Chart | None = None
     details: list[tuple[str, str]] = field(default_factory=list)
     trend: int = 0  #: 1 or -1: the answer is a rise or a fall
+    history: list[Series] = field(default_factory=list)
+    group: str = ""  #: the heading it belongs under
 
 
 def price_earnings(c: Company) -> list[tuple[str, float]]:
@@ -588,7 +627,9 @@ def _done(c: Company) -> Question:
     paid = ", dividends included" if c.kind == "fund" else ""
     return Question("done", q, "Hardly moved" if flat else f"{abs(rate) * 100:.0f}% a year",
                     f"Average change a year since {since:%B %Y}{paid}. The past says little about the years to come.", chart,
-                    [(n, f"{v * 100:+.1f}%") for n, v in reversed(years)], 0 if flat else 1 if rate > 0 else -1)
+                    [(n, f"{v * 100:+.1f}%") for n, v in reversed(years)], 0 if flat else 1 if rate > 0 else -1,
+                    [Series("What 100 became", [(d, v / c.total[0][1] * 100) for d, v in c.total[::5]], text=f"100 put in in {c.total[0][0]:%B %Y}{paid}.")]
+                    if c.kind != "company" else [])
 
 
 def _falling(c: Company) -> Question:
@@ -602,7 +643,12 @@ def _falling(c: Company) -> Question:
     high = max(v for _, v in c.prices)
     details = [("Highest close since " + str(c.prices[0][0].year), per_share(high, c.currency)),
                ("Now, against that", f"{(c.prices[-1][1] / high - 1) * 100:+.0f}%")]
-    return Question("falling", q, f"By {abs(share) * 100:.0f}%", text, chart, details)
+    below, high = [], 0.0
+    for d, v in c.total:
+        high = max(high, v)
+        below.append((d, v / high - 1))
+    return Question("falling", q, f"By {abs(share) * 100:.0f}%", text, chart, details,
+                    history=[Series("Below the high", below[::5], "%", "How far it was below its highest value until then.")])
 
 
 def _holding(c: Company) -> Question:
@@ -689,7 +735,7 @@ def _coin_trade(c: Company) -> Question:
     q, volume, cap = "Is it easy to sell?", c.num("volume24Hr"), c.num("marketCap")
     if not volume:
         return _unknown("trade", q, "trading volume", c)
-    text = "Traded in the last 24 hours on all exchanges"
+    text = "Traded in the last 24 hours, added up over the exchanges"
     text += f", {_pct(volume / cap, 1)} of all coins in circulation." if cap else "."
     return Question("trade", q, f"{big(volume, c.currency)} a day", text + " The more is traded, the less a sale of yours moves the price.")
 
@@ -699,13 +745,340 @@ def _coin_paying(c: Company) -> Question:
                     "A coin earns no profit, so there is no dividend, and no profit to measure its price by. Some coins can be lent or staked for a reward, at a risk.")
 
 
+# -- more about funds and coins ------------------------------------------------------------------
+
+
+def _valued(c: Company) -> Question:
+    """What the companies in a fund cost, from the averages of its stocks."""
+    q, a = "Are its companies expensive?", c.averages
+    pe = a.get("earnings")
+    if not pe or c.classes.get("stockPosition", 1.0) < 0.5:
+        return _unknown("valued", q, "price/earnings ratio", c)
+    rows = [("Price / earnings", "earnings"), ("Price / book value", "book"), ("Price / sales", "sales"), ("Price / cash flow", "cashflow")]
+    details = [(name, f"{a[k]:.1f}") for name, k in rows if a.get(k)]
+    details += [(f"{name}, funds of its kind", f"{a['category ' + k]:.1f}") for name, k in rows if a.get("category " + k)]
+    return Question("valued", q, f"{pe:.0f} years of profit",
+                    "The average price of the companies in it, measured by what they earn in a year. Quickly growing ones cost more.", None, details)
+
+
+def _bonds(c: Company) -> Question:
+    """From how the fund moved with the interest rate: the duration the source has is far off (3.7 years
+    for a fund of bonds that run for 20 and more)."""
+    q = "What if interest rates rise?"
+    a, b = _paired(c, c.others.get(RATE, []), weeks=104, change=lambda now, before: now - before)
+    if c.classes.get("bondPosition", 0.0) < 0.5 or c.currency != "USD" or len(a) < 26:
+        return _unknown("bonds", q, "way to tell", c)
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    shared, own, rate = (sum(f) for f in (((x - ma) * (y - mb) for x, y in zip(a, b)), ((x - ma) ** 2 for x in a), ((y - mb) ** 2 for y in b)))
+    if not own or not rate or abs(shared) / math.sqrt(own * rate) < 0.5:
+        return Question("bonds", q, "Little changes", "Its price has hardly followed the US interest rate over the last two years.")
+    slope = shared / rate
+    return Question("bonds", q, f"About {abs(slope) * 100:.0f}% {'down' if slope < 0 else 'up'}",
+                    "For a rise of the ten-year US interest rate by one percentage point, going by its weekly moves over the last two years. "
+                    "A fall of the rate does the opposite.", None,
+                    [("US interest rate, ten years", f"{c.others[RATE][-1][1]:.2f}%")])
+
+
+def _fair(c: Company) -> Question:
+    q, nav, price, before = "Is its price fair?", c.num("navPrice"), c.num("regularMarketPrice"), c.num("previousClose")
+    # outside the US Yahoo gives the value in the fund's own currency without naming it
+    if not nav or not price or c.currency != "USD" or "." in c.symbol:
+        return _unknown("fair", q, "value of what it holds", c)
+    # the source doesn't date the value: today's or the last close's, so the nearer price is the one to compare
+    gap = min((p / nav - 1 for p in (price, before) if p), key=abs)
+    close = abs(gap) < 0.001
+    return Question("fair", q, "Yes, as good as exact" if close else f"{abs(gap) * 100:.1f}% too {'much' if gap > 0 else 'little'}",
+                    "Its price against the value of what it holds. A wide gap makes you pay more than it is worth, or less.", None,
+                    [("Value of what it holds, a share", per_share(nav, c.currency)), ("Price now", per_share(price, c.currency)),
+                     *([("Close before", per_share(before, c.currency))] if before else []), ("Smaller gap of the two", f"{gap * 100:+.2f}%")])
+
+
+def _fund_trade(c: Company) -> Question:
+    q, bid, ask = "Is it easy to sell?", c.num("bid"), c.num("ask")
+    unit, factor = split_subunit(c.currency)
+    price, volume = c.num("regularMarketPrice"), c.num("averageVolume")
+    traded = price * factor * volume if price and volume else None
+    details = _details(("Shares traded a day, on average", _of(volume, count)), ("Worth", _of(traded, lambda v: big(v, unit))),
+                       ("Buyers offer", _of(bid or None, lambda v: per_share(v, c.currency))), ("Sellers want", _of(ask or None, lambda v: per_share(v, c.currency))))
+    # at night the source has no offers, or leftovers far apart
+    if bid and ask and price and 0 < bid <= ask and ask / bid - 1 < 0.05 and abs(bid / price - 1) < 0.02:
+        cost = (ask - bid) / ((ask + bid) / 2)
+        return Question("trade", q, f"{per_share(cost * 1000, unit)} per {per_share(1000, unit, 0)}",
+                        "What buying and selling at once loses to the gap between the two prices, before your broker's fee. "
+                        "The gap is wider when the fund's own market is closed.", None, details)
+    if not traded:
+        return _unknown("trade", q, "trading volume", c)
+    return Question("trade", q, f"{big(traded, unit)} a day", "Traded on this exchange on an average day. The more is traded, the closer the buying and the selling price.",
+                    None, details)
+
+
+def swings(c: Company, days: int = 90) -> onchain.Points:
+    """The standard deviation of the daily change over ``days`` days, once a week."""
+    moves = [(d, math.log(v / before)) for (_, before), (d, v) in zip(c.total, c.total[1:]) if v > 0 and before > 0]
+    out = []
+    for end in range(days, len(moves) + 1):
+        if (len(moves) - end) % 5 == 0:
+            part = [m for _, m in moves[end - days:end]]
+            mean = sum(part) / days
+            out.append((moves[end - 1][0], math.sqrt(sum((m - mean) ** 2 for m in part) / (days - 1))))
+    return out
+
+
+def _swinging(c: Company) -> Question:
+    q, found = "How much does it swing?", swings(c)
+    if not found:
+        return _unknown("swinging", q, "daily prices", c)
+    now, year = found[-1][1], 365 if c.kind == "coin" else 252
+    usual = sorted(v for _, v in found)[len(found) // 2]
+    text = "How far a usual day takes it up or down, over the last 90 days"
+    text += ", calmer than it usually is." if now < usual * 0.8 else ", more than it usually is." if now > usual * 1.25 else ", about as always."
+    moves = [(d, b / a - 1) for (_, a), (d, b) in zip(c.prices, c.prices[1:]) if a > 0]
+    worst, best = min(moves, key=lambda m: m[1]), max(moves, key=lambda m: m[1])
+    return Question("swinging", q, f"{_pct(now, 1)} a day", text, Chart("line", [v for _, v in found], [f"{found[0][0]:%Y}", f"{found[-1][0]:%Y}"]),
+                    [("Usual since " + str(found[0][0].year), _pct(usual, 1)), ("Volatility, scaled to a year", _pct(now * math.sqrt(year))),
+                     (f"Worst day, {worst[0]:%d %b %Y}", f"{worst[1] * 100:+.1f}%"), (f"Best day, {best[0]:%d %b %Y}", f"{best[1] * 100:+.1f}%")],
+                    history=[Series("Usual daily move", found, "%", "Over the 90 days before.")])
+
+
+def _paired(c: Company, points: onchain.Points, weeks: int, change: Callable[[float, float], float]) -> tuple[list[float], list[float]]:
+    """The weekly changes of the fund or coin (as a logarithm) beside those of ``points`` over the last ``weeks`` weeks both have."""
+    def closes(series) -> dict[date, float]:
+        return {d - timedelta(days=d.weekday()): v for d, v in series if v > 0}
+
+    own, other = closes(c.total), closes(points)
+    shared = sorted(own.keys() & other.keys())[-weeks - 1:]
+    pairs = [(x, y) for x, y in zip(shared, shared[1:]) if (y - x).days == 7]
+    return [math.log(own[y] / own[x]) for x, y in pairs], [change(other[y], other[x]) for x, y in pairs]
+
+
+def together(c: Company, weeks: int = 104) -> dict[str, float]:
+    """The correlation of the weekly changes with each of :data:`OTHERS` over ``weeks`` weeks: 1 moves alike, 0 has nothing to do with it."""
+    out = {}
+    for name, points in c.others.items():
+        if name == RATE:
+            continue
+        a, b = _paired(c, points, weeks, lambda now, before: math.log(now / before))
+        if len(a) < 26:
+            continue
+        ma, mb = sum(a) / len(a), sum(b) / len(b)
+        spread = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b))
+        if spread:
+            out[name] = sum((x - ma) * (y - mb) for x, y in zip(a, b)) / spread
+    return out
+
+
+def _with(c: Company) -> Question:
+    q, found = "What does it move with?", together(c)
+    if c.kind == "coin" and base_asset(c.symbol).upper() == "BTC":
+        found.pop("Bitcoin", None)
+    if not found:
+        return _unknown("with", q, "prices to compare it with", c)
+    name, best = max(found.items(), key=lambda kv: abs(kv[1]))
+    if abs(best) < 0.4:
+        answer = "Nothing much"
+    else:
+        what = name if name in ("US stocks", "US government bonds", "Bitcoin") else name.lower()
+        answer = ("Against " if best < 0 else "") + (what if best >= 0 or what != "US stocks" else "US stocks")
+        answer = answer[0].upper() + answer[1:]
+    return Question("with", q, answer, "Its weekly changes over the last two years against others': 1 is always the same way, 0 has nothing to do with each other, "
+                    "-1 always the opposite. Things that move apart make a portfolio calmer.",
+                    Chart("bars", list(found.values()), [SHORT.get(n, n) for n in found], [f"{v:.2f}" for v in found.values()], stress=False),
+                    [(n, f"{v:+.2f}") for n, v in found.items()])
+
+
+SHORT = {"US stocks": "Stocks", "US government bonds": "Bonds"}
+
+
+def round_marks(lo: float, hi: float, parts: int = 4) -> list[float]:
+    """Round values from at or below ``lo`` to at or above ``hi``, about ``parts`` steps of them."""
+    rough = (hi - lo) / parts
+    unit = 10 ** math.floor(math.log10(rough))
+    step = next(m * unit for m in (1, 2, 2.5, 5, 10) if m * unit >= rough * 0.999)
+    first, last = math.floor(lo / step + 1e-9), math.ceil(hi / step - 1e-9)
+    return [round(i * step, 12) for i in range(first, last + 1)]
+
+
+def _change(points: onchain.Points, weeks: int = 52) -> float | None:
+    """The last week against ``weeks`` earlier."""
+    then = next((v for d, v in reversed(points) if (points[-1][0] - d).days >= weeks * 7), None) if points else None
+    return points[-1][1] / then - 1 if then and then > 0 else None
+
+
+def _mini(points: onchain.Points, weeks: int = 104) -> Chart | None:
+    part = points[-weeks:]
+    return Chart("line", [v for _, v in part], [f"{part[0][0]:%b %Y}", f"{part[-1][0]:%b %Y}"]) if len(part) > 1 else None
+
+
+#: a series of :mod:`tradebot.onchain` -> its name, its unit and what it is
+NETWORK = {
+    "wallets": ("Active wallets", "n", "Addresses that sent or got something, a day. One person can have many, and an exchange has one for thousands."),
+    "transactions": ("Transactions", "n", "Transactions a day."),
+    "transfers": ("Transfers", "n", "Transfers of the coin a day. One transaction can hold several."),
+    "holders": ("Wallets with coins", "n", "Addresses that hold any of the coin. One person can have many."),
+    "moved": ("Moved on the chain", "$", "Sent from one owner to another a day, an estimate that leaves out change."),
+    "chain_trades": ("Traded on the chain", "$", "Swapped a day in the apps on the coin's own chain, all coins there."),
+    "stablecoins": ("Stablecoins", "$", "Dollars and other money that live as tokens on the chain."),
+    "deposits": ("Held in its apps", "$", "Money lent, pooled or staked in the apps on the chain."),
+    "fees": ("Fees", "$", "What the users of the network pay a day."),
+    "chain_fees": ("Fees", "$", "What the users of the network pay a day."),
+    "paid": ("Price / what was paid", "x", "The market value against the price each coin last moved at (MVRV). Above 1 the average holder is in profit."),
+    "to_exchanges": ("Net flow to exchanges", "$", "Coins sent to exchanges less those taken off them, a day. Moves between an exchange's own wallets can be in it."),
+    "on_exchanges": ("On exchanges", "%", "The part of all coins that lies on exchanges."),
+    "volume": ("Traded on exchanges", "$", "Added up over the exchanges the source counts, a day; what is traded on the chain is not in it. Some exchanges report too much."),
+    "hash_rate": ("Computing power", "hash", "What the miners put into securing the network."),
+    "funding": ("Cost of a bet on a rise", "%", "Paid a year by those who bet on a rise with borrowed money, to those who bet on a fall. Below 0 it is the other way round."),
+    "mood": ("Fear and greed", "n", "The mood of the whole crypto market: 0 is extreme fear, 100 extreme greed."),
+}
+
+
+def _series(c: Company, *names: str) -> list[Series]:
+    return [Series(NETWORK[n][0], c.network[n], *NETWORK[n][1:], weekly=True) for n in names if len(c.network.get(n, ())) > 1]
+
+
+def _rows(found: list[Series]) -> list[tuple[str, str]]:
+    """The last week of each series with its change over a year."""
+    out = []
+    for s in found:
+        change = _change(s.points) if s.unit in ("n", "$", "hash") and s.points[-1][1] > 0 else None
+        out.append((s.name, s.say(s.points[-1][1]) + (f" ({change * 100:+.0f}% in a year)" if change is not None else "")))
+    return [*out, ("Week from", f"{found[0].points[-1][0]:%d %b %Y}")] if out else out
+
+
+def _year_text(points: onchain.Points, less: str = "less") -> str:
+    change = _change(points)
+    if change is None:
+        return ""
+    return " About as many as a year ago." if abs(change) < 0.05 else f" {abs(change) * 100:.0f}% {'more' if change > 0 else less} than a year ago."
+
+
+def _used(c: Company) -> Question | None:
+    found = _series(c, "wallets", "transactions", "transfers", "holders")
+    if not found:
+        return None
+    first = found[0]
+    change = _change(first.points)
+    return Question("used", "Is it being used?", f"{first.say(first.points[-1][1])} {'active wallets' if first.name == 'Active wallets' else first.name.lower()} a day",
+                    f"{_year_text(first.points, 'fewer').strip()} {first.text}".strip(), _mini(first.points), _rows(found),
+                    0 if change is None or abs(change) < 0.05 else 1 if change > 0 else -1, found)
+
+
+def _moved(c: Company) -> Question | None:
+    found = _series(c, "moved", "chain_trades", "stablecoins", "deposits")
+    if not found:
+        return None
+    first = found[0]
+    daily = first.name in ("Moved on the chain", "Traded on the chain")
+    return Question("moved", "How much money is on its network?", first.say(first.points[-1][1]) + (" a day" if daily else ""),
+                    f"{first.name}. {first.text}{_year_text(first.points).replace('as many', 'as much')}", _mini(first.points), _rows(found), 0, found)
+
+
+def _fees(c: Company) -> Question | None:
+    found = _series(c, "fees") or _series(c, "chain_fees")
+    if not found:
+        return None
+    day, cap = found[0].points[-1][1], c.num("marketCap")
+    year = [v for _, v in found[0].points[-52:]]
+    paid = sum(year) / len(year) * 365
+    details = [("In a year, at the last year's average", big(paid, "USD"))]
+    if cap and c.currency in ("USD", "") and paid > 0:
+        details.append(("Market value / fees of a year", f"{cap / paid:,.0f}"))
+    hashes = _series(c, "hash_rate")
+    return Question("fees", "What do people pay to use it?", f"{big(day, 'USD')} a day",
+                    "The fees of its network. They show what using it is worth to people, and can pay those who keep it running.",
+                    _mini(found[0].points), details + _rows(hashes), 0, found + hashes)
+
+
+def _in_profit(c: Company) -> Question | None:
+    found = _series(c, "paid")
+    if not found:
+        return None
+    now = found[0].points[-1][1]
+    values = sorted(v for _, v in found[0].points)
+    share = sum(v < now for v in values) / len(values)
+    answer = "About even" if abs(now - 1) < 0.03 else f"{abs(now - 1) * 100:,.0f}% {'up' if now > 1 else 'down'}"
+    return Question("in_profit", "Are its holders in profit?", answer,
+                    "The average holder, going by the price each coin last moved at. Many in deep profit can mean many who want to sell.",
+                    _mini(found[0].points), [("Price / what was paid", f"{now:.2f}"), ("Weeks that were lower", _pct(share)),
+                                             (f"Highest since {found[0].points[0][0].year}", f"{values[-1]:.2f}"), ("Lowest", f"{values[0]:.2f}")],
+                    0 if answer == "About even" else 1 if now > 1 else -1, found)
+
+
+def _on_exchanges(c: Company) -> Question | None:
+    """From the coins that lie there, not from the daily flows: those take in moves between an exchange's
+    own wallets until they are corrected, and add up to far more."""
+    found = _series(c, "on_exchanges", "to_exchanges")
+    if not found or found[0].unit != "%":
+        return None
+    points = found[0].points
+    now, made = points[-1][1], c.num("circulatingSupply")
+    details = []
+    for name, weeks in (("A month ago", 4), ("A year ago", 52)):
+        then = next((v for d, v in reversed(points) if (points[-1][0] - d).days >= weeks * 7), None)
+        if then is not None:
+            details.append((name, _pct(then, 1) + (f", {count(float(f'{abs(now - then) * made:.3g}'))} coins {'fewer' if then < now else 'more'}" if made and abs(now - then) >= 0.0005 else "")))
+    details.append(("Week from", f"{points[-1][0]:%d %b %Y}"))
+    return Question("on_exchanges", "How many coins lie on exchanges?", f"{_pct(now, 1)} of all",
+                    "Coins go to an exchange mostly to be sold, and leave it to be kept. The last weeks can still be corrected by the source.",
+                    _mini(points), details, 0, found)
+
+
+def _bets(c: Company) -> Question | None:
+    found = _series(c, "funding", "mood")
+    if not found:
+        return None
+    details, mood = [], c.network.get("mood")
+    if mood:
+        now = mood[-1][1]
+        word = next(w for top, w in ((25, "extreme fear"), (45, "fear"), (55, "neutral"), (75, "greed"), (101, "extreme greed")) if now < top)
+        details.append(("Mood of the crypto market", f"{now:.0f} of 100, {word}"))
+    if found[0].unit != "%":
+        return Question("bets", "What do traders bet on?", f"{now:.0f} of 100: {word}", found[0].text, _mini(found[0].points), details, 0, found)
+    rate = found[0].points[-1][1]
+    # without a lean the rate rests at 0.01% every 8 hours, 11% a year: that much is no bet on a rise
+    answer = "On a fall" if rate < -0.02 else "On a rise" if rate > 0.13 else "Neither way"
+    details.insert(0, ("A bet on a rise costs, a year" if rate >= 0 else "A bet on a rise earns, a year", _pct(abs(rate), 1)))
+    return Question("bets", "What do traders bet on?", answer,
+                    "Those with borrowed money, on Binance. The side with more bets pays the other; about 11% a year for a rise is normal. When nearly all bet one way, prices can turn sharply.",
+                    _mini(found[0].points), details, 0, found)
+
+
+def _owned(c: Company) -> Question | None:
+    known, made = c.owners.get("companies") or [], c.num("circulatingSupply")
+    if not known:
+        return None
+    coins, n = c.owners.get("coins") or 0.0, c.owners.get("count") or len(known)
+    first = known[:4]
+    answer = f"{_pct(coins / made, 1)} of all coins" if made and coins else f"{n} known"
+    return Question("owned", "Which companies hold it?", answer, f"{'One listed company is' if n == 1 else f'{n} listed companies are'} known to hold it. "
+                    "Those that borrowed to buy may have to sell when the price falls.",
+                    Chart("pair", [k[2] for k in first], [k[0] for k in first], [count(k[2]) for k in first]),
+                    [(f"{name} ({country})" if country else name, f"{count(v)}" + (f", {_pct(share, 2)}" if share else "")) for name, country, v, share in known[:10]])
+
+
 def questions(c: Company, today: date | None = None) -> list[Question]:
+    """The questions in their order, under a heading each for a fund and a coin. One that needs figures
+    which only some coins have is left out without them."""
     today = today or date.today()
     if c.kind == "fund":
-        return [_holding(c), _cost(c), _done(c), _falling(c), _fund_paying(c, today), _size(c)]
-    if c.kind == "coin":
-        return [_coin_size(c), _done(c), _falling(c), _coin_supply(c), _coin_trade(c), _coin_paying(c)]
-    return [_expensive(c), _growing(c), _earning(c), _debt(c), _paying(c, today), _analysts(c)]
+        groups = {"What you buy": [_holding(c), _valued(c), _bonds(c), _size(c)],
+                  "What it costs you": [_cost(c), _fair(c), _fund_trade(c)],
+                  "How it moves": [_done(c), _falling(c), _swinging(c), _with(c), _fund_paying(c, today)]}
+    elif c.kind == "coin":
+        trade = _coin_trade(c)
+        trade.history = _series(c, "volume")
+        trade.details = _rows(trade.history)
+        groups = {"The coin": [_coin_size(c), _coin_supply(c), _owned(c), _coin_paying(c)],
+                  "Its network": [_used(c), _moved(c), _fees(c), _in_profit(c), _on_exchanges(c)],
+                  "Its market": [_done(c), _falling(c), _swinging(c), _with(c), trade, _bets(c)]}
+    else:
+        groups = {"": [_expensive(c), _growing(c), _earning(c), _debt(c), _paying(c, today), _analysts(c)]}
+    out = []
+    for group, found in groups.items():
+        for q in found:
+            if q is not None:
+                q.group = group
+                out.append(q)
+    return out
 
 
 # -- loading -------------------------------------------------------------------------------------
@@ -783,8 +1156,22 @@ def fetch_raw(symbol: str, price: float | None = None) -> dict:
         f = t.funds_data
         top = f.top_holdings
         return {"classes": dict(f.asset_classes or {}), "sectors": dict(f.sector_weightings or {}),
-                "ratings": dict(f.bond_ratings or {}),
+                "ratings": dict(f.bond_ratings or {}), "averages": averages(f),
                 "holdings": [[str(i), str(row["Name"]), float(row["Holding Percent"])] for i, row in top.iterrows()]}
+
+    def averages(f) -> dict[str, float]:
+        out: dict[str, float] = {}
+        try:
+            frame = f.equity_holdings
+        except Exception as exc:  # a fund without stocks
+            log.debug("no averages for %s: %s", symbol, exc)
+            return out
+        for name, key in {"Price/Earnings": "earnings", "Price/Book": "book", "Price/Sales": "sales", "Price/Cashflow": "cashflow"}.items():
+            for value, prefix in zip(frame.loc[name] if name in frame.index else (), ("", "category ")):
+                if v := _num(value):
+                    # Yahoo gives these ratios upside down, 0.045 for a price/earnings of 22
+                    out[prefix + key] = 1 / v if v < 1 else v
+        return out
 
     def history():
         frame = t.history(period="6y", interval="1d", auto_adjust=False).dropna(subset=["Close"])
@@ -824,8 +1211,8 @@ def parse(symbol: str, raw: dict, fetched: float = 0.0) -> Company:
         sorted((Quarter(date.fromisoformat(d), _num(e), _num(r)) for d, e, r in raw.get("quarters") or []),
                key=lambda q: q.day, reverse=True),
         [(str(i), short_name(str(n)), float(w)) for i, n, w in fund.get("holdings") or [] if w and w > 0],
-        *({k: f for k, v in (fund.get(part) or {}).items() if (f := _num(v)) and f > 0} for part in ("classes", "sectors", "ratings")),
-        fetched)
+        *({k: f for k, v in (fund.get(part) or {}).items() if (f := _num(v)) and f > 0} for part in ("classes", "sectors", "ratings", "averages")),
+        fetched=fetched)
 
 
 def _path(symbol: str):
@@ -878,3 +1265,78 @@ def load(symbol: str, fetch: Callable[..., dict] | None = None, refresh: bool = 
     except OSError as exc:
         log.debug("could not cache company %s: %s", symbol, exc)
     return company
+
+
+def fetch_more(symbol: str, price: float | None) -> dict:
+    """What takes longer, as plain JSON: a coin's network and owners, and the prices to compare with. The seam tests replace."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def quietly(work: Callable, *args) -> dict:
+        try:
+            return work(*args)
+        except Exception as exc:
+            log.debug("%s has nothing for %s: %s", getattr(work, "__name__", work), symbol, exc)
+            return {}
+
+    def plain(series: dict[str, onchain.Points]) -> dict:
+        return {k: [[str(d), v] for d, v in points] for k, points in series.items()}
+
+    def others() -> dict:
+        import yfinance as yf
+
+        out = {}
+        for name, ticker in {**OTHERS, RATE: RATE_TICKER}.items():
+            frame = yf.Ticker(ticker).history(period="3y", interval="1d", auto_adjust=True).dropna(subset=["Close"])
+            week = {}
+            for d, v in zip(frame.index, frame["Close"]):
+                week[d.date() - timedelta(days=d.weekday())] = float(v)  # the last close of the week stays
+            out[name] = list(week.items())
+        return plain(out)
+
+    with ThreadPoolExecutor(3, thread_name_prefix="company") as pool:
+        compare = pool.submit(quietly, others)
+        if "/" not in symbol:
+            return {"others": compare.result()}
+        coin = base_asset(symbol).upper()
+        network = pool.submit(quietly, lambda: plain(onchain.fetch(coin, price)))
+        owners = pool.submit(quietly, onchain.owners, coin)
+        return {"others": compare.result(), "network": network.result(), "owners": owners.result()}
+
+
+def load_more(c: Company, fetch: Callable[..., dict] | None = None, max_age: float = MORE_SECONDS) -> bool:
+    """Add what takes longer to a fund or coin, from the cache while fresh. Never raises; whether there was anything."""
+    if c.kind not in ("fund", "coin"):
+        return False
+    path = _path(c.symbol).with_suffix(".more.json")
+    known, fetched = {}, 0.0
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if d.get("version") == CACHE_VERSION:
+            known, fetched = dict(d["raw"]), float(d["fetched"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    raw = known
+    if not known or time.time() - fetched >= max_age:
+        try:
+            got = (fetch or fetch_more)(c.symbol, c.num("regularMarketPrice"))
+        except Exception as exc:
+            log.warning("no more about %s: %s", c.symbol, exc)
+            got = {}
+        # a source that failed this time keeps what it had, series by series
+        raw = {part: {**(known.get(part) or {}), **(got.get(part) or {})} for part in ("others", "network", "owners")}
+        if any(got.values()):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"version": CACHE_VERSION, "fetched": time.time(), "raw": raw}), encoding="utf-8")
+            except OSError as exc:
+                log.debug("could not cache more about %s: %s", c.symbol, exc)
+
+    def points(series: dict) -> dict[str, onchain.Points]:
+        return {k: [(date.fromisoformat(d), float(v)) for d, v in rows] for k, rows in series.items()}
+
+    try:
+        c.others, c.network, c.owners = points(raw.get("others") or {}), points(raw.get("network") or {}), dict(raw.get("owners") or {})
+    except (ValueError, TypeError, AttributeError) as exc:
+        log.warning("more about %s is unreadable: %s", c.symbol, exc)
+        return False
+    return bool(c.others or c.network or c.owners)

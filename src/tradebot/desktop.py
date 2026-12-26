@@ -5,12 +5,15 @@
 * Windows: a Start Menu shortcut (.lnk) made with PowerShell's WScript.Shell, no extra dependency.
 * macOS: the release .app copied into ~/Applications (/Applications), or a small launcher .app for pip/uv installs
   and source checkouts.
-Works for the PyInstaller build (sys.frozen), a pip/uv install and a source checkout."""
+Works for the PyInstaller build (sys.frozen), a pip/uv install and a source checkout.
+
+A downloaded build also looks after its entry by itself (#436): see :func:`first_start`."""
 
 from __future__ import annotations
 
 import os
 import plistlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -122,7 +125,8 @@ def _install_linux(variant, system, prefix, dry_run, command) -> list[Path]:
         raise RuntimeError(f"--system writes to {base}, which needs root: run it with sudo (or leave out --system)")
     files = targets(variant, base)
     if not dry_run:
-        for dest, src in files.items():
+        # the .desktop file last: when copying an icon fails, no half-installed entry is left behind
+        for dest, src in sorted(files.items(), key=lambda item: item[1] is None):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if src is None:
                 dest.write_text(desktop_text(variant, command), encoding="utf-8")
@@ -145,6 +149,33 @@ def _uninstall_linux(variant, system, prefix, dry_run) -> list[Path]:
     return removed
 
 
+def exec_argv(path: Path) -> list[str]:
+    """The command of a .desktop file, the reverse of :func:`exec_line`; empty when it has none."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    main = re.split(r"^\[(?!Desktop Entry\])", text, maxsplit=1, flags=re.M)[0]  # without the [Desktop Action ...] groups
+    found = re.search(r"^Exec[ \t]*=[ \t]*(.*)$", main, re.M)
+    line = found[1].replace("\\\\", "\\") if found else ""
+    return [(re.sub(r"\\(.)", r"\1", quoted) if quoted else plain).replace("%%", "%")
+            for quoted, plain in re.findall(r'"((?:\\.|[^"\\])*)"|(\S+)', line)]
+
+
+def _linux_entry_is_stale(path: Path) -> bool:
+    argv = exec_argv(path)
+    # only what install writes: an absolute program and "gui". A hand-written command is the user's own.
+    ours = argv[1:] in (["gui"], ["-m", "tradebot.cli.main", "gui"]) and os.path.isabs(argv[0])
+    return ours and _is_gone(argv[0])
+
+
+def _is_gone(program: str) -> bool:
+    try:
+        os.stat(program)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:  # e.g. a folder we may not look into: it can still be there
+        return False
+    return False
+
+
 # ---------------------------------------------------------------- Windows
 
 def start_menu_dir(system: bool = False, prefix: Path | None = None) -> Path:
@@ -152,7 +183,7 @@ def start_menu_dir(system: bool = False, prefix: Path | None = None) -> Path:
         return Path(prefix)
     root = os.environ.get("PROGRAMDATA") if system else os.environ.get("APPDATA")
     if not root:
-        raise RuntimeError("%PROGRAMDATA%" if system else "%APPDATA% is not set")
+        raise RuntimeError(f"%{'PROGRAMDATA' if system else 'APPDATA'}% is not set")
     return Path(root) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
 
 
@@ -169,19 +200,39 @@ def shortcut_target(command: list[str]) -> tuple[str, str]:
     return str(pythonw if pythonw.exists() else py), "-m tradebot.cli.main gui"
 
 
-def write_shortcut(lnk: Path, target: str, arguments: str, icon: str) -> None:
-    """Create the .lnk with PowerShell's WScript.Shell. Values travel in environment variables, so no quoting."""
+def _powershell(script: str, **env: str) -> subprocess.CompletedProcess:
+    """Run ``script`` without a console window. Values travel in environment variables, so no quoting."""
     ps = shutil.which("powershell") or shutil.which("pwsh")
     if ps is None:
-        raise RuntimeError("PowerShell not found, cannot create the Start Menu shortcut")
+        raise RuntimeError("PowerShell not found")
+    try:
+        return subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script], env={**os.environ, **env},
+                              capture_output=True, text=True, errors="replace", timeout=60,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("PowerShell did not answer") from exc
+
+
+def write_shortcut(lnk: Path, target: str, arguments: str, icon: str) -> None:
+    """Create the .lnk with PowerShell's WScript.Shell."""
     script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TB_LNK); $s.TargetPath = $env:TB_TARGET; "
               "$s.Arguments = $env:TB_ARGS; $s.WorkingDirectory = Split-Path $env:TB_TARGET; $s.IconLocation = $env:TB_ICON; "
               "$s.Description = 'Charts, backtests, optimization and trading bots'; $s.Save()")
-    env = {**os.environ, "TB_LNK": str(lnk), "TB_TARGET": target, "TB_ARGS": arguments, "TB_ICON": icon}
-    done = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-Command", script], env=env, capture_output=True,
-                          text=True, timeout=60)
+    done = _powershell(script, TB_LNK=str(lnk), TB_TARGET=target, TB_ARGS=arguments, TB_ICON=icon)
     if done.returncode != 0 or not lnk.exists():
         raise RuntimeError(f"creating {lnk} failed: {(done.stderr or done.stdout).strip()}")
+
+
+def _windows_entry_is_stale(lnk: Path) -> bool:
+    # the shortcut holds its icon's path as UTF-16: this folder's icon means it was made here, so PowerShell isn't
+    # started at every start
+    if str(ASSETS / "tradebot.ico").encode("utf-16-le") in lnk.read_bytes():
+        return False
+    # PowerShell answers with one ASCII word: a path would be garbled by the console's code page
+    script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TB_LNK); $t = $s.TargetPath; "
+              "if ($t -and -not (Test-Path -LiteralPath $t) -and ((Split-Path $t -Leaf) -eq 'tradebot-gui.exe' "
+              "-or $s.Arguments -like '*tradebot.cli.main*')) { 'stale' } else { 'fine' }")
+    return _powershell(script, TB_LNK=str(lnk)).stdout.strip() == "stale"
 
 
 def _install_windows(variant, system, prefix, dry_run, command) -> list[Path]:
@@ -259,6 +310,9 @@ def _uninstall_macos(variant, system, prefix, dry_run) -> list[Path]:
 
 # ---------------------------------------------------------------- public
 
+_ADMIN = ": --system needs administrator rights"
+
+
 def install(*, dev: bool = False, system: bool = False, prefix: Path | None = None, dry_run: bool = False,
             command: list[str] | None = None) -> list[Path]:
     """Write the entry; returns what was written. Overwrites its own earlier files, so running it twice is harmless."""
@@ -268,7 +322,7 @@ def install(*, dev: bool = False, system: bool = False, prefix: Path | None = No
     try:
         return fn(DEV if dev else RELEASE, system, prefix, dry_run, command)
     except PermissionError as exc:
-        raise RuntimeError(f"no permission to write {exc.filename}: --system needs administrator rights") from exc
+        raise RuntimeError(f"no permission to write {exc.filename}" + _ADMIN * system) from exc
 
 
 def uninstall(*, dev: bool = False, system: bool = False, prefix: Path | None = None, dry_run: bool = False) -> list[Path]:
@@ -277,4 +331,40 @@ def uninstall(*, dev: bool = False, system: bool = False, prefix: Path | None = 
     try:
         return fn(DEV if dev else RELEASE, system, prefix, dry_run)
     except PermissionError as exc:
-        raise RuntimeError(f"no permission to remove {exc.filename}: --system needs administrator rights") from exc
+        raise RuntimeError(f"no permission to remove {exc.filename}" + _ADMIN * system) from exc
+
+
+def _entries() -> tuple[Path, list[Path]]:
+    """Where the release entry is for this user, and the system-wide places it can be."""
+    if current_os() == "windows":
+        name = f"{RELEASE.name}.lnk"
+        return start_menu_dir() / name, [start_menu_dir(system=True) / name]
+    name = f"{RELEASE.desktop_id}.desktop"
+    dirs = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return data_dir() / "applications" / name, [Path(d) / "applications" / name for d in dirs if d]
+
+
+def first_start(offer: bool = True) -> str:
+    """What a downloaded build does about its launcher entry when it starts (#436). Can be slow: not for the GUI thread.
+
+    * ``""``: nothing. Always so for a source checkout, a pip install and macOS (there the app is dragged from the .dmg).
+    * ``"present"``: there is an entry, of this tradebot or of another one that exists.
+    * ``"renewed"``: the user's entry started a tradebot that is gone (the folder was moved); it starts this one now.
+    * ``"ask"`` (Linux) or ``"add"`` (Windows): there is none, and ``offer`` says it may be offered.
+    """
+    if not getattr(sys, "frozen", False) or not (sys.platform == "win32" or sys.platform.startswith("linux")):
+        return ""
+    windows = current_os() == "windows"
+    is_stale = _windows_entry_is_stale if windows else _linux_entry_is_stale
+    own, system_wide = _entries()
+    if own.is_file():
+        if not is_stale(own):
+            return "present"
+        install()
+        return "renewed"
+    # a system-wide entry of a tradebot that is gone can't be renewed without administrator rights: it counts as none
+    if any(p.is_file() and not is_stale(p) for p in system_wide):
+        return "present"
+    if not offer:
+        return ""
+    return "add" if windows else "ask"
