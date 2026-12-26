@@ -87,7 +87,7 @@ def test_crypto_has_a_message_and_no_fetch(chart, monkeypatch):
     chart.events_btn.setChecked(True)
     chart.sidebar.show_category("info")
     chart._loaded("BTC/USDT", candles())
-    assert "stocks only" in chart.info.note.text() and not marks(chart)
+    assert "Company page" in chart.info.note.text() and chart.info.company_btn.isVisibleTo(chart.info) and not marks(chart)
 
 
 def test_failed_fetch_leaves_the_chart_working(chart, monkeypatch):

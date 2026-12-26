@@ -11,14 +11,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
-from PyQt6.QtCore import QEvent, QThreadPool  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QThreadPool  # noqa: E402
+from PyQt6.QtGui import QMouseEvent  # noqa: E402
+from PyQt6.QtTest import QTest  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QWidget  # noqa: E402
 
 import tradebot.news as news  # noqa: E402
 from tradebot.config import Settings  # noqa: E402
 from tradebot.gui.chart import ChartView  # noqa: E402
 from tradebot.gui.news import NewsPanel, ago  # noqa: E402
-from tradebot.gui.sidebar import ChartSidebar  # noqa: E402
+from tradebot.gui.sidebar import MIN_WIDTH, PANEL_WIDTH, WIDTH_KEY, ChartSidebar  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 
 from .conftest import assert_usable, make_ohlc, wait_for  # noqa: E402
@@ -258,3 +260,94 @@ def test_kill_switch_button_writes_the_shared_kill_file(app, tmp_path, monkeypat
     finally:
         win.close()
         win.deleteLater()
+
+
+# -- its width (#437) ----------------------------------------------------------------------------------
+
+
+def drag(bar, dx):
+    """Drag the sidebar's left edge by ``dx`` px (negative: wider)."""
+    grip = bar.grip
+    start = grip.mapToGlobal(QPoint(2, 50))
+    for kind, x, held in ((QEvent.Type.MouseButtonPress, 0, True), (QEvent.Type.MouseMove, dx, True),
+                          (QEvent.Type.MouseButtonRelease, dx, False)):
+        QApplication.sendEvent(grip, QMouseEvent(
+            kind, QPointF(2, 50), QPointF(start) + QPointF(x, 0), Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton if held else Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier))
+    QApplication.processEvents()
+
+
+@pytest.fixture
+def wide(app, themes, tmp_path):
+    """A sidebar right of a stretching chart in a 1400 px window; call it again for a restart."""
+    hosts = []
+
+    def make(width=1400):
+        host = QWidget()
+        lay = QHBoxLayout(host)
+        chart = QWidget()
+        lay.addWidget(chart, 1)
+        bar = ChartSidebar(Settings(tmp_path / "wide.json"), themes=themes)
+        bar.add_category("a", "news", "A", QWidget())
+        lay.addWidget(bar)
+        bar.chart = chart
+        host.resize(width, 600)
+        host.show()
+        QApplication.processEvents()
+        hosts.append(host)
+        return bar
+
+    yield make
+    for host in hosts:
+        host.close()
+        host.deleteLater()
+
+
+def test_dragging_the_edge_gives_the_sidebar_the_charts_room_and_is_remembered(wide):
+    bar = wide()
+    before, chart = bar.panel.width(), bar.chart.width()
+    drag(bar, -150)
+    assert (bar.panel.width(), bar.chart.width()) == (before + 150, chart - 150)
+    assert wide().panel.width() == before + 150
+
+
+def test_the_edge_stops_where_the_controls_or_the_chart_need_the_room(wide):
+    bar = wide()
+    drag(bar, 1000)
+    assert bar.panel.width() == MIN_WIDTH
+    drag(bar, -3000)
+    assert bar.chart.width() >= 380
+
+
+def test_a_double_click_takes_the_default_width_back(wide):
+    bar = wide()
+    drag(bar, -150)
+    QTest.mouseDClick(bar.grip, Qt.MouseButton.LeftButton)
+    QApplication.processEvents()
+    assert bar.panel.width() == PANEL_WIDTH and wide().panel.width() == PANEL_WIDTH
+
+
+def test_a_smaller_window_takes_from_a_wide_sidebar_without_forgetting_its_width(wide):
+    drag(wide(), -300)
+    assert wide(800).panel.width() < PANEL_WIDTH + 300
+    assert wide().panel.width() == PANEL_WIDTH + 300
+
+
+def test_the_arrow_keys_move_the_edge(wide):
+    bar = wide()
+    QTest.keyClick(bar.grip, Qt.Key.Key_Left)
+    QApplication.processEvents()
+    assert bar.panel.width() == PANEL_WIDTH + 20
+
+
+def test_a_collapsed_sidebar_has_no_edge_to_drag(wide):
+    bar = wide()
+    bar.set_open(False)
+    assert bar.grip.isHidden()
+
+
+@pytest.mark.parametrize("saved", ["wide", True, None, -5])
+def test_a_saved_width_that_makes_no_sense_is_not_used(app, themes, tmp_path, saved):
+    settings = Settings(tmp_path / "odd.json")
+    settings.set(WIDTH_KEY, saved)
+    assert ChartSidebar(settings, themes=themes).panel.wanted in (PANEL_WIDTH, MIN_WIDTH)

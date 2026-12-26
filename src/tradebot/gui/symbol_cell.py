@@ -222,9 +222,12 @@ class SymbolLabel(QWidget):
         self.setMinimumHeight(LABEL_HEIGHT)
         self.setMinimumWidth(40)
         name_feed().changed.connect(self._changed)
-        themes.changed.connect(lambda _: self.update())
+        themes.changed.connect(self._repaint)  # a method: a lambda would outlive the label
         if symbol:
             request_names([symbol])
+
+    def _repaint(self, _theme=None):
+        self.update()
 
     @property
     def symbol(self) -> str:

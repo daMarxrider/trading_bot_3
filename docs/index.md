@@ -25,6 +25,7 @@ bots, a desktop app (PyQt6) and a terminal CLI. It is licensed under the GNU GPL
 **Desktop app** (`tradebot gui`), one page per sidebar entry
 
 * [Chart](chart.md): candles, indicators, loadouts, drawings, watchlists and news in the sidebar
+* [Company](company.md): where a company's money goes, what is in a fund, and six plain questions
 * [Screener](screener.md)
 * [Scanner](scanner.md): one indicator over a watchlist or an index, plus the script editor
 * [Backtest lab](backtest-lab.md): strategies, optimizer, walk-forward, meta-search, baselines, Monte Carlo, reports

@@ -23,7 +23,8 @@ late; they are information, not advice.
 ## Chart: info page and event markers
 
 The chart's sidebar has a **Fundamentals** page (the circled *i*) with these figures and a list of the upcoming and
-the last ten earnings, split and ex-dividend dates. It fetches in the background only while it is open.
+the last ten earnings, split and ex-dividend dates. It fetches in the background only while it is open. **Open in
+Company** shows the symbol on the [Company page](company.md), which also covers ETFs and crypto.
 
 The **Events** button in the chart toolbar marks those dates under the candles: **E** earnings, **S** split,
 **D** ex-dividend. The letter is always drawn, so the kind never depends on colour. Where several fall on one candle

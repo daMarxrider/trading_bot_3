@@ -18,6 +18,7 @@ PATHS: dict[str, str] = {
     "rect": "M4 7h16v10H4z",
     "hline": "M3 12h18",
     "chart": "M3 3v18h18M7 15l4-5 3 3 5-7",
+    "company": "M4 21V5l8-2v18M12 9h8v12M3 21h18M7 8h2M7 12h2M7 16h2M15 13h2M15 17h2",
     "screener": "M3 5h18l-7 8v6l-4 2v-8z",
     "scanner": "M12 3a9 9 0 1 0 9 9M12 7.5a4.5 4.5 0 1 0 4.5 4.5M12 12l7-7",
     "flask": "M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.5 15h9",

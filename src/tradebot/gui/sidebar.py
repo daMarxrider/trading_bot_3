@@ -4,25 +4,118 @@
 
 A strip at the right edge holds the toggle on top (» collapses the sidebar to the right, « expands it) and
 one button per category below it; the open category's page sits to the left of the strip. A new category
-is one :meth:`ChartSidebar.add_category` call. Open/closed and the category are remembered in settings.json.
+is one :meth:`ChartSidebar.add_category` call. Open/closed, the category and the width are remembered in
+settings.json. The left edge drags the width (#437).
 """
 
 from __future__ import annotations
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QPainter
 from PyQt6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 
 from tradebot.config import Settings
 from tradebot.gui.icons import PATHS, bind_icon
+from tradebot.gui.theme import qcolor
 
-OPEN_KEY, CATEGORY_KEY = "chart.sidebar.open", "chart.sidebar.category"
+OPEN_KEY, CATEGORY_KEY, WIDTH_KEY = "chart.sidebar.open", "chart.sidebar.category", "chart.sidebar.width"
 PANEL_WIDTH = 340
+MIN_WIDTH = 260
+MIN_CHART = 420  #: px a drag always leaves to the chart, its drawing rail included
+
+
+class _Panel(QWidget):
+    """The open page's place: as wide as was asked for, narrower where the window has no room."""
+
+    def __init__(self):
+        super().__init__(objectName="SidebarPanel")
+        self.room = 10_000  # until the window is known
+        self.set_width(PANEL_WIDTH)
+
+    def set_width(self, width: int):
+        self.wanted = width
+        self._fit()
+
+    def set_room(self, room: int):
+        """The most it may take of the window as it is now."""
+        if room != self.room:
+            self.room = room
+            self._fit()
+
+    def _fit(self):
+        self.setFixedWidth(max(MIN_WIDTH, min(self.wanted, self.room)))
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.minimumWidth(), super().sizeHint().height())
+
+
+class _Grip(QWidget):
+    """The sidebar's left edge: drag it, or use the arrow keys; a double click takes the default width back."""
+
+    def __init__(self, sidebar: ChartSidebar, touch: bool):
+        super().__init__(sidebar)
+        self.sidebar = sidebar
+        self.setFixedWidth(14 if touch else 8)
+        self.setCursor(Qt.CursorShape.SplitHCursor)
+        self.setToolTip("Drag to resize · double-click to reset")
+        self.setAccessibleName("Width of the sidebar")
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._from: tuple[float, int] | None = None  # where the drag began, and the width then
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._from = event.globalPosition().x(), self.sidebar.panel.width()
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        if self._from:
+            self.sidebar.set_width(self._from[1] + round(self._from[0] - event.globalPosition().x()))
+
+    def mouseReleaseEvent(self, event):
+        if self._from:
+            self._from = None
+            self.sidebar.save_width()
+            self.update()
+
+    def mouseDoubleClickEvent(self, event):
+        self._from = None
+        self.sidebar.reset_width()
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key.Key_Left: 20, Qt.Key.Key_Right: -20}.get(event.key())
+        if step is None:
+            super().keyPressEvent(event)
+            return
+        self.sidebar.set_width(self.sidebar.panel.width() + step)
+        self.sidebar.save_width()
+
+    def enterEvent(self, event):
+        self.update()
+
+    def leaveEvent(self, event):
+        self.update()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        if self.sidebar.themes is not None and (self._from or self.underMouse() or self.hasFocus()):
+            p = QPainter(self)
+            p.fillRect(0, 0, 2, self.height(), qcolor(self.sidebar.themes.current.accent))
+            p.end()
 
 
 class ChartSidebar(QFrame):
     #: a category's page became visible (opened, or switched to while open): the key
     shown = pyqtSignal(str)
     opened = pyqtSignal(bool)  #: open or collapsed, by the toggle or a category button
+    resized = pyqtSignal()  #: another width, dragged at the edge
 
     def __init__(self, settings: Settings | None = None, touch: bool = False, parent=None, themes=None):
         super().__init__(parent, objectName="ChartSidebar")
@@ -42,8 +135,10 @@ class ChartSidebar(QFrame):
         self.strip.setSpacing(4)
         self.strip.addWidget(self.toggle)
         self.strip.addStretch()
-        self.panel = QWidget(objectName="SidebarPanel")
-        self.panel.setFixedWidth(PANEL_WIDTH)
+        self.panel = _Panel()
+        saved = settings.get(WIDTH_KEY) if settings else None
+        if isinstance(saved, int) and not isinstance(saved, bool):
+            self.panel.set_width(max(MIN_WIDTH, min(saved, 2000)))
         panel = QVBoxLayout(self.panel)
         panel.setContentsMargins(12, 10, 6, 10)
         panel.addWidget(self.title)
@@ -53,6 +148,7 @@ class ChartSidebar(QFrame):
         lay.setSpacing(0)
         lay.addWidget(self.panel)
         lay.addLayout(self.strip)
+        self.grip = _Grip(self, touch)
         self._open = bool(settings.get(OPEN_KEY, True)) if settings else True
         self._apply()
 
@@ -89,6 +185,43 @@ class ChartSidebar(QFrame):
         if on and self.current:
             self.shown.emit(self.current)
 
+    def set_width(self, width: int):
+        """The page's width, between what its controls need and what the chart can spare."""
+        width = max(MIN_WIDTH, min(width, self.panel.room))
+        if width != self.panel.wanted:
+            self.panel.set_width(width)
+            self.resized.emit()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ParentAboutToChange and self.parentWidget():
+            self.parentWidget().removeEventFilter(self)
+        elif event.type() == QEvent.Type.ParentChange and self.parentWidget():
+            self.parentWidget().installEventFilter(self)
+            self._measure()
+        return super().event(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize and obj is self.parentWidget():
+            self._measure()  # before the page lays itself out in its new size
+        return False
+
+    def _measure(self):
+        self.panel.set_room(max(MIN_WIDTH, self.parentWidget().width() - MIN_CHART - self.button_size - 8))
+
+    def save_width(self):
+        if self.settings:
+            self.settings.set(WIDTH_KEY, self.panel.wanted)
+
+    def reset_width(self):
+        self.set_width(PANEL_WIDTH)
+        if self.settings:
+            self.settings.set(WIDTH_KEY, None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.grip.setGeometry(0, 0, self.grip.width(), self.height())
+        self.grip.raise_()
+
     def show_category(self, key: str):
         """Open the sidebar on that category (a category button also opens a collapsed sidebar)."""
         self._select(key)
@@ -115,6 +248,7 @@ class ChartSidebar(QFrame):
 
     def _apply(self):
         self.panel.setVisible(self._open)
+        self.grip.setVisible(self._open)
         if self.themes is not None:
             bind_icon(self.toggle, "chevr" if self._open else "chevl", self.themes, off="muted", size=20)  # pushes it closed / pulls it open
         else:

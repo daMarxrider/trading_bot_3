@@ -55,7 +55,7 @@ chart reads the same with red-green colour blindness.
 ## Documentation
 
 * **Getting started**: [install, binary, GPU, first run, cache](docs/getting-started.md)
-* **Desktop app**: [Chart](docs/chart.md), [Screener](docs/screener.md), [Scanner](docs/scanner.md),
+* **Desktop app**: [Chart](docs/chart.md), [Company](docs/company.md), [Screener](docs/screener.md), [Scanner](docs/scanner.md),
   [Backtest lab](docs/backtest-lab.md), [Evolve](docs/evolve.md), [Pairs](docs/pairs.md),
   [Basket](docs/portfolio-backtest.md), [Bots](docs/bots.md), [Portfolio](docs/portfolio.md), [Journal](docs/journal.md), [News](docs/news.md), [Fundamentals](docs/fundamentals.md), [Settings](docs/settings.md)
 * **Command line**: [every command with examples](docs/cli.md), [CLI reference](docs/cli-reference.md), tab completion

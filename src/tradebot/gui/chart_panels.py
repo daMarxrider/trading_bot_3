@@ -223,6 +223,7 @@ class ChartPanels(QWidget):
         self.ticker.open_symbol.connect(lambda symbol: self.active.open_symbol(symbol))
         self._centre.insertWidget(0, self.ticker)
         first.sidebar.opened.connect(lambda _: QTimer.singleShot(0, self._place_overlays))
+        first.sidebar.resized.connect(self._place_overlays)
         themes.changed.connect(lambda t: self.set_floating(t.liquid))
         self.set_floating(themes.current.liquid)
         self._restore()
