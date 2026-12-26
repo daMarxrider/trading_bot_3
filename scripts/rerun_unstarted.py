@@ -4,6 +4,8 @@
 
     python3 scripts/rerun_unstarted.py RUN_ID        (.github/workflows/rerun.yml)
 
+``--wait``: until the run has ended, up to 35 minutes; ``--dry-run``: only say what would happen.
+
 Only when every unsuccessful job is one of those, at most MAX_ATTEMPTS times, and only for the newest release or the
 newest run of a branch: a test or build that ran and failed stays failed.
 """
@@ -14,9 +16,11 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 MAX_ATTEMPTS = 4
 NO_MACHINE = "not acquired by Runner"
+WAIT_SECONDS = 35 * 60
 
 
 def reason_not_to(run: dict, jobs: list[dict], messages: dict[int, list[str]], newest: str | int | None) -> str | None:
@@ -46,8 +50,18 @@ def api(path: str, *args: str):
     return json.loads(out) if out.strip() else None
 
 
+def ended(run_id: int, seconds: float) -> dict:
+    """The run once it has ended, at most ``seconds`` from now; raises when it has not by then."""
+    until = time.monotonic() + seconds
+    while (run := api(f"actions/runs/{run_id}"))["status"] != "completed":
+        if time.monotonic() >= until:
+            raise SystemExit(f"run {run_id} has not ended: {run['status']}")
+        time.sleep(15)
+    return run
+
+
 def main(run_id: int) -> None:
-    run = api(f"actions/runs/{run_id}")
+    run = ended(run_id, WAIT_SECONDS if "--wait" in sys.argv else 0)
     jobs = api(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
     messages = {j["id"]: [a["message"] for a in api(f"check-runs/{j['id']}/annotations")]
                 for j in jobs if j["conclusion"] == "cancelled"}

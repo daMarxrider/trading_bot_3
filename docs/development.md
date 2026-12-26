@@ -66,14 +66,17 @@ platform, so they never touch your real menu. The icons come from one source ima
   before it merges, so the PR's run already tested the tree that lands.
 * `docs.yml`: checks the documentation, see below.
 * `tag.yml`: tags every merge into `main` with the next version.
-* `release.yml`: once the tests have passed, builds the standalone binaries with PyInstaller (`packaging/tradebot.spec`) and
+* `release.yml`: once the tests have passed, builds the standalone binaries with PyInstaller (`packaging/tradebot.spec`, the
+  steps are in `build.yml`) and
   publishes them on the GitHub Release of a `v*` tag. For a tag it first looks for the green `tests` run of the merged PR
   whose head has the tagged commit's tree and only runs `tests.yml` itself when there is none (a manual run from a
   branch, a tag pushed by hand). The Linux tarball also holds `install.sh` and the Windows zip `install.ps1`; the smoke tests
   install and remove the launcher entry on each OS (Linux: also `desktop-file-validate` and `appstreamcli`; macOS: the
   copied bundle must still pass `codesign --verify`). They also start the GUI: on Windows that must add the Start menu
   entry, on Linux it must not write one. macOS gets a `.dmg` (the app and a link to `/Applications`) besides the `.zip`; it is
-  mounted and its app's signature checked before it is published.
+  mounted and its app's signature checked before it is published. No release waits for the Apple Silicon build, because GitHub
+  often has no machine for it: its files are added when it is done. A job that got no machine within 15 minutes is started
+  again up to three times (`rerun.yml`), unless a newer version is out.
   On a tag it first stamps `__version__` in `src/tradebot/__init__.py` with the tag's version (the file in the repo is
   not bumped), and the spec puts that version into the Windows exes' version resource (product name `tradebot`) and the
   macOS `Info.plist`; the smoke tests check both.
