@@ -44,6 +44,7 @@ from tradebot.gui.common import run_async
 from tradebot.gui.evolve import EvolveView
 from tradebot.gui.icons import pixmap
 from tradebot.gui.journal import JournalView
+from tradebot.gui.launcher import LauncherBanner
 from tradebot.gui.pairs import PairView
 from tradebot.gui.portfolio_backtest import PortfolioBacktestView
 from tradebot.gui.scripts_page import ScriptsView
@@ -271,6 +272,9 @@ class MainWindow(QMainWindow):
         self.update_banner = UpdateBanner()  # a newer release (#302); hidden until one is found
         self.update_banner.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
         right.addWidget(self.update_banner)
+        self.launcher_banner = LauncherBanner()  # the app-launcher entry of a downloaded build (#436)
+        self.launcher_banner.message.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        right.addWidget(self.launcher_banner)
         right.addWidget(self.stack, 1)
         lay.addLayout(right, 1)
         self.setCentralWidget(root)
@@ -473,6 +477,8 @@ def main(argv: list[str] | None = None) -> int:
     window.show()
     if getattr(sys, "frozen", False) and check_enabled():  # a source install's version number says nothing (#302)
         QTimer.singleShot(3000, window.update_banner.check)  # in the background, after the window is up
+    if getattr(sys, "frozen", False):
+        QTimer.singleShot(1000, window.launcher_banner.start)  # #436
     window.alert_watcher.start()  # price/indicator alerts and scheduled scans while the app is open (#156)
     return app.exec()
 

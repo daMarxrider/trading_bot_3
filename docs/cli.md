@@ -174,7 +174,7 @@ tradebot desktop install --dev      # a separate "Tradebot (dev)" entry for a so
 tradebot desktop install --dry-run  # only list what it would write
 ```
 
-See [Getting started](getting-started.md#the-binary) and [Development](development.md).
+The downloaded builds offer this by themselves on the first start. See [Getting started](getting-started.md#the-binary) and [Development](development.md).
 
 ## Tab completion
 

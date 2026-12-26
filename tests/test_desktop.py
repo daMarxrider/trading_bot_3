@@ -265,3 +265,177 @@ def test_metainfo_validates():
     done = subprocess.run(["appstreamcli", "validate", "--no-net", str(desktop.ASSETS / f"{desktop.APP_ID}.metainfo.xml")],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+# ---- a downloaded build looks after its entry when it starts (#436)
+
+@pytest.fixture
+def linux_build(tmp_path, monkeypatch):
+    """A frozen Linux build in tmp_path/new; returns (its program, the user's entry)."""
+    program = tmp_path / "new" / "tradebot"
+    program.parent.mkdir()
+    program.write_text("")
+    monkeypatch.setattr(desktop.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop.sys, "executable", str(program))
+    monkeypatch.setenv("XDG_DATA_DIRS", f"{tmp_path / 'sys1'}:{tmp_path / 'sys2'}")
+    return program, tmp_path / "xdg" / "applications" / "tradebot.desktop"
+
+
+def write_entry(path, command):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(desktop.desktop_text(desktop.RELEASE, command))
+
+
+@linux_only
+def test_first_start_asks_on_linux_and_writes_nothing(tmp_path, linux_build):
+    assert desktop.first_start() == "ask"
+    assert desktop.first_start(offer=False) == ""
+    assert not (tmp_path / "xdg").exists()
+
+
+@linux_only
+def test_first_start_of_a_source_checkout_does_nothing(tmp_path, linux_build, monkeypatch):
+    write_entry(linux_build[1], ["/gone/tradebot"])  # not even a stale entry is touched
+    before = linux_build[1].read_text()
+    monkeypatch.delattr(desktop.sys, "frozen")
+    assert desktop.first_start() == "" and linux_build[1].read_text() == before
+
+
+@pytest.mark.parametrize("platform", ["darwin", "freebsd14"])
+def test_first_start_does_nothing_on_other_systems(monkeypatch, platform):
+    monkeypatch.setattr(desktop.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop.sys, "platform", platform)
+    assert desktop.first_start() == ""
+
+
+@linux_only
+def test_first_start_finds_a_system_wide_entry(tmp_path, linux_build):
+    write_entry(tmp_path / "sys2" / "applications" / "tradebot.desktop", [str(linux_build[0])])
+    assert desktop.first_start() == "present"
+    assert not (tmp_path / "xdg").exists()
+
+
+@linux_only
+def test_first_start_asks_when_the_system_wide_entry_is_stale(tmp_path, linux_build):
+    entry = tmp_path / "sys1" / "applications" / "tradebot.desktop"
+    write_entry(entry, ["/gone/tradebot"])
+    assert desktop.first_start() == "ask"
+    assert desktop.exec_argv(entry) == ["/gone/tradebot", "gui"]  # needs root: left as it is
+
+
+@linux_only
+@pytest.mark.parametrize("offer", [True, False])  # "Don't ask again" does not stop a renewal
+@pytest.mark.parametrize("old", [["{}/old/tradebot"], ["{}/my old/$x/tradebot"], ["{}/venv/python", "-m", "tradebot.cli.main"]])
+def test_first_start_renews_an_entry_whose_program_is_gone(tmp_path, linux_build, offer, old):
+    program, entry = linux_build
+    write_entry(entry, [part.format(tmp_path) for part in old])
+    assert desktop.first_start(offer) == "renewed"
+    assert desktop.exec_argv(entry) == [str(program), "gui"]
+    assert desktop.first_start(offer) == "present"
+
+
+@linux_only
+def test_first_start_leaves_another_existing_tradebot_alone(tmp_path, linux_build):
+    other = tmp_path / "other one" / "tradebot"
+    other.parent.mkdir()
+    other.write_text("")
+    write_entry(linux_build[1], [str(other)])
+    before = linux_build[1].read_text()
+    assert desktop.first_start() == "present" and linux_build[1].read_text() == before
+
+
+@linux_only
+@pytest.mark.parametrize("line", ["Exec=tradebot gui", "Exec=/gone/run-tradebot --profile gui", "Exec=", "Name=no command"])
+def test_first_start_leaves_a_hand_written_entry_alone(linux_build, line):
+    entry = linux_build[1]
+    entry.parent.mkdir(parents=True)
+    entry.write_text(f"[Desktop Entry]\n{line}\n\n[Desktop Action x]\nExec=/gone/tradebot gui\n")
+    before = entry.read_text()
+    assert desktop.first_start() == "present" and entry.read_text() == before
+
+
+@linux_only
+@pytest.mark.parametrize("program", ["/plain/tradebot", "/a b/tradebot", '/a b/$c"d`e\\f%g/tradebot', "/50%/tradebot"])
+def test_exec_argv_reverses_the_quoting(tmp_path, program):
+    write_entry(tmp_path / "x.desktop", [program])
+    assert desktop.exec_argv(tmp_path / "x.desktop") == [program, "gui"]
+
+
+@linux_only
+def test_a_failed_install_leaves_no_entry_behind(tmp_path, monkeypatch):
+    def full(src, dest):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(desktop.shutil, "copyfile", full)
+    with pytest.raises(OSError, match="No space"):
+        desktop.install(command=["/x/tradebot"])
+    assert not (tmp_path / "xdg" / "applications" / "tradebot.desktop").exists()
+
+
+@pytest.fixture
+def windows_build(tmp_path, windows, monkeypatch):
+    """A frozen Windows build; returns (the recorded shortcuts, the user's .lnk, what PowerShell is asked)."""
+    monkeypatch.setattr(desktop.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(desktop.sys, "executable", str(tmp_path / "new" / "tradebot-gui.exe"))
+    asked = []
+
+    def powershell(script, **env):
+        asked.append(env["TB_LNK"])
+        answer = "stale\n" if "gone" in desktop.Path(env["TB_LNK"]).read_text() else "fine\n"
+        return subprocess.CompletedProcess([], 0, answer, "")
+
+    monkeypatch.setattr(desktop, "_powershell", powershell)
+    return windows, desktop.start_menu_dir() / "Tradebot.lnk", asked
+
+
+def test_first_start_on_windows_wants_the_entry_added_once(windows_build):
+    made, lnk, _ = windows_build
+    assert desktop.first_start() == "add"
+    assert desktop.first_start(offer=False) == ""
+    assert made == [] and not lnk.exists()
+
+
+def test_first_start_on_windows_renews_a_stale_shortcut(tmp_path, windows_build):
+    made, lnk, _ = windows_build
+    lnk.parent.mkdir(parents=True)
+    lnk.write_text("gone")
+    assert desktop.first_start(offer=False) == "renewed"
+    assert made[0][1] == str((tmp_path / "new" / "tradebot-gui.exe").resolve())
+
+
+def test_first_start_on_windows_leaves_another_tradebot_alone(windows_build):
+    made, lnk, asked = windows_build
+    lnk.parent.mkdir(parents=True)
+    lnk.write_text("exists")
+    assert desktop.first_start() == "present" and made == [] and asked == [str(lnk)]
+
+
+def test_first_start_on_windows_knows_its_own_shortcut_without_powershell(windows_build):
+    made, lnk, asked = windows_build
+    lnk.parent.mkdir(parents=True)
+    lnk.write_bytes(b"L\0\0\0" + str(desktop.ASSETS / "tradebot.ico").encode("utf-16-le") + b"\0\0")
+    assert desktop.first_start() == "present" and made == [] and asked == []
+
+
+def test_first_start_on_windows_finds_the_all_users_shortcut(windows_build):
+    made, lnk, _ = windows_build
+    everyone = desktop.start_menu_dir(system=True) / "Tradebot.lnk"
+    everyone.parent.mkdir(parents=True)
+    everyone.write_text("exists")
+    assert desktop.first_start() == "present"
+    everyone.write_text("gone")
+    assert desktop.first_start() == "add" and made == []
+
+
+def test_powershell_missing_or_hanging_is_a_plain_error(monkeypatch):
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError, match="PowerShell not found"):
+        desktop._powershell("x")
+
+    def hang(*args, **kw):
+        raise subprocess.TimeoutExpired("powershell", 60)
+
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: name)
+    monkeypatch.setattr(desktop.subprocess, "run", hang)
+    with pytest.raises(RuntimeError, match="did not answer"):
+        desktop._powershell("x")

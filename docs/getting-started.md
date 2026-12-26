@@ -37,9 +37,10 @@ tar -xzf tradebot-v1.0.0-linux-x86_64.tar.gz
 ./tradebot/tradebot gui
 ```
 
-To list tradebot in your app launcher (GNOME, KDE, ...), run the installer from the extracted folder. It writes a
-`.desktop` file, the icon and AppStream metadata under `~/.local/share`, pointing at this folder, so run it again after
-moving the folder:
+On the first start the desktop app asks whether to add tradebot to your app launcher. **Not now** asks again at the next
+start, **Don't ask again** is remembered. The entry (a `.desktop` file, the icon and AppStream metadata under
+`~/.local/share`) points at this folder; if you move the folder, start tradebot once from its new place and the entry is
+renewed. You can also use the installer in the folder:
 
 ```sh
 ./tradebot/install.sh              # current user
@@ -64,8 +65,9 @@ console window) or `tradebot.exe` in a terminal for the CLI:
 .\tradebot\tradebot.exe --help
 ```
 
-To add a Start Menu entry, run the installer from the extracted folder in PowerShell. The shortcut points at
-`tradebot-gui.exe` in that folder, so run it again after moving the folder:
+The first start of the desktop app adds tradebot to your Start menu and says so; **Undo** removes the entry, and it is not
+added again. The shortcut points at `tradebot-gui.exe` in this folder; if you move the folder, start tradebot once from
+its new place and the shortcut is renewed. You can also use the installer in the folder, from PowerShell:
 
 ```powershell
 .\tradebot\install.ps1              # current user (%APPDATA%\Microsoft\Windows\Start Menu\Programs)
@@ -79,11 +81,12 @@ Because the binaries are unsigned, SmartScreen warns on first start ("Windows pr
 **More info, then Run anyway**. Config, plugins and themes live in `%USERPROFILE%\.config\tradebot\`, the same
 layout as on Linux.
 
-**macOS (Apple Silicon `arm64`, Intel `x86_64`).** Unzip the archive and move `tradebot.app` to Applications.
+**macOS (Apple Silicon `arm64`, Intel `x86_64`).** Open the `.dmg` and drag `tradebot.app` onto the Applications link next
+to it, then eject the image. The `.zip` holds the same app without the link.
 Opening the app starts the desktop app; the CLI is inside the bundle:
 
 ```sh
-shasum -a 256 -c tradebot-v1.0.0-macos-arm64.zip.sha256
+shasum -a 256 -c tradebot-v1.0.0-macos-arm64.dmg.sha256
 /Applications/tradebot.app/Contents/MacOS/tradebot --help
 sudo ln -s /Applications/tradebot.app/Contents/MacOS/tradebot /usr/local/bin/tradebot   # optional
 ```
