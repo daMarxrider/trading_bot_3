@@ -1,7 +1,8 @@
 # Company
 
-One company, fund or coin on one page: at the top a picture of its money, below it six plain questions with their
-answers. Click a question (or press Enter on it) for the figures behind the answer.
+One company, fund or coin on one page: at the top a picture of its money, below it plain questions with their
+answers. Click a question (or press Enter on it) for the figures behind the answer, and for many of a fund's and a
+coin's also their history over one year, five years or all there is.
 
 The page shows the chart's symbol. **Search** opens another one; it stays until the chart's symbol changes. In the
 chart's sidebar, **Fundamentals** has an **Open in Company** button. **Open chart** goes back the other way, and **Add
@@ -9,11 +10,13 @@ alert** saves a [price alert](alerts.md).
 
 ## What it shows
 
-| | At the top | The six questions |
+| | At the top | The questions |
 |---|---|---|
 | Company | where a year's sales went: costs, tax, profit, and what became of the profit | Is it expensive? Is it growing? Does it earn well? Could debt become a problem? What does it pay you? What do analysts expect? |
-| Fund (ETF) | what is inside: stocks, bonds and cash, then sectors or ratings | What is in it? What does it cost? How has it done? How far can it fall? What does it pay you? How big is it? |
-| Coin | how many coins there are, and how many can still come | How big is it? How has it done? How far can it fall? Can more coins be made? Is it easy to sell? What does it pay you? |
+| Fund (ETF) | what is inside: stocks, bonds and cash, then sectors or ratings | **What you buy:** its holdings, how expensive its companies are, what a rise of interest rates does to its bonds, its size. **What it costs you:** the fee, its price against the value of what it holds, the gap between buying and selling. **How it moves:** returns, the largest fall, daily swings, what it moves with, payments |
+| Coin | how many coins there are, and how many can still come | **The coin:** its size, its limit, the companies that hold it. **Its network:** active wallets, transactions, transfers, money moved, fees, whether holders are in profit, coins on exchanges. **Its market:** returns, the largest fall, daily swings, what it moves with, trading volume, what traders bet on |
+
+A question the sources have nothing for is left out for funds and coins.
 
 Ratios, indices, futures and currencies have no page.
 
@@ -26,16 +29,32 @@ Ratios, indices, futures and currencies have no page.
   means more was paid to the shareholders than the year's profit.
 * A company that made a loss, and a bank or insurer, goes from sales (or income) to all its costs at once.
 
+## A coin's network
+
+* **Traded on exchanges** is added up over the exchanges. What moves **on the chain** is a figure of its own and never
+  mixed with it.
+* The chain is always the coin's own. Ether traded as a token on Solana doesn't count for Ether, and a wrapped coin
+  (WBTC, WETH) shows the network of the coin itself.
+* Wallets, transactions and transfers are known for about 140 coins, most since their first day; Solana is not among
+  them. The dollars moved on the chain are known for Bitcoin only. Other chains show what is traded in their apps.
+* A wallet is an address, not a person: one person can have many, and an exchange has one for thousands.
+* All of it is shown as averages of a week. The last weeks can still be corrected by the source.
+
 ## Where the figures come from
 
 Yahoo Finance, kept for an hour in the [cache folder](data.md#the-cache) (`company/<symbol>.json`). When it can't be
 reached, the last figures are shown with a note at the bottom. What the source doesn't have is left out or called
-"Not known", never shown as 0. A few things to know:
+"Not known", never shown as 0. A coin's network comes from Coin Metrics, DefiLlama and blockchain.info,
+its funding from Binance, the mood of the market from alternative.me and the companies that hold it from CoinGecko, all
+without a key and kept for half a day. They take a few seconds longer, so the page is shown without them first. A few
+things to know:
 
 * Accounts are in the company's own currency, the price in the listing's. Where the two differ, the past price/earnings
   ratios are left out, as there are no past exchange rates.
 * Yahoo sometimes lists another, worthless coin under a well-known ticker. A coin is only shown when its price is close
   to the one on the exchanges.
-* Of a fund, Yahoo lists only the largest holdings.
+* Of a fund, Yahoo lists only the largest holdings. How much money flows in and out of a fund is not in any free source.
+* A fund's price is compared with the value of what it holds only for funds listed in the US: elsewhere the source
+  doesn't name the currency of that value.
 
 Nothing here is investment advice.

@@ -372,6 +372,7 @@ def _no_company_downloads(monkeypatch):
         raise OSError("offline in tests")
 
     monkeypatch.setattr(tradebot.company, "fetch_raw", offline)
+    monkeypatch.setattr(tradebot.company, "fetch_more", offline)
 
 
 def touch_press(widget, pos, kind=None):
