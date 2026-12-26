@@ -363,6 +363,17 @@ def _no_calendar_downloads(monkeypatch):
     monkeypatch.setattr(tradebot.economic, "fetch_feed", lambda: [])
 
 
+@pytest.fixture(autouse=True)
+def _no_company_downloads(monkeypatch):
+    """The Company page (#435) loads the charted symbol when it's shown; tests stay offline."""
+    import tradebot.company
+
+    def offline(*_):
+        raise OSError("offline in tests")
+
+    monkeypatch.setattr(tradebot.company, "fetch_raw", offline)
+
+
 def touch_press(widget, pos, kind=None):
     """A press (or ``kind``, e.g. a release) by a finger on a touchscreen at ``pos`` in ``widget``, sent to its
     window: that's where real touch input arrives. Send the release too, or Qt keeps the button down."""
