@@ -214,7 +214,7 @@ def test_settings_opens_as_a_page_of_the_window(qapp, tmp_path, monkeypatch):
         win.stack.setCurrentIndex(0)
         first = [b for b in win.findChildren(QPushButton) if b.objectName() == "Nav" and b.text() == "Chart"][0]
         first.click()
-        assert win.stack.currentIndex() == 0 and not win.settings_btn.isChecked()
+        assert win.stack.currentWidget() is win.chart and not win.settings_btn.isChecked()
         win.show_settings()
         assert win._settings_dialog is page  # built once
     finally:

@@ -1,0 +1,804 @@
+{
+ "now": 1798200000.0,
+ "places": [
+  [
+   "^GSPTSE",
+   "Canada",
+   "Toronto",
+   -100,
+   57
+  ],
+  [
+   "^GSPC",
+   "S&P 500",
+   "New York",
+   -88,
+   41
+  ],
+  [
+   "^MXX",
+   "Mexico",
+   "Mexico City",
+   -102,
+   22
+  ],
+  [
+   "^BVSP",
+   "Brazil",
+   "São Paulo",
+   -50,
+   -14
+  ],
+  [
+   "^FTSE",
+   "FTSE 100",
+   "London",
+   -14,
+   62
+  ],
+  [
+   "^GDAXI",
+   "DAX",
+   "Frankfurt",
+   14,
+   45
+  ],
+  [
+   "^NSEI",
+   "India",
+   "Mumbai",
+   78,
+   21
+  ],
+  [
+   "000001.SS",
+   "Shanghai",
+   "Shanghai",
+   102,
+   38
+  ],
+  [
+   "^HSI",
+   "Hang Seng",
+   "Hong Kong",
+   118,
+   16
+  ],
+  [
+   "^N225",
+   "Nikkei 225",
+   "Tokyo",
+   144,
+   44
+  ],
+  [
+   "^AXJO",
+   "Australia",
+   "Sydney",
+   134,
+   -25
+  ]
+ ],
+ "funds": {
+  "VT": "World stocks",
+  "QQQ": "Nasdaq 100",
+  "IWM": "Small US companies",
+  "VGK": "Europe",
+  "EWJ": "Japan",
+  "VWO": "Emerging markets",
+  "MCHI": "China",
+  "INDA": "India",
+  "SMH": "Chip makers",
+  "IBB": "Biotech",
+  "ITA": "Defence",
+  "KRE": "US regional banks",
+  "GDX": "Gold miners",
+  "ICLN": "Clean energy",
+  "VNQ": "US real estate",
+  "TLT": "Long US government bonds",
+  "AGG": "US bonds",
+  "HYG": "Risky company bonds",
+  "GLD": "Gold",
+  "SLV": "Silver"
+ },
+ "land": 1667,
+ "land_sum": [
+  32532.0,
+  53495.0
+ ],
+ "answers": [
+  {
+   "raw": {
+    "symbol": "^GDAXI",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 110.0,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "DAX",
+    "price": 110.0,
+    "change": 0.1,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     90.0,
+     100.0,
+     110.0
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "RUNNING",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 111.0,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          null
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 111.0,
+    "change": 0.1,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     90.0,
+     100.0,
+     111.0
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "HOLE",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 111.5,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          null,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 111.5,
+    "change": 0.1,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     90.0,
+     111.5
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "NOCHANGE",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 110.0,
+       "regularMarketChangePercent": null,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 110.0,
+    "change": 0.10000000000000009,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     90.0,
+     100.0,
+     110.0
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "ONE",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 110.0,
+       "regularMarketChangePercent": null,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 110.0,
+    "change": null,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     110.0
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "LONG",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 110.0,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          100,
+          101,
+          102,
+          103,
+          104,
+          105,
+          106,
+          107,
+          108,
+          109,
+          110,
+          111,
+          112,
+          113,
+          114,
+          115,
+          116,
+          117,
+          118,
+          119,
+          120,
+          121,
+          122,
+          123,
+          124,
+          125,
+          126,
+          127,
+          128,
+          129,
+          130,
+          131,
+          132,
+          133,
+          134,
+          135,
+          136,
+          137,
+          138,
+          139,
+          140,
+          141,
+          142,
+          143,
+          144,
+          145,
+          146,
+          147,
+          148,
+          149,
+          150,
+          151,
+          152,
+          153,
+          154,
+          155,
+          156,
+          157,
+          158,
+          159
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 110.0,
+    "change": 0.1,
+    "opens": 1798196400.0,
+    "closes": 1798203600.0,
+    "points": [
+     120.0,
+     121.0,
+     122.0,
+     123.0,
+     124.0,
+     125.0,
+     126.0,
+     127.0,
+     128.0,
+     129.0,
+     130.0,
+     131.0,
+     132.0,
+     133.0,
+     134.0,
+     135.0,
+     136.0,
+     137.0,
+     138.0,
+     139.0,
+     140.0,
+     141.0,
+     142.0,
+     143.0,
+     144.0,
+     145.0,
+     146.0,
+     147.0,
+     148.0,
+     149.0,
+     150.0,
+     151.0,
+     152.0,
+     153.0,
+     154.0,
+     155.0,
+     156.0,
+     157.0,
+     158.0,
+     110.0
+    ]
+   }
+  },
+  {
+   "raw": {
+    "symbol": "NOPRICE",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": null,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "raw": {
+    "symbol": "ZERO",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 0.0,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": {
+        "regular": {
+         "start": 1798196400.0,
+         "end": 1798203600.0
+        }
+       }
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": null
+  },
+  {
+   "raw": {
+    "symbol": "EMPTY",
+    "response": []
+   },
+   "expected": null
+  },
+  {
+   "raw": {
+    "symbol": "NOHOURS",
+    "response": [
+     {
+      "meta": {
+       "regularMarketPrice": 110.0,
+       "regularMarketChangePercent": 10.0,
+       "regularMarketTime": 1798200000.0,
+       "shortName": "Source's name",
+       "exchangeTimezoneName": "Europe/Berlin",
+       "currentTradingPeriod": null
+      },
+      "indicators": {
+       "quote": [
+        {
+         "close": [
+          90.0,
+          100.0,
+          110.0
+         ]
+        }
+       ]
+      }
+     }
+    ]
+   },
+   "expected": {
+    "name": "Source's name",
+    "price": 110.0,
+    "change": 0.1,
+    "opens": 0.0,
+    "closes": 0.0,
+    "points": [
+     90.0,
+     100.0,
+     110.0
+    ]
+   }
+  }
+ ],
+ "worlds": [
+  {
+   "changes": [
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01
+   ],
+   "opens": 1798199999.0,
+   "closes": 1798200001.0,
+   "headline": "Stock prices rose everywhere",
+   "hours": "Open now: Toronto, New York, Mexico City, São Paulo and 7 more"
+  },
+  {
+   "changes": [
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    0.01,
+    -0.01,
+    -0.01
+   ],
+   "opens": 1798207200.0,
+   "closes": 1798209000.0,
+   "headline": "Stock prices rose nearly everywhere",
+   "hours": "These exchanges are closed. Frankfurt opens at 14:00"
+  },
+  {
+   "changes": [
+    -0.01,
+    -0.01,
+    -0.01,
+    -0.01,
+    -0.01,
+    -0.01,
+    -0.01,
+    0.02,
+    0.02,
+    0.02,
+    0.02
+   ],
+   "opens": 1,
+   "closes": 2,
+   "headline": "Stock prices fell in most markets",
+   "hours": "These exchanges are closed. The figures are from each one's last trading day"
+  },
+  {
+   "changes": [
+    0.01,
+    -0.01,
+    0.0
+   ],
+   "opens": 1798199999.0,
+   "closes": 1798200001.0,
+   "headline": "Stock prices went both ways",
+   "hours": "Open now: Toronto, New York and Mexico City"
+  },
+  {
+   "changes": [
+    0.01
+   ],
+   "opens": 1798199999.0,
+   "closes": 1798200001.0,
+   "headline": "Stock prices rose everywhere",
+   "hours": "Open now: Toronto"
+  },
+  {
+   "changes": [
+    0.01,
+    0.01
+   ],
+   "opens": 1798199999.0,
+   "closes": 1798200000.0,
+   "headline": "Stock prices rose everywhere",
+   "hours": "These exchanges are closed. The figures are from each one's last trading day"
+  },
+  {
+   "changes": [
+    null
+   ],
+   "opens": 1798200000.0,
+   "closes": 1798200001.0,
+   "headline": "The markets",
+   "hours": "Open now: Toronto"
+  },
+  {
+   "changes": [],
+   "opens": 0,
+   "closes": 0,
+   "headline": "The markets",
+   "hours": ""
+  },
+  {
+   "changes": [
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5
+   ],
+   "opens": 1798199991.0,
+   "closes": 1798200009.0,
+   "headline": "Stock prices fell everywhere",
+   "hours": "Open now: Toronto, New York, Mexico City, São Paulo and 1 more"
+  }
+ ],
+ "texts": [
+  {
+   "symbol": "^GSPC",
+   "price": 7430.93,
+   "change": 0.0071,
+   "price_text": "7,431",
+   "change_text": "+0.7%"
+  },
+  {
+   "symbol": "SI=F",
+   "price": 42.42,
+   "change": -0.0232,
+   "price_text": "42.42",
+   "change_text": "-2.3%"
+  },
+  {
+   "symbol": "EURUSD=X",
+   "price": 1.06752,
+   "change": 0.0004,
+   "price_text": "1.0675",
+   "change_text": "0.0%"
+  },
+  {
+   "symbol": "USDJPY=X",
+   "price": 157.123,
+   "change": -0.0126,
+   "price_text": "157.12",
+   "change_text": "-1.3%"
+  },
+  {
+   "symbol": "PEPE/USDT",
+   "price": 3.96e-06,
+   "change": null,
+   "price_text": "0.000003960",
+   "change_text": "–"
+  },
+  {
+   "symbol": "DOGE/USDT",
+   "price": 0.1234567,
+   "change": 0.0,
+   "price_text": "0.1235",
+   "change_text": "0.0%"
+  },
+  {
+   "symbol": "^TNX",
+   "price": 5.03,
+   "change": 0.006,
+   "price_text": "5.03%",
+   "change_text": "+0.03 points"
+  },
+  {
+   "symbol": "^TNX",
+   "price": 5.03,
+   "change": 0.0,
+   "price_text": "5.03%",
+   "change_text": "unchanged"
+  },
+  {
+   "symbol": "^TNX",
+   "price": 4.9,
+   "change": -0.0123,
+   "price_text": "4.90%",
+   "change_text": "-0.06 points"
+  },
+  {
+   "symbol": "BTC-USD",
+   "price": 50068.4,
+   "change": 0.10049,
+   "price_text": "50,068",
+   "change_text": "+10.0%"
+  },
+  {
+   "symbol": "AAPL",
+   "price": 999.994,
+   "change": -0.00049,
+   "price_text": "999.99",
+   "change_text": "0.0%"
+  }
+ ],
+ "movers": {
+  "changes": [
+   0.01,
+   0.05,
+   -0.02,
+   0.03,
+   -0.09,
+   0.0,
+   0.02,
+   -0.01,
+   -0.04,
+   null
+  ],
+  "expected": [
+   0.05,
+   0.03,
+   0.02,
+   -0.02,
+   -0.04,
+   -0.09
+  ]
+ }
+}

@@ -7,7 +7,8 @@ import kotlin.test.assertEquals
 class NavigationTest {
     @Test
     fun groupsAndTabOrderMatchTheMockup() {
-        assertEquals(listOf("Markets", "Strategies", "Account"), NavGroup.entries.map { it.label })
+        assertEquals(listOf("Start", "Markets", "Strategies", "Account"), NavGroup.shown.map { it.label }) // Start since #440
+        assertEquals(NavGroup.entries.toSet(), NavGroup.shown.toSet())
         // the mockup's five plus Calendar, the phone's home for the desktop's `tradebot calendar`, and Company (#435)
         assertEquals(listOf("Chart", "Company", "Screener", "Scanner", "Pairs", "News", "Calendar"), NavGroup.Markets.pages.map { it.label })
         assertEquals(listOf("Backtest", "Evolve", "Basket", "Scripts"), NavGroup.Strategies.pages.map { it.label })
@@ -58,6 +59,20 @@ class NavigationTest {
         // so the enum keeps its order and only the Account tab list changed (#384)
         val restored = NavSelection.fromInts(listOf(NavGroup.Account.ordinal, 0, 6, 10))
         assertEquals(Page.Bots, restored.page)
+    }
+
+    @Test
+    fun aSelectionSavedBeforeStartWasAddedKeepsItsGroup() {
+        val restored = NavSelection.fromInts(listOf(2, 0, 6, 12)) // Account, its last tab Journal, saved with three groups
+        assertEquals(Page.Journal, restored.page)
+        assertEquals(Page.Start, restored.pageOf(NavGroup.Start))
+    }
+
+    @Test
+    fun startOpensAndIsLeftAgain() {
+        val s = NavSelection().selectPage(Page.Start)
+        assertEquals(NavGroup.Start to Page.Start, s.group to s.page)
+        assertEquals(Page.Chart, s.selectGroup(NavGroup.Markets).page)
     }
 
     @Test

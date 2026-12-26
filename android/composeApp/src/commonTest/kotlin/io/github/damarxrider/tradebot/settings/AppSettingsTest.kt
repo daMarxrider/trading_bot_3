@@ -4,6 +4,7 @@ package io.github.damarxrider.tradebot.settings
 import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.news.NEWS_SOURCES
 import io.github.damarxrider.tradebot.theme.ThemeChoice
+import io.github.damarxrider.tradebot.shell.Page
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -30,6 +31,29 @@ class AppSettingsTest {
     }
 
     @Test
+    fun theFirstPageIsStartUntilAnotherIsChosen() {
+        val store = MapStore()
+        val s = AppSettings(store)
+        s.left(Page.News)
+        assertEquals(Page.Start, s.openingPage())
+        s.chooseFirstPage(FirstPage.Chart)
+        assertEquals(Page.Chart, AppSettings(store).openingPage())
+        s.chooseFirstPage(FirstPage.Last)
+        assertEquals(Page.News, AppSettings(store).openingPage())
+    }
+
+    @Test
+    fun anUnknownFirstOrLastPageOpensStart() {
+        val store = MapStore()
+        store.put(AppSettings.KEY_FIRST_PAGE, "Gone")
+        assertEquals(FirstPage.Start, AppSettings(store).firstPage)
+        AppSettings(store).chooseFirstPage(FirstPage.Last)
+        assertEquals(Page.Start, AppSettings(store).openingPage()) // no page was kept yet
+        store.put(AppSettings.KEY_LAST_PAGE, "Gone")
+        assertEquals(Page.Start, AppSettings(store).openingPage())
+    }
+
+    @Test
     fun newsSourcesStartAsTheDesktopDefaultsAndCustomFeedsAreKept() {
         val store = MapStore()
         val s = AppSettings(store)
@@ -51,9 +75,9 @@ class AppSettingsTest {
     @Test
     fun clearingTheCacheKeepsEverythingElse() {
         val store = MapStore()
-        store.map += mapOf("fund.AAPL" to "x".repeat(100), "econ.events" to "[]", "econ.fetched" to "1", "hist.VGWL.F" to "1,2", "name.VGWL.F" to "1|x", "alerts" to "[...]", "chart.symbol" to "BTC/USDT")
+        store.map += mapOf("fund.AAPL" to "x".repeat(100), "econ.events" to "[]", "econ.fetched" to "1", "hist.VGWL.F" to "1,2", "name.VGWL.F" to "1|x", "start.overview" to "{}", "alerts" to "[...]", "chart.symbol" to "BTC/USDT")
         val s = AppSettings(store)
-        assertEquals(listOf(1 to 200L, 2 to 6L, 2 to 12L), s.cacheUsage().map { it.second to it.third })
+        assertEquals(listOf(1 to 200L, 2 to 6L, 1 to 4L, 2 to 12L), s.cacheUsage().map { it.second to it.third })
         s.clearCache()
         assertEquals(setOf("alerts", "chart.symbol"), store.map.keys)
     }

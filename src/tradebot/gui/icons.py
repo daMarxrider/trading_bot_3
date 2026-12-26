@@ -12,6 +12,7 @@ from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 
 PATHS: dict[str, str] = {
+    "start": "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9M12 3c-3 3-3.5 6-3.5 9s.5 6 3.5 9",
     "basket": "M5 9h14l-1.5 10h-11zM9 9l3-5 3 5",
     "journal": "M6 4h11a1 1 0 0 1 1 1v15H7a1 1 0 0 1-1-1zM6 8H4M6 12H4M6 16H4M10 8h5",
     "chevl": "M15 6l-6 6 6 6",

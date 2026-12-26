@@ -128,6 +128,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
     val title = when (screen) {
         SettingsPage.Main -> "Settings"
         SettingsPage.Theme -> "Theme"
+        SettingsPage.FirstPage -> "First page"
         SettingsPage.Currency -> "Portfolio currency"
         SettingsPage.Keys -> "API keys"
         SettingsPage.News -> "News feeds"
@@ -145,6 +146,7 @@ fun SettingsScreen(settings: AppSettings, deps: SettingsDeps) {
                 when (screen) {
                     SettingsPage.Main -> MainList(settings, deps)
                     SettingsPage.Theme -> ThemeScreen(settings)
+                    SettingsPage.FirstPage -> FirstPageScreen(settings)
                     SettingsPage.Currency -> CurrencyScreen(settings)
                     SettingsPage.Keys -> KeysScreen(deps)
                     SettingsPage.News -> NewsScreen(settings)
@@ -203,6 +205,7 @@ private fun MainList(settings: AppSettings, deps: SettingsDeps) {
     val custom = settings.customFeeds.size
     val cacheBytes = settings.cacheUsage().sumOf { it.third }
     Row(TbIcons.Palette, "Theme", themeName, { settings.screen = SettingsPage.Theme }, { Chevron() })
+    Row(TbIcons.Globe, "First page", "tradebot opens with: ${settings.firstPage.label}", { settings.screen = SettingsPage.FirstPage }, { Chevron() })
     val keyNames = brokers.map { it.title } + listOfNotNull(deps.dataKeys?.eodhd?.let { "EODHD" })
     Row(TbIcons.Key, "API keys", if (keyNames.isEmpty()) "None yet · stored in the Android Keystore" else keyNames.joinToString() + " · stored in the Android Keystore", { settings.screen = SettingsPage.Keys }, { Chevron() })
     Row(TbIcons.News, "News feeds", "${settings.newsSources.size} on" + if (custom > 0) " · $custom of your own" else "", { settings.screen = SettingsPage.News }, { Chevron() })
@@ -261,6 +264,13 @@ val CURRENCY_NAMES = mapOf(
     "CAD" to "Canadian dollar", "AUD" to "Australian dollar", "SEK" to "Swedish krona", "NOK" to "Norwegian krone",
     "DKK" to "Danish krone", "PLN" to "Polish złoty",
 )
+
+@Composable
+private fun FirstPageScreen(settings: AppSettings) = FirstPage.entries.forEach { p ->
+    Row(null, p.label, p.summary, { settings.chooseFirstPage(p) }) {
+        if (settings.firstPage == p) Icon(TbIcons.Check, "Chosen", Modifier.size(20.dp), tint = LocalTradebotColors.current.accent)
+    }
+}
 
 @Composable
 private fun CurrencyScreen(settings: AppSettings) {

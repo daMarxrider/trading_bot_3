@@ -375,6 +375,18 @@ def _no_company_downloads(monkeypatch):
     monkeypatch.setattr(tradebot.company, "fetch_more", offline)
 
 
+@pytest.fixture(autouse=True)
+def _no_market_downloads(monkeypatch):
+    """The Start page (#440) asks for prices when it's shown; tests stay offline."""
+    import tradebot.markets
+
+    def offline(*_, **__):
+        raise OSError("offline in tests")
+
+    monkeypatch.setattr(tradebot.markets, "fetch", offline)
+    monkeypatch.setattr(tradebot.markets, "fetch_quotes", offline)
+
+
 def touch_press(widget, pos, kind=None):
     """A press (or ``kind``, e.g. a release) by a finger on a touchscreen at ``pos`` in ``widget``, sent to its
     window: that's where real touch input arrives. Send the release too, or Qt keeps the button down."""

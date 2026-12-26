@@ -88,12 +88,16 @@ fun AppShell(
     /** A page to switch to from outside the shell (a tapped notification); [onPageRequestHandled] clears it. */
     pageRequest: Page? = null,
     onPageRequestHandled: () -> Unit = {},
+    /** The page the app opens with, and what hears of every page shown. */
+    firstPage: Page = Page.Chart,
+    onPage: (Page) -> Unit = {},
     /** Draws [page]; `openPage` switches to another page (e.g. News → Chart). */
     pageContent: @Composable (page: Page, modifier: Modifier, openPage: (Page) -> Unit) -> Unit =
         { page, modifier, _ -> PagePlaceholder(page, modifier) },
 ) {
     val colors = LocalTradebotColors.current
-    var selection by rememberSaveable(stateSaver = NavSelectionSaver) { mutableStateOf(NavSelection()) }
+    var selection by rememberSaveable(stateSaver = NavSelectionSaver) { mutableStateOf(NavSelection().selectPage(firstPage)) }
+    LaunchedEffect(selection.page) { onPage(selection.page) }
     LaunchedEffect(pageRequest) {
         pageRequest?.let { selection = selection.selectPage(it) }
         if (pageRequest != null) onPageRequestHandled()
@@ -123,8 +127,8 @@ fun AppShell(
                     )
                 }
                 // without the app bar the tabs keep clear of the status bar themselves
-                Box(if (compactHeight) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier) {
-                    PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
+                if (selection.group.pages.size > 1 || compactHeight) Box(if (compactHeight) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)) else Modifier) {
+                    if (selection.group.pages.size > 1) PageTabs(selection.group.pages, selection.page, onSelect = { selection = selection.selectPage(it) })
                 }
                 pageContent(selection.page, Modifier.weight(1f).fillMaxWidth()) { selection = selection.selectPage(it) }
                 }
@@ -262,7 +266,7 @@ private fun NavBar(current: NavGroup, onSelect: (NavGroup) -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
             .height(80.dp).selectableGroup(),
     ) {
-        NavGroup.entries.forEach { group ->
+        NavGroup.shown.forEach { group ->
             NavItem(group, group == current, pillWidth = 64.dp, onClick = { onSelect(group) }, Modifier.weight(1f).fillMaxHeight())
         }
     }
@@ -277,10 +281,11 @@ private fun NavRail(current: NavGroup, onSelect: (NavGroup) -> Unit, actions: (@
             Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
                 .width(80.dp).fillMaxHeight().padding(top = 8.dp).selectableGroup(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            // a phone on its side has no height to spare
+            verticalArrangement = Arrangement.spacedBy(if (actions != null) 0.dp else 12.dp),
         ) {
-            NavGroup.entries.forEach { group ->
-                NavItem(group, group == current, pillWidth = 56.dp, onClick = { onSelect(group) }, Modifier.width(80.dp).height(64.dp))
+            NavGroup.shown.forEach { group ->
+                NavItem(group, group == current, pillWidth = 56.dp, onClick = { onSelect(group) }, Modifier.width(80.dp).height(if (actions != null) 54.dp else 64.dp))
             }
             if (actions != null) {
                 Spacer(Modifier.weight(1f))
