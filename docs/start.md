@@ -22,11 +22,20 @@ page behind it. Settings → Appearance → Opening chooses another first page: 
 
 A part there is nothing for is left out.
 
+## On the phone
+
+The Android app has the same page as the first place of its navigation bar: the map shows Europe and Asia or the Americas,
+following the tabs under it (the whole world on a tablet), and the lists of the tabs have every market, the largest coins,
+gold, oil and rates. Below come your portfolio, what moved most, your watchlist, the next dates and the headlines. Its
+coins under "Moved most" come from the twenty largest, and it has no map of the sectors yet. Settings → First page chooses
+what the app opens with.
+
 ## Good to know
 
 * Every figure is from its market's last trading day. On a weekend or a holiday that isn't the same day everywhere;
   the tooltip has the date.
-* A coin's day begins at midnight UTC, as in the chart's daily candles.
+* A coin's day begins at midnight UTC, as in the chart's daily candles. The Android app counts the last 24 hours, as on its
+  other pages.
 * Prices are renewed every two minutes while the page is on screen, dates and headlines every 15 minutes. The last
   figures are kept in the [cache folder](data.md#the-cache) (`start.json`), so the page has something to show at once
   and without a network; it then says how old they are.

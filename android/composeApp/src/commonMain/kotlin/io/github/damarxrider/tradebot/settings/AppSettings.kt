@@ -8,11 +8,19 @@ import io.github.damarxrider.tradebot.KeyValueStore
 import io.github.damarxrider.tradebot.news.NEWS_SOURCES
 import io.github.damarxrider.tradebot.news.NewsSource
 import io.github.damarxrider.tradebot.news.SourceScope
+import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.theme.GlassMotion
 import io.github.damarxrider.tradebot.theme.ThemeChoice
 
 /** The settings sub-screens (mockup A's rows). */
-enum class SettingsPage { Main, Theme, Currency, Keys, News, Cache, Notifications, LiveTrading, Sync, Glossary, About }
+enum class SettingsPage { Main, Theme, FirstPage, Currency, Keys, News, Cache, Notifications, LiveTrading, Sync, Glossary, About }
+
+/** What the app opens with (#440, desktop `start_page`). */
+enum class FirstPage(val label: String, val summary: String) {
+    Start("Start", "The world's markets today, your portfolio and the next dates"),
+    Chart("Chart", "The symbol you looked at last"),
+    Last("The last page", "Whatever was open when you left"),
+}
 
 /** App-wide settings kept in the [KeyValueStore] (the desktop keeps the same choices in config.toml). */
 class AppSettings(private val store: KeyValueStore) {
@@ -31,6 +39,23 @@ class AppSettings(private val store: KeyValueStore) {
         glassMotion = m
         store.put(KEY_GLASS_MOTION, m.name)
     }
+
+    var firstPage by mutableStateOf(FirstPage.entries.firstOrNull { it.name == store.get(KEY_FIRST_PAGE) } ?: FirstPage.Start)
+        private set
+
+    fun chooseFirstPage(p: FirstPage) {
+        firstPage = p
+        store.put(KEY_FIRST_PAGE, p.name)
+    }
+
+    /** The page to open with; [left] keeps the one open last. */
+    fun openingPage(): Page = when (firstPage) {
+        FirstPage.Start -> Page.Start
+        FirstPage.Chart -> Page.Chart
+        FirstPage.Last -> Page.entries.firstOrNull { it.name == store.get(KEY_LAST_PAGE) } ?: Page.Start
+    }
+
+    fun left(page: Page) = store.put(KEY_LAST_PAGE, page.name)
 
     fun chooseTheme(t: ThemeChoice) {
         theme = t
@@ -124,19 +149,22 @@ class AppSettings(private val store: KeyValueStore) {
         return listOf(
             usage("Fundamentals and earnings") { it.startsWith("fund.") },
             usage("Economic calendar") { it.startsWith("econ.") },
+            usage("Start page") { it.startsWith("start.") },
             usage("Price history, names and dividends of sold positions") { it.startsWith("hist.") || it.startsWith("name.") || it.startsWith("ents.") || it.startsWith("cur.") || it.startsWith("extra.") },
         )
     }
 
     /** Removes the cached data (never settings, watchlists, alerts, strategies or keys). */
     fun clearCache() {
-        store.keys().filter { it.startsWith("fund.") || it.startsWith("econ.") || it.startsWith("hist.") || it.startsWith("name.") || it.startsWith("ents.") || it.startsWith("cur.") || it.startsWith("extra.") }.forEach { store.remove(it) }
+        store.keys().filter { it.startsWith("fund.") || it.startsWith("econ.") || it.startsWith("hist.") || it.startsWith("name.") || it.startsWith("ents.") || it.startsWith("cur.") || it.startsWith("extra.") || it.startsWith("start.") }.forEach { store.remove(it) }
     }
 
     companion object {
         const val KEY_THEME = "settings.theme"
         const val KEY_DYNAMIC = "settings.material_you"
         const val KEY_GLASS_MOTION = "settings.glass_motion"
+        const val KEY_FIRST_PAGE = "settings.first_page"
+        const val KEY_LAST_PAGE = "settings.last_page"
         const val KEY_ETPS = "portfolio.etps_by_coin"
         const val KEY_CURRENCY = "portfolio.currency"
 

@@ -20,17 +20,23 @@ enum class Page(val label: String, val icon: ImageVector, val tip: String) {
     Portfolio("Portfolio", TbIcons.Wallet, "Your holdings across brokers: value, gains, allocation and dividends. Import a broker's CSV export or connect an API key in Settings."),
     Journal("Journal", TbIcons.Journal, "Every fill with its result, fees and holding time, notes and tags, plus a tax-year summary and exports."),
     Company("Company", TbIcons.Company, "One company, fund or coin in plain words: where its money goes, and questions with their answers. It shows the chart's symbol; search for any other."),
+    Start("Start", TbIcons.Globe, "The world's markets today, your portfolio, what moved most, the next dates and the headlines."),
 }
 
-/** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet). */
+/** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet) in the order of [shown]; saved by their place here, so a new one goes last. */
 enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Page>) {
     Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Company, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
     Account("Account", TbIcons.Wallet, listOf(Page.Portfolio, Page.Bots, Page.Journal)),
+    Start("Start", TbIcons.Globe, listOf(Page.Start)),
     ;
 
     /** "Pages: Chart, Screener, …", the tooltip of the group's navigation item. */
-    val tip: String get() = "Pages: " + pages.joinToString(", ") { it.label }
+    val tip: String get() = pages.singleOrNull()?.tip ?: ("Pages: " + pages.joinToString(", ") { it.label })
+
+    companion object {
+        val shown = listOf(Start, Markets, Strategies, Account)
+    }
 }
 
 /**

@@ -138,6 +138,10 @@ fun App(
     val company = remember(eventSources, markets) {
         CompanyState(CompanyClient(http, eventSources.fundamentals, { kotlin.time.Clock.System.now().toEpochMilliseconds() }) { coin -> markets.market.recent(coin, 5).lastOrNull()?.close })
     }
+    val start = remember(http, store) {
+        val clock = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+        io.github.damarxrider.tradebot.start.StartState(io.github.damarxrider.tradebot.start.StartClient(http, store, clock), store, clock)
+    }
     val screener = remember(markets) { ScreenerState(markets.market) }
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     LaunchedEffect(calendar, markets) {
@@ -250,12 +254,21 @@ fun App(
                 onAlerts = { alerts.open = true },
                 pageRequest = pageRequest,
                 onPageRequestHandled = { pageRequest = null },
+                firstPage = remember(settings) { settings.openingPage() },
+                onPage = settings::left,
             ) { page, modifier, openPage ->
                 val openCompany = { symbol: String ->
                     company.open(symbol, markets.symbol.symbol)
                     openPage(Page.Company)
                 }
+                val openChart = { symbol: String ->
+                    markets.chart(markets.infoFor(symbol))
+                    openPage(Page.Chart)
+                }
                 when (page) {
+                    Page.Start -> Readable(modifier) {
+                        io.github.damarxrider.tradebot.start.StartPage(start, portfolio, markets, eventSources, wallNow, openChart, openCompany, openPage, it)
+                    }
                     // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
                     Page.Company -> Readable(modifier) {
                         CompanyPage(company, markets, io.github.damarxrider.tradebot.data.Day.ofMillis(wallNow()), onOpenChart = { symbol ->
