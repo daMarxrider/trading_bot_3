@@ -140,7 +140,7 @@ def test_a_hardly_traded_coin_is_not_listed():
 
 # -- everything together ---------------------------------------------------------------------------------
 def everything():
-    symbols = [p.symbol for p in mk.PLACES] + [*mk.OTHERS, *mk.SECTORS, *mk.FUNDS]
+    symbols = [p.symbol for p in mk.PLACES] + [*mk.OTHERS, *mk.FUNDS]
     return {s: spark(s) for s in symbols}
 
 
