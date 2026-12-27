@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 """The Start page (#440): the world's stock markets on a map, the other markets below it, and beside it the
-portfolio, the US sectors, what moved most and the watchlist. Everything on it opens the page behind it. The figures
+portfolio, the world's sectors, what moved most and the watchlist. Everything on it opens the page behind it. The figures
 and sentences come from :mod:`tradebot.markets`."""
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from tradebot import company as co, economic, fundamentals, markets as mk, news, portfolio_snapshot
+from tradebot import company as co, economic, fundamentals, heatmap as hm, markets as mk, news, portfolio_snapshot
 from tradebot.gui.common import card, last_and_change, run_async, signed_html, tooltip
 from tradebot.gui.springs import SegmentKnob
 from tradebot.gui.theme import ThemeManager, qcolor
@@ -334,6 +334,11 @@ class WorldMap(QWidget):
 
 
 class SectorTile(QuoteButton):
+    def set_quote(self, quote: mk.Quote):
+        super().set_quote(quote)
+        self.setAccessibleName(f"{quote.name}, {mk.change_text(quote)}")
+        self.setToolTip(tooltip(f"{quote.name}: {mk.change_text(quote)}. Opens its companies on the Heat map page"))
+
     def paintEvent(self, _event):
         t, p = self.themes.current, QPainter(self)
         line, w = self.fontMetrics().height(), self.width()
@@ -370,13 +375,14 @@ def tile_rows(shares: list[float], width: float, height: float, lowest: float, g
 
 
 class SectorMap(QWidget):
-    """The US sectors, each as large as its share of the S&P 500 and coloured by its change."""
+    """The world's sectors, each as large as its companies' market value and coloured by its change."""
 
     opened = pyqtSignal(str)
 
     def __init__(self, themes: ThemeManager):
         super().__init__()
         self.themes = themes
+        self.sectors: list[hm.Sector] = []
         self.tiles: dict[str, SectorTile] = {}
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -386,29 +392,28 @@ class SectorMap(QWidget):
     def _lowest(self) -> int:
         return 2 * self.fontMetrics().height() + 9
 
-    def show_quotes(self, quotes: dict[str, mk.Quote]):
-        for symbol in mk.SECTORS:
-            if symbol not in quotes:
-                continue
-            if symbol in self.tiles:
-                self.tiles[symbol].set_quote(quotes[symbol])
+    def show_sectors(self, sectors: list[hm.Sector]):
+        self.sectors = sorted(sectors, key=lambda s: -s.cap)
+        for s in self.sectors:
+            quote = mk.Quote(s.key, s.label, 0.0, s.change)
+            if s.key in self.tiles:
+                self.tiles[s.key].set_quote(quote)
             else:
-                tile = self.tiles[symbol] = SectorTile(self.themes, quotes[symbol], self)
-                tile.clicked.connect(lambda _, s=symbol: self.opened.emit(s))
+                tile = self.tiles[s.key] = SectorTile(self.themes, quote, self)
+                tile.clicked.connect(lambda _, key=s.key: self.opened.emit(key))
                 tile.show()
         self._place()
 
     def _place(self):
         # the small ones about even, so that each has room for its name
-        order = sorted(self.tiles, key=lambda s: -mk.SECTORS[s][1])
-        shares = [mk.SECTORS[s][1] for s in order]
+        shares = [s.cap for s in self.sectors]
         if len(shares) > 8:
             mean = sum(shares[8:]) / len(shares[8:])
             shares[8:] = [(v + 2 * mean) / 3 for v in shares[8:]]
         if shares:
-            for symbol, box in zip(order, tile_rows(shares, self.width(), self.height(), self._lowest())):
+            for s, box in zip(self.sectors, tile_rows(shares, self.width(), self.height(), self._lowest())):
                 left, top = round(box.left()), round(box.top())
-                self.tiles[symbol].setGeometry(QRect(left, top, round(box.right()) - left, round(box.bottom()) - top))
+                self.tiles[s.key].setGeometry(QRect(left, top, round(box.right()) - left, round(box.bottom()) - top))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -520,6 +525,7 @@ class StartPage(QWidget):
     open_symbol = pyqtSignal(str)  #: chart it
     open_company = pyqtSignal(str)
     open_page = pyqtSignal(str)  #: a page of the sidebar, by its name
+    open_sector = pyqtSignal(str)  #: a sector of :data:`tradebot.heatmap.SECTORS`; "" for all
 
     KINDS = (("stocks", "Stocks"), ("funds", "ETFs"), ("coins", "Coins"))
 
@@ -547,8 +553,9 @@ class StartPage(QWidget):
         self.portfolio = Section("Your portfolio", "Portfolio")
         self.portfolio.link.clicked.connect(lambda: self.open_page.emit("Portfolio"))
         self.sectors = SectorMap(themes)
-        self.sectors.opened.connect(self.open_company)
-        self.sector_box = Section("US sectors")
+        self.sectors.opened.connect(self.open_sector)
+        self.sector_box = Section("World sectors", "Heat map", "The companies behind them")
+        self.sector_box.link.clicked.connect(lambda: self.open_sector.emit(""))
         self.moved = Section("Moved most", " ")
         self.moved.link.hide()
         self.kinds = QFrame(objectName="Segmented")
@@ -616,6 +623,7 @@ class StartPage(QWidget):
         self.timer.timeout.connect(self.refresh)
         themes.changed.connect(self._themed)
         self._portfolio: tuple[portfolio_snapshot.Snapshot, float | None] | None = None
+        self._show_sectors(hm.kept_sectors())
         kept = mk.stored()
         if kept:
             self._show(kept)
@@ -646,6 +654,7 @@ class StartPage(QWidget):
             stocks = [s for s in own if fundamentals.supported(s)][:20]
             run_async(lambda: coming_up(economic.load(now, now + timedelta(days=DAYS), min_impact="medium"),
                                         fundamentals.load_many(stocks), now), self._show_dates, lambda _: None)
+            run_async(hm.sectors, self._show_sectors, lambda _: None)
             run_async(lambda: news.fetch_news_report(own[:12], 20)[0], self._show_news, lambda _: None)
 
     def _held(self) -> list[str]:
@@ -714,9 +723,6 @@ class StartPage(QWidget):
                 tile.clicked.connect(lambda _, s=symbol: self.open_symbol.emit(mk.CHARTED.get(s, s)))
                 self.strip.addWidget(tile, 1)
         self._fit()
-        if not self.sector_box.widgets() and any(s in o.quotes for s in mk.SECTORS):
-            self.sector_box.fill([self.sectors])
-        self.sectors.show_quotes(o.quotes)
         self._show_movers()
         self._note()
 
@@ -739,6 +745,11 @@ class StartPage(QWidget):
         row = QuoteRow(self.themes, q)
         row.clicked.connect(lambda _: opened.emit(q.symbol))
         return row
+
+    def _show_sectors(self, sectors: list[hm.Sector]):
+        if sectors and not self.sector_box.widgets():
+            self.sector_box.fill([self.sectors])
+        self.sectors.show_sectors(sectors)
 
     def _show_own(self, own):
         quotes, self._portfolio = own

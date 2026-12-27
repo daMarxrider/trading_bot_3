@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
 """What the Start page shows (#440): the world's stock markets, currencies, raw materials, rates and coins with
-their change on the day, the US sectors, and what moved most.
+their change on the day, and what moved most.
 
 Prices come from Yahoo Finance's quote list, which also has each exchange's hours for its current or last trading day
 (half days included), and the coins that moved most from Binance. :func:`load` keeps the last answer in the cache
@@ -62,10 +62,6 @@ OTHERS = {"GC=F": "Gold", "BZ=F": "Oil (Brent)", "EURUSD=X": "EUR/USD", "^TNX": 
 RATES = {"^TNX"}  #: quoted in percent: their change is told in points
 #: symbol -> the one the chart opens
 CHARTED = {"BTC-USD": "BTC/USDT", "ETH-USD": "ETH/USDT"}
-#: the US sectors by their fund, with their share of the S&P 500 (SPY, December 2026) for the size of a field
-SECTORS = {"XLK": ("Technology", 35.8), "XLF": ("Finance", 12.5), "XLV": ("Health", 10.5), "XLY": ("Consumer", 10.0),
-           "XLC": ("Media", 9.2), "XLI": ("Industry", 7.8), "XLP": ("Staples", 5.1), "XLE": ("Energy", 3.6),
-           "XLU": ("Utilities", 2.2), "XLRE": ("Real estate", 1.9), "XLB": ("Materials", 1.6)}
 #: large funds of every kind. Yahoo's own lists of ETFs are nearly all leveraged bets on one share
 FUNDS = {"VT": "World stocks", "QQQ": "Nasdaq 100", "IWM": "Small US companies", "VGK": "Europe", "EWJ": "Japan",
          "VWO": "Emerging markets", "MCHI": "China", "INDA": "India", "SMH": "Chip makers", "IBB": "Biotech",
@@ -199,7 +195,7 @@ def _top_coins() -> list[str]:
 
 def fetch(get_json=http_json, top_coins: Callable[[], list[str]] = _top_coins) -> Overview:
     """Everything at once. Raises when there are no quotes; a list of movers that fails is only missing."""
-    names = {p.symbol: p.name for p in PLACES} | OTHERS | {s: n for s, (n, _) in SECTORS.items()} | FUNDS
+    names = {p.symbol: p.name for p in PLACES} | OTHERS | FUNDS
 
     def quietly(work):
         try:

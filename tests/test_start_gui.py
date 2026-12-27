@@ -18,7 +18,7 @@ from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from tradebot import economic, fundamentals, markets as mk, news, portfolio_snapshot
+from tradebot import economic, fundamentals, heatmap as hm, markets as mk, news, portfolio_snapshot
 from tradebot.config import Settings
 from tradebot.gui import app as gui
 from tradebot.gui import start as g
@@ -35,7 +35,7 @@ def quote(symbol, name="", change=0.01, price=100.0, **kw):
 
 
 def overview(**kw):
-    names = {p.symbol: p.name for p in mk.PLACES} | mk.OTHERS | {s: n for s, (n, _) in mk.SECTORS.items()}
+    names = {p.symbol: p.name for p in mk.PLACES} | mk.OTHERS
     movers = {"stocks": [quote("UP", "Up Corp", 0.09), quote("DOWN", "Down Corp", -0.08)], "coins": [quote("AAA/USDT", "AAA")]}
     return mk.Overview({s: quote(s, n) for s, n in names.items()}, movers, time.time(), **kw)
 
@@ -59,6 +59,9 @@ def world(tmp_path, monkeypatch):
         return w.overview
 
     monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path))
+    sectors = [hm.Sector(k, label, 100.0 / (i + 1), 0.01) for i, (k, label) in enumerate(hm.SECTORS.items())]
+    monkeypatch.setattr(hm, "sectors", lambda: sectors)
+    monkeypatch.setattr(hm, "kept_sectors", lambda: [])
     monkeypatch.setattr(mk, "load", load)
     monkeypatch.setattr(mk, "fetch_quotes", lambda names, *_: {s: w.quotes[s] for s in names if s in w.quotes})
     monkeypatch.setattr(economic, "load", lambda *a, **k: w.events)
@@ -134,15 +137,22 @@ def test_a_label_is_readable_in_every_theme(app, world, theme):
     assert (max(ground, ink) + 0.05) / (min(ground, ink) + 0.05) >= 4.5 and tag.fill().alpha() == 255
 
 
-def test_sectors_and_movers_open_the_company_page(app, world):
+def test_a_sector_of_the_world_opens_the_heat_map_page(app, world):
+    p = world.page()
+    opened = heard(p.open_sector)
+    assert set(p.sectors.tiles) == set(hm.SECTORS)
+    p.sectors.tiles["technology"].click()
+    p.sector_box.link.click()
+    assert opened == ["technology", ""]
+
+
+def test_movers_open_the_company_page(app, world):
     p = world.page()
     opened = heard(p.open_company)
-    assert set(p.sectors.tiles) == set(mk.SECTORS)
-    p.sectors.tiles["XLK"].click()
     row = p.moved.widgets()[0]
     row.setFocus()
     QTest.keyClick(row, Qt.Key.Key_Return)  # the keyboard works too
-    assert opened == ["XLK", "UP"]
+    assert opened == ["UP"]
 
 
 def test_the_sectors_cover_their_field_without_overlapping(app, world):
@@ -151,7 +161,7 @@ def test_the_sectors_cover_their_field_without_overlapping(app, world):
     assert all(p.sectors.rect().contains(b) and b.width() > 30 for b in boxes)
     assert not any(a.intersects(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
     size = {s: t.width() * t.height() for s, t in p.sectors.tiles.items()}
-    assert size["XLK"] == max(size.values())
+    assert size["technology"] == max(size.values())
 
 
 def test_what_moved_most_can_be_switched_and_an_empty_kind_cannot(app, world):

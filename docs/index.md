@@ -26,6 +26,7 @@ bots, a desktop app (PyQt6) and a terminal CLI. It is licensed under the GNU GPL
 
 * [Start](start.md): the world's markets on a map, what moved most, your portfolio and the next dates
 * [Chart](chart.md): candles, indicators, loadouts, drawings, watchlists and news in the sidebar
+* [Heat map](heatmap.md): the world, a country, an index, ETFs or coins as fields, by size and change
 * [Company](company.md): where a company's money goes, what is in a fund, and six plain questions
 * [Screener](screener.md)
 * [Scanner](scanner.md): one indicator over a watchlist or an index, plus the script editor

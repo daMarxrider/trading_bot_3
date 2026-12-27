@@ -718,7 +718,8 @@ class ScannerView(QWidget):
 
     def _set_source(self, kind: str, key: str, restoring: bool = False):
         lists = self.lists()
-        gone = kind == "index" and key not in universes.INDICES or kind != "index" and key not in lists
+        given = list((self._get("source") or {}).get("symbols") or []) if kind == "symbols" else []
+        gone = not given if kind == "symbols" else key not in (universes.INDICES if kind == "index" else lists)
         if gone:
             fallback = self.default_watchlist()
             if key or not restoring:
@@ -727,11 +728,11 @@ class ScannerView(QWidget):
                     self.status.emit(self.notice)
             kind, key = "watchlist", fallback
         self.source = (kind, key)
-        self._save("source", {"kind": kind, "key": key})
+        self._save("source", {"kind": kind, "key": key, **({"symbols": given} if given else {})})
         self.result = None
         self._load_token += 1
-        if kind == "watchlist":
-            self.symbols = list(lists.get(key, []))
+        if kind != "index":
+            self.symbols = given or list(lists.get(key, []))
             self._source_loaded()
         else:
             self.symbols = []
@@ -739,6 +740,11 @@ class ScannerView(QWidget):
             token = self._load_token
             run_async(lambda: self.index_fn(key), lambda s: self._index_loaded(token, key, s),
                       lambda err: self._index_failed(token, key, err))
+
+    def show_symbols(self, name: str, symbols: list[str]):
+        """Scan these: what another page shows, under its name for it (the Heat map, #439)."""
+        self._save("source", {"kind": "symbols", "key": name, "symbols": list(symbols)})
+        self._set_source("symbols", name)
 
     def _index_loaded(self, token: int, key: str, symbols: list[str]):
         if token != self._load_token:
@@ -756,8 +762,8 @@ class ScannerView(QWidget):
 
     def _source_loaded(self):
         kind, key = self.source
-        if kind == "watchlist":
-            bind_icon(self.source_btn, "star", self.themes, off="accent", size=14)
+        if kind != "index":
+            bind_icon(self.source_btn, "star" if kind == "watchlist" else "heatmap", self.themes, off="accent", size=14)
             self.source_btn.setText(f"{key} · {len(self.symbols)} symbols")
         else:
             index = universes.INDICES[key]

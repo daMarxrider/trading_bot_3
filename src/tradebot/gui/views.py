@@ -421,6 +421,14 @@ class ScreenerView(QWidget):
         lay.addWidget(self.results, 1)
         lay.addWidget(hint)
 
+    def show_symbols(self, name: str, symbols: list[str], filters: str = ""):
+        """Another page's symbols as the universe, and what it shows as filters (the Heat map, #439)."""
+        self.symbols.setPlainText(", ".join(symbols))
+        if filters:
+            self.preset.setCurrentText("Custom")
+            self.filters.setText(filters)
+        self.status.emit(f"{name}: {len(symbols)} symbols in the universe. Run screen starts")
+
     def run(self):
         from tradebot.screener import run_screen
 
