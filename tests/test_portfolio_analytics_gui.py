@@ -55,7 +55,7 @@ def view(app, tmp_path, monkeypatch):
 def test_analyze_fills_all_tabs(view):
     view.targets.setText("AAA=50, BBB=50")
     view.analyze()
-    assert "Time-weighted" in view.perf_summary.text()
+    assert "Portfolio, all" in view.perf_figures.values and view.perf_summary.isHidden()
     assert len(view.corr_model.df) == 2
     assert len(view.risk_model.df) == 2
     assert set(view.reb_model.df["symbol"]) == {"AAA", "BBB"}
@@ -70,27 +70,43 @@ def test_bad_target_is_reported(view):
     assert view.reb_model.df.empty
 
 
-def test_the_value_view_and_the_line_against_the_same_money_in_the_benchmark(view):
-    """#276: how far ahead of the same deposits in the benchmark, with a triangle."""
-    from tradebot.gui.views import _shadow_line
+def test_the_figures_beside_the_chart_carry_a_triangle_and_leave_out_what_is_unknown():
+    """#276, as on the phone: how far ahead of the same deposits in the benchmark."""
+    from tradebot.gui.performance_figures import figures
 
     class T:
-        up, down = "#0a0", "#a00"
+        up, down, text = "#0a0", "#a00", "#000"
 
-    ahead = {"shadow": 1000.0, "shadow_mwr": 0.05, "shadow_mwr_annual": 0.04, "mwr_annual": 0.07,
-             "ahead": 250.0, "ahead_pp": 0.03}
-    line = _shadow_line(ahead, "SPY", T)
-    assert "The same money in SPY: 1,000.00" in line and "▲ 250.00 (+3.0 points a year)" in line
-    assert "#0a0" in line and line.endswith("ahead.")
-    behind = _shadow_line({**ahead, "ahead": -40.0, "ahead_pp": -0.01}, "SPY", T)
-    assert "▼ 40.00 (-1.0 points a year)" in behind and "#a00" in behind
-    assert behind.endswith("behind.")
-    assert _shadow_line({**ahead, "ahead": 0.0}, "SPY", T).endswith("level with it.")
+    s = {"value": 1250.0, "invested": 1000.0, "profit": 250.0, "twr": 0.312, "benchmark": 0.246,
+         "excess": 0.066, "mwr": 0.1, "mwr_annual": 0.07, "cash": None, "shadow": 1290.0,
+         "shadow_mwr": 0.12, "shadow_mwr_annual": 0.08, "ahead": -40.0, "ahead_pp": -0.01}
+    groups = dict(figures(s, "all", "SPY", T))
+    rows = {label: value for group in groups.values() for label, value, _ in group}
+    assert list(groups) == ["Return", "Money", "Against the benchmark"]
+    assert "▲ +31.2%" in rows["Portfolio, all"] and "#0a0" in rows["Portfolio, all"]
+    assert "▼ -40.00" in rows["Ahead of it"] and "#a00" in rows["Ahead of it"]
+    assert "▼ -1.0 pp" in rows["Ahead, a year"] and "Cash" not in rows
+    short = {**s, "mwr_annual": None, "shadow_mwr_annual": None, "cash": 5.0}
+    rows = {label: value for _, group in figures(short, "1M", "SPY", T) for label, value, _ in group}
+    assert rows["Money-weighted, a year"] == "–" and rows["Cash"] == "5.00"
+    assert "Ahead, in the period" in rows
+    alone = {**s, "benchmark": None, "excess": None, "shadow": None, "ahead": None, "ahead_pp": None}
+    assert [title for title, _ in figures(alone, "all", "SPY", T)] == ["Return", "Money"]
+
+
+def test_the_price_notes_are_one_line_until_opened(view):
+    notes = view.perf_notes
+    notes.set_notes(["AAA: no price history", "BBB: stale"])
+    assert "Show 2 notes" in notes.toggle.text() and notes.list.isHidden() and not notes.isHidden()
+    notes.toggle.click()
+    assert not notes.list.isHidden() and "BBB: stale" in notes.text.text()
+    notes.set_notes([])
+    assert notes.isHidden()
 
 
 def test_analyze_shows_the_shadow_and_the_value_view_and_period_rerun(view):
     view.analyze()
-    assert "The same money in SPY" in view.perf_summary.text()
+    assert "Same money in SPY" in view.perf_figures.values
     view.perf_view.setCurrentText("Value")
     names = [item.name() for item in view.perf_plot.getPlotItem().listDataItems()]
     assert names == ["Portfolio", "Same money in SPY"]

@@ -357,7 +357,7 @@ private fun PerformanceLegend(own: String, ownColor: androidx.compose.ui.graphic
 }
 
 /** A UTC [day] since 1970 as a date; from its noon, so that it is the same date in the phone's time zone. */
-internal fun dayText(day: Long): String = formatTime(day * 86_400_000L + 12 * 3_600_000L, TimeStyle.Date)
+internal fun dateText(day: Long): String = formatTime(day * 86_400_000L + 12 * 3_600_000L, TimeStyle.Date)
 
 /** Mockup C: value against a benchmark over a period, the gap in numbers, then risk shares and rebalancing. */
 @Composable
@@ -418,7 +418,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     listOf(restarted.history.total to colors.series[3], restarted.shadow to colors.muted),
                     Modifier.fillMaxWidth().height(190.dp), description = "Portfolio value against the same money in ${state.benchmark}", dashed = setOf(1),
                     names = listOf("Portfolio", state.benchmark),
-                    xLabel = { k -> restarted.history.days.getOrNull(k)?.let(::dayText) ?: "" }, valueText = ::money,
+                    xLabel = { k -> restarted.history.days.getOrNull(k)?.let(::dateText) ?: "" }, valueText = ::money,
                 )
             } else {
                 PerformanceLegend("Portfolio (time-weighted)", colors.series[3], state.benchmark, colors.muted)
@@ -426,7 +426,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp),
                     description = "Portfolio return against ${state.benchmark}", dashed = setOf(1),
                     names = listOf("Portfolio", state.benchmark),
-                    xLabel = { k -> days.getOrNull(i0 + k)?.let(::dayText) ?: "" },
+                    xLabel = { k -> days.getOrNull(i0 + k)?.let(::dateText) ?: "" },
                     valueText = { (if (it >= 0) "+" else "−") + formatFixed(kotlin.math.abs(it), 1) + " %" },
                 )
             }

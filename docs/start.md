@@ -24,8 +24,8 @@ A part there is nothing for is left out.
 
 ## On the phone
 
-The Android app has the same page as the first place of its navigation bar: the map shows Europe and Asia or the Americas,
-following the tabs under it (the whole world on a tablet), and the lists of the tabs have every market, the largest coins,
+The Android app has the same page as the first place of its navigation bar: the map shows Europe, Africa, Asia and
+Australia or both Americas, following the tabs under it (the whole world on a tablet), and the lists of the tabs have every market, the largest coins,
 gold, oil and rates. Below come your portfolio, what moved most, your watchlist, the next dates and the headlines. Its
 coins under "Moved most" come from the twenty largest, and it has no map of the sectors yet. Settings → First page chooses
 what the app opens with.
