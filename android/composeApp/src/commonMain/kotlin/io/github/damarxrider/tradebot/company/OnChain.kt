@@ -18,7 +18,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.math.abs
 
-private const val SAME_PRICE = 0.15
 private const val STALE_DAYS = 60
 private const val WEEK_DAYS = 4
 private const val LLAMA = "https://api.llama.fi"
