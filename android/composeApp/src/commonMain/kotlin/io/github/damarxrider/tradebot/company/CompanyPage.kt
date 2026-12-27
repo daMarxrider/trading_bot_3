@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import io.github.damarxrider.tradebot.data.Day
+import io.github.damarxrider.tradebot.data.SymbolInfo
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SearchTarget
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
@@ -67,7 +68,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** What the Company page shows. It follows the chart's symbol when that changes; one searched for here stays until then. */
+/** What the Company page shows: the chart's symbol ([MarketsState.symbol]), which a pick here changes too (#449). */
 class CompanyState(private val client: CompanyClient) {
     var symbol by mutableStateOf("")
         private set
@@ -77,25 +78,23 @@ class CompanyState(private val client: CompanyClient) {
     /** The figures that take longer are on their way. */
     var loadingMore by mutableStateOf(false)
         private set
-    private var followed: String? = null
 
+    /** A chart without a page of its own (a ratio, a currency) leaves what is shown. */
     fun follow(charted: String) {
-        if (charted == followed) return
-        followed = charted
         if (companySupported(charted) || symbol.isEmpty()) show(charted)
     }
 
-    fun show(wanted: String) {
+    private fun show(wanted: String) {
         if (wanted == symbol) return
         symbol = wanted
         company = null
         loadingMore = false
     }
 
-    /** Asked for from the chart's Info sheet. */
-    fun open(wanted: String, charted: String) {
-        followed = charted
-        show(wanted)
+    /** Searched for here, or asked for from elsewhere (Start, the chart's Info sheet): the chart's symbol too, if it has a page. */
+    fun open(wanted: SymbolInfo, markets: MarketsState) {
+        if (companySupported(wanted.symbol) && wanted.symbol != markets.symbol.symbol) markets.chart(wanted)
+        show(wanted.symbol)
     }
 
     suspend fun load() {
@@ -153,7 +152,7 @@ fun CompanyPage(state: CompanyState, markets: MarketsState, today: Day, onOpenCh
     LaunchedEffect(markets.symbol.symbol) { state.follow(markets.symbol.symbol) }
     BackgroundLoad("company", state, state.symbol) { state.load() }
     val c = state.company
-    val search = { markets.openSearch(SearchTarget.Pick("Company, fund or coin") { state.show(it.symbol) }) }
+    val search = { markets.openSearch(SearchTarget.Pick("Company, fund or coin") { state.open(it, markets) }) }
     if (c?.kind == null) {
         Column(modifier.fillMaxSize().padding(horizontal = 32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Text(

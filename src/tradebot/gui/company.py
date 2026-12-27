@@ -566,6 +566,7 @@ class CompanyPage(QWidget):
 
     status = pyqtSignal(str)
     open_symbol = pyqtSignal(str)
+    picked = pyqtSignal(str)  #: chosen here or sent here: the chart's symbol too (#449)
 
     def __init__(self, engine, themes: ThemeManager, search, charted: Callable[[], str] = lambda: ""):
         super().__init__()
@@ -575,7 +576,6 @@ class CompanyPage(QWidget):
         self.rows: list[QuestionRow] = []
         self.cards: list[QFrame] = []
         self.loading = False  # the figures that take longer
-        self._followed: str | None = None  # the chart's symbol when this page last looked
 
         self.name = QLabel(objectName="Title", wordWrap=True)
         self.what = QLabel(objectName="Muted", wordWrap=True)
@@ -658,27 +658,25 @@ class CompanyPage(QWidget):
             self.load(self.symbol, again=True)
 
     def follow_chart(self):
-        """Take over the chart's symbol when that has changed since the last look; one searched for
-        here stays until then."""
+        """Show the chart's symbol; one without a page (a ratio, a currency) leaves what is shown."""
         charted = self.charted()
-        if charted != self._followed:
-            self._followed = charted
-            if co.supported(charted):
-                self.load(charted)
+        if charted != self.symbol and co.supported(charted):
+            self.load(charted)
 
     def show_symbol(self, symbol: str):
-        """Asked for from elsewhere (the chart's Fundamentals panel)."""
-        self._followed = self.charted()
+        """Searched for here, or asked for from elsewhere (the Start page, the chart's Fundamentals panel)."""
+        if co.supported(symbol):
+            self.picked.emit(symbol)
         self.load(symbol)
 
     def choose(self):
         from tradebot.gui.symbol_dialog import open_symbol_dialog
 
-        open_symbol_dialog(self.search, self, lambda symbol: self.load(symbol))
+        open_symbol_dialog(self.search, self, self.show_symbol)
 
     def load(self, symbol: str, again: bool = False):
-        if symbol == self.symbol and self.company and not self.company.error and not again:
-            return
+        if symbol == self.symbol and not again and not (self.company and self.company.error):
+            return  # shown, or on its way
         self.symbol, self.company = symbol, None
         self._message(f"Loading {symbol} …", "Asking Yahoo Finance for its figures.")
 

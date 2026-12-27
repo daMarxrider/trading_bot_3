@@ -119,6 +119,11 @@ def _cap(key: str, symbols: list[str]) -> list[str]:
 
 def index_symbols(key: str, cache_dir: Path | None = None, now: float | None = None) -> list[str]:
     """The constituents of index ``key``: a fresh cache, else a fetch, else a stale cache, else the bundled list."""
+    return index_members(key, cache_dir, now)[0]
+
+
+def index_members(key: str, cache_dir: Path | None = None, now: float | None = None) -> tuple[list[str], str]:
+    """:func:`index_symbols` and where they are from: ``new`` (fetched within a week), ``stale`` or ``bundled``."""
     index = INDICES[key]
     now = time.time() if now is None else now
     path = cache_dir / f"index_{key}.json" if cache_dir else None
@@ -127,7 +132,7 @@ def index_symbols(key: str, cache_dir: Path | None = None, now: float | None = N
         try:
             cached = json.loads(path.read_text(encoding="utf-8"))
             if now - float(cached["time"]) < REFRESH_SECONDS and cached["symbols"]:
-                return _cap(key, cached["symbols"])
+                return _cap(key, cached["symbols"]), "new"
         except (OSError, ValueError, KeyError, TypeError):
             cached = None
     try:
@@ -140,7 +145,9 @@ def index_symbols(key: str, cache_dir: Path | None = None, now: float | None = N
                 path.write_text(json.dumps({"time": now, "symbols": symbols}), encoding="utf-8")
             except OSError as exc:
                 log.warning("could not cache index %s: %s", key, exc)
-        return symbols
+        return symbols, "new"
     except Exception as exc:
         log.info("index %s: %s; using %s", key, exc, "the cached list" if cached else "the bundled list")
-        return _cap(key, cached["symbols"] if cached and cached.get("symbols") else BUNDLED[key])
+        if cached and cached.get("symbols"):
+            return _cap(key, cached["symbols"]), "stale"
+        return _cap(key, BUNDLED[key]), "bundled"

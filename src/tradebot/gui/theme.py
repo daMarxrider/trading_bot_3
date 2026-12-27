@@ -113,7 +113,7 @@ QLabel#Brand {{ font-size: 21px; }}
 QLabel#SidebarTitle {{ font-size: 17px; }}
 QLabel#NavGroup {{ color: {text}; font-weight: 700; padding: 2px 8px 0 8px; }}
 QPushButton#Nav {{ border-radius: 0; border-bottom: 2px solid {text}; color: {text};
-    font-weight: 600; padding: 2px 10px; }}
+    font-weight: 600; padding: 1px 10px; }}
 QPushButton#Nav:hover {{ background: {selection}; color: {text}; }}
 QPushButton#Nav:checked {{ background: {text}; color: {menu_bg}; font-weight: 700;
     border-bottom: 2px solid {text}; }}
@@ -129,7 +129,7 @@ QWidget#Sidebar, #Root > QStackedWidget {{ border-top: 6px solid {text}; }}
 #: Letterpress Gazette's own rules (#391): its serif runs taller, so the navigation is tighter
 #: to keep every page on the rail at 1024x640
 GAZETTE_QSS = """
-QPushButton#Nav {{ padding: 2px 10px; }}
+QPushButton#Nav {{ padding: 1px 10px; }}
 QLabel#NavGroup {{ padding: 5px 8px 1px 8px; }}
 QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ font-weight: 700; }}
 """
@@ -142,7 +142,7 @@ MONO = "'IBM Plex Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace"
 #: tighter, the chart's corner buttons smaller, for the monospace face to fit at 1024x640
 TERMINAL_QSS = """
 QLabel#Title, QLabel#Brand, QLabel#SidebarTitle {{ color: {accent}; font-weight: 700; }}
-QPushButton#Nav {{ border-radius: 0; padding: 4px 10px; }}
+QPushButton#Nav {{ border-radius: 0; padding: 3px 10px; }}
 QLabel#NavGroup {{ padding: 8px 8px 2px 8px; }}
 QToolButton#ChartCorner {{ font-size: 11px; }}
 QPushButton {{ padding: 6px 10px; }}

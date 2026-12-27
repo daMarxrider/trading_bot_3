@@ -20,7 +20,7 @@ import tradebot.news as news  # noqa: E402
 from tradebot.config import Settings  # noqa: E402
 from tradebot.gui.chart import ChartView  # noqa: E402
 from tradebot.gui.news import NewsPanel, ago  # noqa: E402
-from tradebot.gui.sidebar import MIN_WIDTH, PANEL_WIDTH, WIDTH_KEY, ChartSidebar  # noqa: E402
+from tradebot.gui.sidebar import MIN_WIDTH, PANEL_WIDTH, ChartSidebar  # noqa: E402
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 
 from .conftest import assert_usable, make_ohlc, wait_for  # noqa: E402
@@ -349,5 +349,5 @@ def test_a_collapsed_sidebar_has_no_edge_to_drag(wide):
 @pytest.mark.parametrize("saved", ["wide", True, None, -5])
 def test_a_saved_width_that_makes_no_sense_is_not_used(app, themes, tmp_path, saved):
     settings = Settings(tmp_path / "odd.json")
-    settings.set(WIDTH_KEY, saved)
+    settings.set("chart.sidebar.width", saved)
     assert ChartSidebar(settings, themes=themes).panel.wanted in (PANEL_WIDTH, MIN_WIDTH)

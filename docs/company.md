@@ -4,9 +4,10 @@ One company, fund or coin on one page: at the top a picture of its money, below 
 answers. Click a question (or press Enter on it) for the figures behind the answer, and for many of a fund's and a
 coin's also their history over one year, five years or all there is.
 
-The page shows the chart's symbol. **Search** opens another one; it stays until the chart's symbol changes. In the
-chart's sidebar, **Fundamentals** has an **Open in Company** button. **Open chart** goes back the other way, and **Add
-alert** saves a [price alert](alerts.md).
+The page and the [chart](chart.md) always show the same symbol. **Search** opens another one, and the chart then has it
+too, as it does when the Start page or the chart's **Fundamentals** panel (**Open in Company**) opens one here. The chart
+loads it the next time it is shown. With several [panels](chart.md#panels-desktop) only the active one changes, and the
+others when they follow its symbol. **Open chart** goes to the chart, and **Add alert** saves a [price alert](alerts.md).
 
 ## What it shows
 
@@ -21,7 +22,8 @@ A question the sources have nothing for is left out for funds and coins.
 The Android app has the same page under Markets → Company, with the money as bars under each other. Tap a question for
 its figures; **Open in Company** is in the chart's sheet under Info.
 
-Ratios, indices, futures and currencies have no page.
+Ratios, indices, futures and currencies have no page. With one of them on the chart, the page keeps what it showed
+before, and the chart keeps its own.
 
 ## Reading the money flow
 

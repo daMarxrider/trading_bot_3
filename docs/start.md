@@ -11,8 +11,8 @@ page behind it. Settings → Appearance → Opening chooses another first page: 
   Ether, with the last weeks as a line. The change of the interest rate is in points: from 5.00% to 5.03% is +0.03.
 * **Your portfolio** is the value the Portfolio page last loaded, and its change on the day. The change leaves out
   exchange rates, and is only shown when nearly all of the holdings have a price.
-* **US sectors**: each field is about as large as the sector's share of the S&P 500. A click shows the sector's fund on
-  the [Company](company.md) page.
+* **World sectors**: each field is about as large as the market value of the sector's largest companies worldwide. A click
+  shows them on the [Heat map](heatmap.md) page.
 * **Moved most**: three up and three down. Stocks are US-listed companies worth over 10 billion dollars, ETFs come from
   a list of twenty large funds of every kind, and coins from the hundred largest, as traded on Binance.
 * **Watchlist**: the first five symbols of the list shown in the chart's sidebar.

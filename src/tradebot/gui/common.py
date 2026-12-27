@@ -397,6 +397,8 @@ class FlowLayout(QLayout):
     def _arrange(self, rect, move: bool) -> int:
         x, y, row_height, gap = rect.x(), rect.y(), 0, self.spacing()
         for n, item in enumerate(self._items):
+            if item.isEmpty():  # a hidden one leaves no gap
+                continue
             hint = item.sizeHint()
             if x > rect.x() and x + hint.width() > rect.right() + 1:  # doesn't fit: next row
                 x, y, row_height = rect.x(), y + row_height + gap, 0

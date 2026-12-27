@@ -57,6 +57,7 @@ from tradebot.gui.vibrancy import Shadows
 from tradebot.gui.theme import GlassBackdrop, ThemeManager
 from tradebot.gui.touch import has_touchscreen
 from tradebot.gui.updates import UpdateBanner, check_enabled
+from tradebot.gui.heatmap import HeatMapPage
 from tradebot.gui.scanner import ScannerView
 from tradebot.gui.views import BacktestView, NewsView, PortfolioView, ScreenerView
 from tradebot.gui.company import CompanyPage
@@ -105,8 +106,9 @@ class MainWindow(QMainWindow):
         # after a closed window is gone, and keep it alive until then)
         QTimer.singleShot(1500, self._prewarm_symbol_dialog)
         QTimer.singleShot(2000, self.chart.prewarm_studies)  # and the indicator dialog before the first "/" (#230)
-        self.company = CompanyPage(engine, themes, search, lambda: self.chart.symbol.text().strip())  # #435
+        self.company = CompanyPage(engine, themes, search, lambda: self.chart.charted)  # #435, #449
         self.start = StartPage(engine, themes, lambda: self.chart.watchlists.symbols())  # #440
+        self.heatmap = HeatMapPage(themes, settings)  # #439
         self.screener = ScreenerView(engine, themes, symbols)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
         self.chart.watchlists.changed.connect(self.scanner.watchlists_changed)
@@ -129,7 +131,8 @@ class MainWindow(QMainWindow):
         self.scripts_page = ScriptsView(themes)
         self.scripts_page.reloaded.connect(self.scanner._script_reloaded)  # the scanner and the charts follow a reload
         groups = [("", [("Start", "start", self.start)]),
-                  ("Markets", [("Chart", "chart", self.chart), ("Company", "company", self.company),
+                  ("Markets", [("Chart", "chart", self.chart), ("Heat map", "heatmap", self.heatmap),
+                               ("Company", "company", self.company),
                                ("Screener", "screener", self.screener),
                                ("Scanner", "scanner", self.scanner), ("Pairs", "pairs", self.pairs), ("News", "news", self.news),
                                ("Calendar", "calendar", self.calendar)]),
@@ -217,7 +220,13 @@ class MainWindow(QMainWindow):
             self.chart.open_symbol(sym)
 
         self.screener.open_symbol.connect(chart_symbol)
-        self.company.open_symbol.connect(chart_symbol)
+        self.company.picked.connect(lambda sym: self.chart.open_when_shown(sym))  # the panel active then (#449)
+
+        def company_chart(sym):
+            self.chart.open_when_shown(sym)  # nothing to load when it's there already
+            self.show_page("Chart")
+
+        self.company.open_symbol.connect(company_chart)
 
         def company_page(sym):
             self.company.show_symbol(sym)  # first, so showing the page doesn't load the chart's symbol
@@ -227,6 +236,24 @@ class MainWindow(QMainWindow):
         self.start.open_symbol.connect(chart_symbol)
         self.start.open_company.connect(company_page)
         self.start.open_page.connect(self.show_page)
+
+        def sector_map(sector):
+            self.heatmap.choose(kind="stock", show="world", sector=sector)
+            self.show_page("Heat map")
+
+        def to_scanner(name, syms):
+            self.show_page("Scanner")
+            self.scanner.show_symbols(name, syms)
+
+        def to_screener(name, syms):
+            self.show_page("Screener")
+            self.screener.show_symbols(name, syms)
+
+        self.start.open_sector.connect(sector_map)
+        self.heatmap.open_symbol.connect(chart_symbol)
+        self.heatmap.open_company.connect(company_page)
+        self.heatmap.open_scanner.connect(to_scanner)
+        self.heatmap.open_screener.connect(to_screener)
 
         def release_on_chart(when):
             self.show_page("Chart")

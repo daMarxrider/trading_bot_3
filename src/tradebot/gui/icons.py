@@ -13,6 +13,8 @@ from PyQt6.QtSvg import QSvgRenderer
 
 PATHS: dict[str, str] = {
     "start": "M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9M12 3c-3 3-3.5 6-3.5 9s.5 6 3.5 9",
+    "heatmap": "M4 4h16v16H4zM12 4v16M12 11h8M4 15h8M16 11v9",
+    "list": "M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1",
     "basket": "M5 9h14l-1.5 10h-11zM9 9l3-5 3 5",
     "journal": "M6 4h11a1 1 0 0 1 1 1v15H7a1 1 0 0 1-1-1zM6 8H4M6 12H4M6 16H4M10 8h5",
     "chevl": "M15 6l-6 6 6 6",

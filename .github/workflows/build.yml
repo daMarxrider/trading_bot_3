@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds, tests and packs the standalone binary for one platform; release.yml calls it for each. The result is a workflow
+# artifact named after the platform. On a v* tag the build takes its version from the tag.
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      os: {type: string, required: true}
+      platform: {type: string, required: true}
+      bin: {type: string, required: true, description: the folder with the executables}
+      gui: {type: string, required: true, description: the command that opens the window}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ inputs.platform }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash  # Git Bash on Windows
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.2  # setup-uv publishes no moving major tags
+        with:
+          enable-cache: true
+
+      - name: Qt runtime libraries (PyInstaller inspects them; also needed for the smoke test)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 desktop-file-utils appstream
+
+      - name: Install
+        run: uv sync --extra gui --group build --python 3.14
+
+      - name: Stamp version
+        if: startsWith(github.ref, 'refs/tags/v')
+        # __version__ in the repo isn't bumped on merge (tag.yml only tags), so the build takes it from the tag. The spec
+        # reads it for the exe's version resource and the .app's Info.plist; --version and the About dialog show it.
+        run: |
+          export VERSION=${GITHUB_REF_NAME#v}
+          perl -pi -e 's/^__version__ = ".*"/__version__ = "$ENV{VERSION}"/' src/tradebot/__init__.py
+          grep -qx "__version__ = \"$VERSION\"" src/tradebot/__init__.py
+
+      - name: Build
+        run: uv run pyinstaller --noconfirm packaging/tradebot.spec
+
+      - name: Smoke test
+        working-directory: ${{ inputs.bin }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          TRADEBOT_PLUGIN_DIR: ${{ github.workspace }}/examples/plugins
+        run: |
+          ./tradebot --help
+          ./tradebot list algorithms | grep donchian_breakout  # built-ins plus a directory plugin
+          find "$GITHUB_WORKSPACE/dist" -path '*/plotext/_kernel/cpp/kernel.*' | grep .  # the terminal charts need plotext's C++ kernel
+          find "$GITHUB_WORKSPACE/dist" -name THIRD_PARTY_NOTICES.txt | grep .  # licences of the bundled libraries (#58)
+          find "$GITHUB_WORKSPACE/dist" -name LICENSE | grep -E '/(_internal|Resources)/LICENSE$'  # tradebot's own GPL text
+          if find "$GITHUB_WORKSPACE/dist" -iname 'pytr*' | grep .; then exit 1; fi  # integrated third-party tools are never bundled
+          ./tradebot --version | grep -q "not affiliated"
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/src/tradebot/__init__.py")
+          ./tradebot --version | grep -qxF "tradebot $version"
+          if [[ "$RUNNER_OS" == Windows ]]; then  # the version resource SignPath checks: same name and version on both exes
+            for exe in tradebot.exe tradebot-gui.exe; do
+              info=$(powershell -NoProfile -Command "\$v = (Get-Item $exe).VersionInfo; \$v.ProductName + '|' + \$v.ProductVersion")
+              [[ "${info%$'\r'}" == "tradebot|$version" ]] || { echo "$exe: $info"; exit 1; }
+            done
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' ../Info.plist | grep -qxF "$version"
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then  # the launcher entry (#213), into a temporary data dir
+            ./tradebot desktop install --dry-run
+            xdg=$(mktemp -d)
+            XDG_DATA_HOME=$xdg ./tradebot desktop install
+            desktop-file-validate "$xdg/applications/tradebot.desktop"
+            appstreamcli validate --no-net "$xdg/metainfo/io.github.damarxrider.tradebot.metainfo.xml"
+            test -f "$xdg/icons/hicolor/256x256/apps/tradebot.png"
+            XDG_DATA_HOME=$xdg ./tradebot desktop install --dev
+            desktop-file-validate "$xdg/applications/tradebot-dev.desktop"
+            XDG_DATA_HOME=$xdg ./tradebot desktop uninstall
+            XDG_DATA_HOME=$xdg ./tradebot desktop uninstall --dev
+            # uninstall removes exactly what install wrote; the shared caches update-desktop-database and
+            # gtk-update-icon-cache rebuild (mimeinfo.cache, intent.cache, icon-theme.cache) index every app and stay
+            if find "$xdg" -type f ! -name '*.cache' | grep .; then exit 1; fi
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then  # the Start Menu shortcut (#213), into a temporary folder
+            ./tradebot desktop install --dry-run
+            tmp=$(cygpath -w "$(mktemp -d)")
+            ./tradebot desktop install --prefix "$tmp"
+            test -f "$(cygpath -u "$tmp")/Tradebot.lnk"
+            ./tradebot desktop install --dev --prefix "$tmp"
+            test -f "$(cygpath -u "$tmp")/Tradebot (dev).lnk"
+            ./tradebot desktop uninstall --prefix "$tmp"
+            ./tradebot desktop uninstall --dev --prefix "$tmp"
+            test -z "$(ls -A "$(cygpath -u "$tmp")")"
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then  # opening the .app must start the GUI, not the CLI
+            /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' ../Info.plist | grep -x tradebot-gui
+            codesign --verify --deep --strict ../..  # the ad-hoc signature Apple Silicon requires
+            test -f ../Resources/tradebot.icns  # the bundle icon (#213)
+            tmp=$(mktemp -d)  # the launcher entry (#213): the copy keeps the signature
+            ./tradebot desktop install --prefix "$tmp"
+            codesign --verify --deep --strict "$tmp/Applications/Tradebot.app"
+            ./tradebot desktop install --dev --prefix "$tmp"
+            test -x "$tmp/Applications/Tradebot (dev).app/Contents/MacOS/launch"
+            ./tradebot desktop uninstall --prefix "$tmp"
+            ./tradebot desktop uninstall --dev --prefix "$tmp"
+            test -z "$(ls -A "$tmp/Applications")"
+          fi
+          ${{ inputs.gui }} & pid=$!
+          sleep 20
+          kill -0 $pid  # still running after 20 s = the GUI started fine
+          # the launcher entry on the first start (#436): Windows adds it, Linux asks first and has written nothing
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            lnk="$(cygpath -u "$APPDATA")/Microsoft/Windows/Start Menu/Programs/Tradebot.lnk"
+            for _ in {1..20}; do [[ -f "$lnk" ]] && break; sleep 2; done  # PowerShell can be slow to start
+            test -f "$lnk"
+          elif [[ "$RUNNER_OS" == Linux ]]; then
+            test ! -e "${XDG_DATA_HOME:-$HOME/.local/share}/applications/tradebot.desktop"
+          fi
+          kill $pid
+
+      - name: Package
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version=$GITHUB_REF_NAME; else version=dev-${GITHUB_SHA::7}; fi
+          if [[ "$RUNNER_OS" != macOS ]]; then  # also next to the binary, not only in _internal/ (the .app has them in Resources/)
+            cp LICENSE build/tradebot/THIRD_PARTY_NOTICES.txt dist/tradebot/
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp packaging/linux/install.sh dist/tradebot/  # app-launcher install/uninstall (#213)
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            cp packaging/windows/install.ps1 dist/tradebot/  # Start Menu shortcut (#213)
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            asset=tradebot-$version-${{ inputs.platform }}.zip
+            (cd dist && 7z a -tzip -bd "../$asset" tradebot >/dev/null)
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            asset=tradebot-$version-${{ inputs.platform }}.zip
+            ditto -c -k --keepParent dist/tradebot.app "$asset"  # keeps the bundle's symlinks and ad-hoc signature
+            # the disk image: the app next to a link to /Applications to drag it to (#436)
+            dmg=tradebot-$version-${{ inputs.platform }}.dmg
+            folder=$(mktemp -d)
+            ditto dist/tradebot.app "$folder/tradebot.app"
+            ln -s /Applications "$folder/Applications"
+            for try in 1 2 3; do  # hdiutil fails now and then with "Resource busy" on the runners
+              hdiutil create -volname tradebot -srcfolder "$folder" -fs HFS+ -format UDZO -ov "$dmg" && break
+              if [[ $try == 3 ]]; then exit 1; fi
+              sleep 10
+            done
+            hdiutil verify "$dmg"
+            mnt=$(mktemp -d)
+            hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+            codesign --verify --deep --strict "$mnt/tradebot.app"
+            [[ "$(readlink "$mnt/Applications")" == /Applications ]]
+            hdiutil detach "$mnt" || { sleep 5; hdiutil detach -force "$mnt"; }
+          else
+            asset=tradebot-$version-${{ inputs.platform }}.tar.gz
+            tar -czf "$asset" -C dist tradebot  # tar keeps the executable bit, which artifact zips would drop
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then sha="shasum -a 256"; else sha=sha256sum; fi  # each OS lacks the other
+          $sha "$asset" > "$asset.sha256"
+          if [[ "$RUNNER_OS" == macOS ]]; then $sha "$dmg" > "$dmg.sha256"; fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.platform }}
+          path: tradebot-*-${{ inputs.platform }}.*
+          if-no-files-found: error

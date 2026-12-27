@@ -24,7 +24,6 @@ from tradebot.gui.chart_panels import (
     LINK_TIME_KEY,
     ChartPanels,
 )
-from tradebot.gui.sidebar import OPEN_KEY
 from tradebot.gui.theme import ThemeManager
 from tradebot.indicators import INDICATORS
 
@@ -71,7 +70,7 @@ def env(tmp_path, monkeypatch):
 
     def settings(sidebar_open=False):
         s = Settings(tmp_path / "settings.json")
-        s.set(OPEN_KEY, sidebar_open)
+        s.set("chart.sidebar.open", sidebar_open)
         return s
 
     yield SimpleNamespace(make=make, app=app, engine=engine, settings=settings, themes=themes,

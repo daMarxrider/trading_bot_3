@@ -4,7 +4,9 @@
 
 import os
 import sys
+import time
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,11 +21,17 @@ from PyQt6.QtWidgets import QApplication
 
 from tradebot import alerts
 from tradebot import company as co
+from tradebot.config import Settings
+from tradebot.data import MarketDataEngine
+from tradebot.gui import app as app_module
+from tradebot.gui import chart
+from tradebot.gui import common
 from tradebot.gui import company as gui
+from tradebot.gui.chart_panels import FOLLOW_SYMBOL_KEY
 from tradebot.gui.info import InfoPanel
 from tradebot.gui.theme import ThemeManager
 
-from .conftest import assert_usable
+from .conftest import assert_usable, make_ohlc
 from .test_company import raw_coin, raw_company, raw_fund
 
 RAW = {"EX.DE": raw_company(dividendRate=12.0), "FUND.DE": raw_fund(), "BTC/USDT": raw_coin(),
@@ -208,20 +216,41 @@ def test_an_answer_for_a_symbol_left_meanwhile_is_dropped(page):
     assert page.company.symbol == "FUND.DE"
 
 
-def test_the_page_follows_the_chart_until_something_else_is_searched_for(page):
+def test_the_page_follows_the_chart(page):
     page.charted_symbol = "EX.DE"
     page.follow_chart()
     assert page.symbol == "EX.DE"
-    page.load("FUND.DE")
-    page.follow_chart()  # the chart hasn't changed
+    page.charted_symbol = "FUND.DE"
+    page.follow_chart()
     assert page.symbol == "FUND.DE"
 
 
-def test_a_chart_without_a_page_of_its_own_leaves_the_company_shown(page):
+@pytest.mark.parametrize("charted", ["KO:PEP", "EURUSD=X", "^GSPC", ""])
+def test_a_chart_without_a_page_of_its_own_leaves_the_company_shown(page, charted):
+    picked = []
+    page.picked.connect(picked.append)
     page.load("EX.DE")
-    page.charted_symbol = "KO:PEP"
+    page.charted_symbol = charted
     page.follow_chart()
-    assert page.symbol == "EX.DE"
+    assert page.symbol == "EX.DE" and picked == []  # nor does it push its own to the chart
+
+
+def test_what_is_picked_is_told_unless_it_has_no_page(page):
+    picked = []
+    page.picked.connect(picked.append)
+    page.show_symbol("EX.DE")
+    page.show_symbol("KO:PEP")
+    assert picked == ["EX.DE"]
+
+
+def test_a_symbol_on_its_way_is_not_asked_for_again(page):
+    page.slow = True
+    page.load("EX.DE")
+    page.charted_symbol = "EX.DE"
+    page.hide()
+    page.show()
+    page.show_symbol("EX.DE")
+    assert len(page.waiting) == 1
 
 
 @pytest.mark.parametrize(("text", "op"), [("500", ">="), ("450,5", "<=")])
@@ -280,3 +309,159 @@ def test_the_button_is_missing_where_there_is_no_page(app, tmp_path):
     assert panel.company_btn.isHidden()
     panel.set_symbol("KO:PEP")
     assert panel.company_btn.isHidden()
+
+
+# -- the chart and this page show the same symbol (#449) ----------------------------------------------
+@pytest.fixture
+def window(app, tmp_path, monkeypatch):
+    """The app's window with its chart on EX.DE. ``loads`` has the symbols the chart loaded, ``companies`` those of
+    the page; candles come at once, but those of a symbol in ``slow`` only by calling ``waiting[-1]``."""
+    w = SimpleNamespace(loads=[], companies=[], slow=set(), waiting=[])
+
+    def peek(self, symbol, *_, **__):
+        w.loads.append(symbol)
+        return None if symbol in w.slow else make_ohlc(60)
+
+    def company(symbol, **_):
+        w.companies.append(symbol)
+        return co.parse(symbol, RAW.get(symbol, RAW["EX.DE"]), time.time())
+
+    def show(name):
+        w.win.show_page(name)
+        app.processEvents()
+
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(MarketDataEngine, "peek", peek)
+    monkeypatch.setattr(co, "load", company)
+    monkeypatch.setattr(gui.CompanyPage, "_more", lambda self, c: None)
+    monkeypatch.setattr(gui, "run_async", lambda work, done, err=None: done(work()))
+    monkeypatch.setattr(chart, "run_async", lambda work, done, err=None: w.waiting.append((done, err)))  # offline
+    pool = SimpleNamespace(start=lambda task: None)
+    monkeypatch.setattr(common, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))  # nor any other page
+    settings = Settings(tmp_path / "s.json")
+    settings.set("chart.sidebar.open", False)
+    settings.set(chart.ChartView.SESSION_KEY, {"indicators": [], "signal": None, "line": False, "symbol": "EX.DE"})
+    w.win = app_module.MainWindow(ThemeManager(user_dir=tmp_path / "themes"), "graphite", settings)
+    w.win.show()
+    app.processEvents()
+    w.show, w.chart, w.page, w.settings = show, w.win.chart, w.win.company, settings
+    assert w.loads == ["EX.DE"]
+    yield w
+    w.win.close()
+    w.win.deleteLater()
+    app.processEvents()
+
+
+def test_the_chart_symbol_shows_on_the_company_page(window):
+    window.show("Company")
+    assert window.page.symbol == "EX.DE"
+    window.show("Chart")
+    window.chart.open_symbol("FUND.DE")
+    window.show("Company")
+    assert window.page.symbol == "FUND.DE"
+
+
+def test_a_symbol_picked_on_the_company_page_loads_in_the_chart_once_that_is_shown(window):
+    window.show("Company")
+    window.page.show_symbol("FUND.DE")
+    QApplication.processEvents()
+    assert window.loads == ["EX.DE"] and window.win.stack.currentWidget() is window.page  # nothing in the background
+    window.show("Chart")
+    assert window.loads == ["EX.DE", "FUND.DE"] and window.chart._loaded_symbol == "FUND.DE"
+    assert window.chart.symbol.text() == "FUND.DE"
+
+
+def test_switching_back_and_forth_loads_nothing_again(window):
+    window.show("Company")
+    window.page.show_symbol("FUND.DE")
+    for page in ("Chart", "Company") * 3:
+        window.show(page)
+    window.page.chart_btn.click()
+    QApplication.processEvents()
+    assert window.win.stack.currentWidget() is window.chart
+    assert (window.loads, window.companies) == (["EX.DE", "FUND.DE"],) * 2
+
+
+def test_going_back_to_the_symbol_the_chart_still_has_loads_nothing(window):
+    window.show("Company")
+    window.page.show_symbol("FUND.DE")
+    window.page.show_symbol("EX.DE")
+    window.show("Chart")
+    assert window.loads == ["EX.DE"] and window.chart.symbol.text() == "EX.DE"
+
+
+def test_a_symbol_sent_to_the_company_page_is_the_charts_too(window):
+    window.win.start.open_company.emit("FUND.DE")
+    assert window.win.stack.currentWidget() is window.page and window.page.symbol == "FUND.DE"
+    window.show("Chart")
+    assert window.chart._loaded_symbol == "FUND.DE"
+    window.chart.info.open_company.emit("BTC/USDT")
+    window.show("Chart")
+    assert window.chart._loaded_symbol == "BTC/USDT"
+
+
+def test_another_page_opening_the_chart_loads_only_its_own_symbol(window):
+    window.show("Company")
+    window.page.show_symbol("FUND.DE")
+    window.win.screener.open_symbol.emit("GOLD.DE")
+    QApplication.processEvents()
+    assert window.loads == ["EX.DE", "GOLD.DE"]
+    window.show("Company")
+    assert window.page.symbol == "GOLD.DE"
+
+
+def test_only_the_active_panel_takes_the_picked_symbol(window):
+    window.settings.set(FOLLOW_SYMBOL_KEY, False)
+    window.chart.set_grid(2, 1)
+    first, second = window.chart.panels
+    window.chart.activate(second)
+    window.show("Company")
+    window.page.show_symbol("FUND.DE")
+    window.show("Chart")
+    assert (first._loaded_symbol, second._loaded_symbol) == ("EX.DE", "FUND.DE")
+    window.chart.activate(first)
+    window.show("Company")
+    assert window.page.symbol == "EX.DE"
+
+
+def test_a_ratio_on_the_chart_stays_and_so_does_the_company(window):
+    window.show("Company")
+    window.show("Chart")
+    window.chart.open_symbol("KO:PEP")
+    window.show("Company")
+    assert window.page.symbol == "EX.DE"
+    window.show("Chart")
+    assert window.chart._loaded_symbol == "KO:PEP" and window.loads == ["EX.DE", "KO:PEP"]
+
+
+def test_a_half_typed_symbol_is_not_the_charts(window):
+    window.show("Company")
+    window.show("Chart")
+    window.chart.symbol.setText("FUND.D")
+    window.show("Company")
+    assert window.page.symbol == "EX.DE" and window.companies == ["EX.DE"]
+
+
+def test_candles_that_come_after_another_symbol_was_picked_are_dropped(window):
+    window.slow = {"GOLD.DE"}
+    window.chart.open_symbol("GOLD.DE")
+    done, failed = window.waiting[-1]
+    window.show("Company")
+    assert window.page.symbol == "GOLD.DE"  # asked for, though not there yet
+    window.page.show_symbol("FUND.DE")
+    done(make_ohlc(60))
+    failed("too late")
+    window.show("Chart")
+    assert window.chart._loaded_symbol == window.chart.charted == "FUND.DE" and window.chart.state.isHidden()
+
+
+def test_an_error_on_the_chart_goes_when_its_old_symbol_is_picked(window):
+    window.slow = {"NOPE"}
+    window.chart.open_symbol("NOPE")
+    window.waiting[-1][1]("no data")
+    assert window.chart.state.isVisible()
+    window.show("Company")
+    window.page.show_symbol("EX.DE")
+    window.show("Chart")
+    assert window.chart.state.isHidden() and window.chart.charted == "EX.DE"
