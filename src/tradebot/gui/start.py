@@ -393,15 +393,15 @@ class SectorMap(QWidget):
         return 2 * self.fontMetrics().height() + 9
 
     def show_sectors(self, sectors: list[hm.Sector]):
-        self.sectors = sorted(sectors, key=lambda s: -s.cap)
-        for s in self.sectors:
-            quote = mk.Quote(s.key, s.label, 0.0, s.change)
+        for s in sectors:
+            quote = mk.Quote(s.key, s.label, s.cap, s.change)
             if s.key in self.tiles:
                 self.tiles[s.key].set_quote(quote)
             else:
                 tile = self.tiles[s.key] = SectorTile(self.themes, quote, self)
                 tile.clicked.connect(lambda _, key=s.key: self.opened.emit(key))
                 tile.show()
+        self.sectors = sorted(sectors, key=lambda s: -s.cap)  # once each has its tile: showing one can lay the map out
         self._place()
 
     def _place(self):

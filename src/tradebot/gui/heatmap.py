@@ -141,11 +141,7 @@ class View:
     def group_of(self, tile: hm.Tile) -> str:
         if self.group == "country":
             return hm.COUNTRIES.get(tile.country, "Other countries")
-        return group_names(self.kind).get(tile.group, "Other")
-
-
-def group_names(kind: str) -> dict[str, str]:
-    return {"stock": hm.SECTORS, "etf": hm.ETF_KINDS, "coin": hm.COIN_CATEGORIES}[kind]
+        return hm.groups(self.kind).get(tile.group, "Other")
 
 
 @dataclass
@@ -304,7 +300,7 @@ class TileMap(QWidget):
 
     # -- mouse and keyboard -----------------------------------------------------------------------
     def _narrows(self, name: str) -> bool:
-        return self.view.group == "group" and not self.view.sector and name in group_names(self.view.kind).values()
+        return self.view.group == "group" and not self.view.sector and name in hm.groups(self.view.kind).values()
 
     def mouseMoveEvent(self, event):
         under = self.at(event.position())
@@ -379,7 +375,7 @@ class TileMap(QWidget):
 
     def tip(self, tile: hm.Tile) -> str:
         v = self.view
-        where = ", ".join(x for x in (group_names(v.kind).get(tile.group, ""), hm.COUNTRIES.get(tile.country, "")) if x)
+        where = ", ".join(x for x in (hm.groups(v.kind).get(tile.group, ""), hm.COUNTRIES.get(tile.country, "")) if x)
         worth = {"etf": "Fund size"}.get(v.kind, "Market value")
         lines = [f"<b>{html.escape(tile.name)}</b> ({html.escape(tile.symbol)})", html.escape(where),
                  f"{html.escape(hm.COLOURS[v.colour])}: {figure_text(tile.figures.get(v.colour), v.colour)}",
@@ -707,7 +703,7 @@ class HeatMapPage(QWidget):
     open_symbol = pyqtSignal(str)  #: chart it
     open_company = pyqtSignal(str)
     open_scanner = pyqtSignal(str, list)  #: a name for what is shown, and its symbols
-    open_screener = pyqtSignal(str, list, str)  #: the same, and the filters that say it in the Screener's words
+    open_screener = pyqtSignal(str, list)
     _part = pyqtSignal(int, object)  #: figures that arrived so far, from the loading thread
 
     def __init__(self, themes: ThemeManager, settings: Settings | None = None, clock: Callable[[], float] = time.time):
@@ -734,7 +730,7 @@ class HeatMapPage(QWidget):
         self.kind_group.idClicked.connect(lambda i: self.choose(kind=list(hm.KINDS)[i]))
         self.to_screener = QPushButton("Open in Screener")
         self.to_scanner = QPushButton("Open in Scanner")
-        self.to_screener.clicked.connect(self._screen)
+        self.to_screener.clicked.connect(lambda: self.open_screener.emit(self.name(), self.symbols()))
         self.to_scanner.clicked.connect(lambda: self.open_scanner.emit(self.name(), self.symbols()))
 
         self.choices = {"show": Choice(themes, "Show", "Search country or index"), "sector": Choice(themes, "Sector"),
@@ -803,7 +799,7 @@ class HeatMapPage(QWidget):
         """``v`` without choices its kind doesn't have, e.g. a country for coins."""
         if v.kind not in hm.KINDS:
             v.kind = "stock"
-        names = group_names(v.kind)
+        names = hm.groups(v.kind)
         if v.kind != "stock" or v.show not in {s.key for s in hm.SHOWS}:
             v.show = "world"
         if v.sector not in names:
@@ -818,7 +814,7 @@ class HeatMapPage(QWidget):
 
     def _offer(self):
         """The choices that make sense for the kind shown."""
-        v, names = self.view, group_names(self.view.kind)
+        v, names = self.view, hm.groups(self.view.kind)
         what = "Sector" if v.kind == "stock" else "Kind"
         self.choices["show"].set_options({s.key: (s.label, s.group) for s in hm.SHOWS}, v.show)
         self.choices["sector"].title = what
@@ -835,6 +831,8 @@ class HeatMapPage(QWidget):
 
     def choose(self, **changes):
         """Change what is shown: ``choose(show="index:dax", sector="technology")``."""
+        if changes.get("kind", self.view.kind) != self.view.kind:  # nearly all coins are of one kind: better without groups
+            changes.setdefault("group", "none" if changes["kind"] == "coin" else "group")
         before, v = self.view, self._valid(View(**{**self.view.__dict__, **changes}))
         if v == before:
             return
@@ -853,7 +851,7 @@ class HeatMapPage(QWidget):
             self._periods()
 
     def _narrow(self, name: str):
-        key = next((k for k, label in group_names(self.view.kind).items() if label == name), "")
+        key = next((k for k, label in hm.groups(self.view.kind).items() if label == name), "")
         self.choose(sector=key)
 
     # -- loading ----------------------------------------------------------------------------------
@@ -882,9 +880,10 @@ class HeatMapPage(QWidget):
         self._asked = set()
         if self.heat is None:
             self.heat = hm.kept(v.kind, v.show, v.sector)
-        self._draw()
         if self.heat and self.clock() - self.heat.stamp < REFRESH_SECONDS:
             self._busy = False
+        self._draw()
+        if not self._busy:
             self._periods()
             return
         run_async(lambda: hm.load(v.kind, v.show, v.sector, progress=lambda heat: self._part.emit(token, heat)),
@@ -944,7 +943,7 @@ class HeatMapPage(QWidget):
         """What is shown, in words: "Heat map: S&P 500, Technology"."""
         v = self.view
         parts = [next(s.label for s in hm.SHOWS if s.key == v.show)] if v.kind == "stock" else [hm.KINDS[v.kind]]
-        return "Heat map: " + ", ".join([*parts, *([group_names(v.kind)[v.sector]] if v.sector else [])])
+        return "Heat map: " + ", ".join([*parts, *([hm.groups(v.kind)[v.sector]] if v.sector else [])])
 
     def _draw(self):
         tiles, v = self.shown(), self.view
@@ -976,8 +975,7 @@ class HeatMapPage(QWidget):
                 parts.append("Loading new figures …")
             elif missing:
                 parts.append("There are no figures for this colour now.")
-            if self.heat.note:
-                parts.append(self.heat.note)
+            parts += [text if text.endswith(".") else f"{text}." for text in (self.heat.caption, self.heat.note) if text]
             unsized = sum(not v.measure(t) for t in self.heat.tiles)
             if unsized:
                 parts.append(f"{unsized} without a known size are only in the list.")
@@ -985,7 +983,7 @@ class HeatMapPage(QWidget):
         self.note.setText(" ".join(parts))
 
     def _describe(self, tile: hm.Tile):
-        where = ", ".join(x for x in (group_names(self.view.kind).get(tile.group, ""), hm.COUNTRIES.get(tile.country, "")) if x)
+        where = ", ".join(x for x in (hm.groups(self.view.kind).get(tile.group, ""), hm.COUNTRIES.get(tile.country, "")) if x)
         self.status.emit(f"{tile.name}{': ' + where if where else ''}. Double-click opens the chart, right-click the Company page")
 
     def _menu(self, tile: hm.Tile, at: QPoint):
@@ -997,16 +995,12 @@ class HeatMapPage(QWidget):
         menu = QMenu(self)
         menu.addAction("Open chart", lambda: self.open_symbol.emit(tile.symbol))
         menu.addAction("Open Company page", lambda: self.open_company.emit(tile.symbol))
-        name = group_names(self.view.kind).get(tile.group)
+        name = hm.groups(self.view.kind).get(tile.group)
         if name and not self.view.sector:
             menu.addAction(f"Show only {name}", lambda: self.choose(sector=tile.group))
         elif self.view.sector:
             menu.addAction("Show all sectors" if self.view.kind == "stock" else "Show all kinds", lambda: self.choose(sector=""))
         return menu
-
-    def _screen(self):
-        v = self.view
-        self.open_screener.emit(self.name(), self.symbols(), hm.screener_filters(v.kind, v.show, v.sector))
 
     def _themed(self, _theme):
         for w in (*self.choices.values(), self.legend, self.map):

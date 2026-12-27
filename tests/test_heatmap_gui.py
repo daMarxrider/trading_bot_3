@@ -93,7 +93,7 @@ def world(app, tmp_path, monkeypatch):
                 done(result)
         w.pending.append(go) if w.later else go()
 
-    monkeypatch.setattr(hm, "PERIODS", ("1w", "1m"), raising=False)
+    monkeypatch.setattr(hm, "PERIODS", ("1w", "1m"))
     monkeypatch.setattr(hm, "load", load)
     monkeypatch.setattr(hm, "kept", lambda *a, **k: w.kept)
     monkeypatch.setattr(hm, "add_period", add_period)
@@ -206,6 +206,17 @@ def test_another_kind_has_no_countries(app, world, kind):
     assert p.view.show == "world" and p.view.group != "country"
     assert not p.choices["show"].isVisibleTo(p)
     assert "country" not in p.choices["group"].options
+    first = p.choices["sector"]
+    QTest.qWait(20)
+    assert first.x() == 0  # the hidden choice leaves no gap
+
+
+def test_coins_begin_without_groups_and_stocks_get_theirs_back(app, world):
+    p = world.page()
+    p.choose(kind="coin")
+    assert p.view.group == "none"
+    p.choose(kind="stock")
+    assert p.view.group == "group"
 
 
 def test_a_longer_change_is_loaded_once_when_it_is_chosen(app, world):
@@ -237,8 +248,8 @@ def test_kept_figures_show_at_once_and_stay_when_loading_fails(app, world):
 
 def test_recent_kept_figures_are_not_loaded_again(app, world):
     world.kept = hm.HeatMap(TILES, NOW - 60)
-    world.page()
-    assert not world.loads
+    p = world.page()
+    assert not world.loads and "Loading" not in p.note.text()
 
 
 def test_without_any_figures_it_says_so_and_can_try_again(app, world):
@@ -315,12 +326,11 @@ def test_the_scanner_gets_exactly_the_symbols_shown_and_keeps_them(app, world, t
         w.deleteLater()
 
 
-def test_the_screener_gets_the_symbols_and_the_filters(app, world, tmp_path, monkeypatch):
-    monkeypatch.setattr(hm, "screener_filters", lambda *a: "market_cap > 1e9")
+def test_the_screener_gets_the_symbols(app, world, tmp_path):
     p = world.page()
     got = emitted(p.open_screener)
     p.to_screener.click()
     screener = ScreenerView(None, ThemeManager(user_dir=tmp_path / "themes"), ["KO"])
     screener.show_symbols(*got[0])
-    assert screener.symbols.toPlainText() == "AAA, BBB, CCC, DDD, EEE" and screener.filters.text() == "market_cap > 1e9"
+    assert screener.symbols.toPlainText() == "AAA, BBB, CCC, DDD, EEE"
     screener.deleteLater()

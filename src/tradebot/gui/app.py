@@ -239,9 +239,9 @@ class MainWindow(QMainWindow):
             self.show_page("Scanner")
             self.scanner.show_symbols(name, syms)
 
-        def to_screener(name, syms, filters):
+        def to_screener(name, syms):
             self.show_page("Screener")
-            self.screener.show_symbols(name, syms, filters)
+            self.screener.show_symbols(name, syms)
 
         self.start.open_sector.connect(sector_map)
         self.heatmap.open_symbol.connect(chart_symbol)

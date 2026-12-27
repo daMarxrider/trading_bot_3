@@ -742,10 +742,3 @@ def sectors(cache_dir: Path | None = None) -> list[Sector]:
     :data:`SHARED_FOR`, else from a new one."""
     heat = kept("stock", cache_dir=cache_dir)
     return _sectors(heat if heat and time.time() - heat.stamp < SHARED_FOR else load("stock", cache_dir=cache_dir))
-
-
-def screener_filters(kind: str, show: str = "world", sector: str = "") -> str:
-    """The part of a choice the Screener's filters can say. Its columns are prices, indicators and a company's figures;
-    none is a sector, a country, an index or a kind of fund, so there is nothing to add to the symbols."""
-    _check(kind, show, sector)
-    return ""
