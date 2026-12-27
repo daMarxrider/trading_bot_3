@@ -27,7 +27,9 @@ import kotlin.math.abs
 private const val SOURCE = "Yahoo Finance"
 private const val SHORT = 3_600_000L
 private const val LONG = 12 * 3_600_000L
-private const val SAME_PRICE = 0.15
+
+/** Two prices of one coin differ less than this. */
+internal const val SAME_PRICE = 0.15
 const val NOT_HERE = "This page shows companies, funds and coins. Ratios, indices, futures and currencies have no such figures."
 
 /** A year's figure -> Yahoo's rows, the first one it has (desktop `ACCOUNTS`). */

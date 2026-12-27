@@ -7,10 +7,14 @@ import io.github.damarxrider.tradebot.ui.formatFixed
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLBuilder
 import io.ktor.http.appendPathSegments
+import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -258,6 +262,8 @@ object FundamentalsParser {
     }
 }
 
+private const val REFUSED_MS = 5_000L
+
 /**
  * Yahoo's quoteSummary needs a cookie and a "crumb" (the chart endpoint doesn't): one session per app run, renewed
  * once when Yahoo refuses it. Snapshots are kept a day in [store] (`fund.<symbol>`), as the desktop's disk cache.
@@ -272,15 +278,25 @@ class FundamentalsClient(
     private val lock = Mutex()
     private var session: Pair<String, String>? = null // cookie header, crumb
 
-    private suspend fun session(renew: Boolean): Pair<String, String> = lock.withLock {
-        if (!renew) session?.let { return it }
-        val cookies = try {
-            http.get(cookieUrl).headers.getAll(HttpHeaders.SetCookie).orEmpty()
+    private var refused: Pair<Long, MarketDataException>? = null // when no session could be had, and why
+
+    /** The session, a new one when Yahoo refused the [old] one. Many ask at once (#452): one opens it, or fails, for all. */
+    private suspend fun session(old: Pair<String, String>? = null): Pair<String, String> = lock.withLock {
+        session?.let { if (it !== old) return it }
+        refused?.let { (at, why) -> if (now() - at in 0 until REFUSED_MS) throw why }
+        try {
+            open().also { session = it }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw MarketDataException("$SOURCE: ${e.message ?: e::class.simpleName}", e)
+            val why = e as? MarketDataException ?: MarketDataException("$SOURCE: ${e.message ?: e::class.simpleName}", e)
+            refused = now() to why
+            throw why
         }
+    }
+
+    private suspend fun open(): Pair<String, String> {
+        val cookies = http.get(cookieUrl).headers.getAll(HttpHeaders.SetCookie).orEmpty()
         val cookie = cookies.joinToString("; ") { it.substringBefore(';') }
         if (cookie.isEmpty()) throw MarketDataException("$SOURCE: no session cookie")
         val response = http.get("$baseUrl/v1/test/getcrumb") { header(HttpHeaders.Cookie, cookie) }
@@ -288,7 +304,7 @@ class FundamentalsClient(
         if (!response.status.isSuccess() || crumb.isEmpty() || crumb.startsWith("{") || crumb.length > 64) {
             throw MarketDataException("$SOURCE: no crumb (HTTP ${response.status.value})")
         }
-        (cookie to crumb).also { session = it }
+        return cookie to crumb
     }
 
     /** quoteSummary's answer for [modules]; null when Yahoo has none of them for [symbol] (its 404), a throw when it fails. */
@@ -303,16 +319,27 @@ class FundamentalsClient(
         parameters.append("symbols", symbol)
     }
 
-    /** The first result of [answer] from an address that needs the session; null for a 404. */
-    private suspend fun signed(symbol: String, answer: String, address: URLBuilder.() -> Unit): JsonObject? {
+    /** The answer of Yahoo's screener to [question]: `quotes`, and `total`, how many there are. */
+    internal suspend fun screen(question: String): JsonObject = signed("the screener", "finance", question) {
+        appendPathSegments("v1", "finance", "screener")
+        listOf("formatted" to "false", "lang" to "en-US", "region" to "US").forEach { (k, v) -> parameters.append(k, v) }
+    } ?: throw MarketDataException("$SOURCE: HTTP 404 for the screener")
+
+    /** The first result of [answer] from an address that needs the session, [question] posted to it if there is one; null for a 404. */
+    private suspend fun signed(symbol: String, answer: String, question: String? = null, address: URLBuilder.() -> Unit): JsonObject? {
+        var used: Pair<String, String>? = null
         for (attempt in 0..1) {
-            val (cookie, crumb) = session(renew = attempt > 0)
+            val (cookie, crumb) = session(used).also { used = it }
             val url = URLBuilder(baseUrl).apply {
                 address()
                 parameters.append("crumb", crumb)
             }.build()
             val response = try {
-                http.get(url) { header(HttpHeaders.Cookie, cookie) }
+                if (question == null) http.get(url) { header(HttpHeaders.Cookie, cookie) } else http.post(url) {
+                    header(HttpHeaders.Cookie, cookie)
+                    contentType(ContentType.Application.Json)
+                    setBody(question)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

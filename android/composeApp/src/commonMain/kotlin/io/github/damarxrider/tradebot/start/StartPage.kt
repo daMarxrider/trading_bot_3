@@ -62,6 +62,8 @@ import io.github.damarxrider.tradebot.data.EconEvent
 import io.github.damarxrider.tradebot.data.FundamentalsParser
 import io.github.damarxrider.tradebot.data.Snapshot
 import io.github.damarxrider.tradebot.formatTime
+import io.github.damarxrider.tradebot.heatmap.HeatState
+import io.github.damarxrider.tradebot.heatmap.WorldSectors
 import io.github.damarxrider.tradebot.news.NewsService
 import io.github.damarxrider.tradebot.shell.Page
 import io.github.damarxrider.tradebot.symbols.MarketsState
@@ -179,7 +181,11 @@ fun StartPage(
     onOpenCompany: (String) -> Unit,
     openPage: (Page) -> Unit,
     modifier: Modifier = Modifier,
+    /** The world's sectors, as the Heat map page last had them (#452), and what opens one there. */
+    heat: HeatState? = null,
+    onOpenSector: (String?) -> Unit = {},
 ) {
+    LaunchedEffect(heat) { heat?.readSectors() }
     val watched = markets.watchlists.lists.getOrNull(markets.currentList)?.entries.orEmpty().take(WATCHED)
     val feed = NewsService.feed
     val everything = markets.watchedSymbols
@@ -214,7 +220,7 @@ fun StartPage(
             q?.let { MarketQuote(info.symbol, info.name.ifEmpty { info.symbol }, it.price, it.changePercent.takeIf { c -> c.isFinite() }?.div(100)) }
         }.filterNotNull(),
         state.coming.take(DATES), feed.report?.items.orEmpty().take(HEADLINES).map { it.title to it.url },
-        now(), onOpenChart, onOpenCompany, openPage, modifier,
+        now(), onOpenChart, onOpenCompany, openPage, modifier, sectors = { heat?.let { WorldSectors(it.sectors, it.sectorsAt, onOpenSector) } },
     )
 }
 
@@ -222,6 +228,7 @@ fun StartPage(
 internal fun StartContent(
     o: Overview, loading: Boolean, worth: Worth?, watched: List<MarketQuote>, coming: List<Coming>, headlines: List<Pair<String, String>>, now: Long,
     onOpenChart: (String) -> Unit, onOpenCompany: (String) -> Unit, openPage: (Page) -> Unit, modifier: Modifier = Modifier,
+    sectors: @Composable () -> Unit = {},
 ) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
@@ -259,6 +266,7 @@ internal fun StartContent(
                     worth.percent?.let { ChangeText(it) }
                 }
             }
+            sectors()
             val kinds = Movers.entries.filter { !o.movers[it].isNullOrEmpty() }
             if (kinds.isNotEmpty()) {
                 SubHeader("Moved most", muted = true)

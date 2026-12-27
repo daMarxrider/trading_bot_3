@@ -165,6 +165,12 @@ class ScreenerState(
         }
     }
 
+    /** Opens the builder for [universe], with the conditions it has (the Heat map's "Open in Screener", #452). */
+    fun screenThese(universe: Universe) {
+        draft = draft.copy(universe = universe)
+        builderOpen = applied != null // before the first run the page itself is the builder
+    }
+
     /** Opens the builder over the results, starting from what they show. */
     fun editScreen() {
         applied?.let { draft = it }

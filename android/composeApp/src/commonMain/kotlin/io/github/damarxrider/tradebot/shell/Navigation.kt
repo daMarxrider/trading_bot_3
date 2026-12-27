@@ -21,11 +21,12 @@ enum class Page(val label: String, val icon: ImageVector, val tip: String) {
     Journal("Journal", TbIcons.Journal, "Every fill with its result, fees and holding time, notes and tags, plus a tax-year summary and exports."),
     Company("Company", TbIcons.Company, "One company, fund or coin in plain words: where its money goes, and questions with their answers. It shows the chart's symbol; search for any other."),
     Start("Start", TbIcons.Globe, "The world's markets today, your portfolio, what moved most, the next dates and the headlines."),
+    HeatMap("Heat map", TbIcons.Grid, "The largest companies, ETFs or coins as fields: the larger, the more they are worth; the colour says how much they moved. Tap a sector to see its companies."),
 }
 
 /** The desktop rail groups, shown as the navigation bar (phone) or rail (tablet) in the order of [shown]; saved by their place here, so a new one goes last. */
 enum class NavGroup(val label: String, val icon: ImageVector, val pages: List<Page>) {
-    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.Company, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
+    Markets("Markets", TbIcons.Chart, listOf(Page.Chart, Page.HeatMap, Page.Company, Page.Screener, Page.Scanner, Page.Pairs, Page.News, Page.Calendar)),
     Strategies("Strategies", TbIcons.Flask, listOf(Page.Backtest, Page.Evolve, Page.Basket, Page.Scripts)),
     Account("Account", TbIcons.Wallet, listOf(Page.Portfolio, Page.Bots, Page.Journal)),
     Start("Start", TbIcons.Globe, listOf(Page.Start)),
