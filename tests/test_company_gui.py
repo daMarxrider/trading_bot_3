@@ -29,7 +29,6 @@ from tradebot.gui import common
 from tradebot.gui import company as gui
 from tradebot.gui.chart_panels import FOLLOW_SYMBOL_KEY
 from tradebot.gui.info import InfoPanel
-from tradebot.gui.sidebar import OPEN_KEY
 from tradebot.gui.theme import ThemeManager
 
 from .conftest import assert_usable, make_ohlc
@@ -341,7 +340,7 @@ def window(app, tmp_path, monkeypatch):
     pool = SimpleNamespace(start=lambda task: None)
     monkeypatch.setattr(common, "QThreadPool", SimpleNamespace(globalInstance=lambda: pool))  # nor any other page
     settings = Settings(tmp_path / "s.json")
-    settings.set(OPEN_KEY, False)
+    settings.set("chart.sidebar.open", False)
     settings.set(chart.ChartView.SESSION_KEY, {"indicators": [], "signal": None, "line": False, "symbol": "EX.DE"})
     w.win = app_module.MainWindow(ThemeManager(user_dir=tmp_path / "themes"), "graphite", settings)
     w.win.show()
