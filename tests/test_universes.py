@@ -57,3 +57,15 @@ def test_nasdaq100_from_the_nasdaq_api_and_a_complete_bundled_dow(monkeypatch):
     monkeypatch.setattr(universes, "_get", lambda url: json.dumps({"data": {"data": {"rows": rows}}}))
     assert INDICES["nasdaq100"].fetch() == ["AAPL", "BRK-B"]
     assert INDICES["dow30"].fetch() == universes.BUNDLED["dow30"] and len(universes.BUNDLED["dow30"]) == 30
+
+
+def test_members_tell_where_they_are_from(tmp_path, monkeypatch):
+    def offline():
+        raise OSError("offline")
+
+    patched(monkeypatch, lambda: ["AAPL"])
+    assert universes.index_members("dow30", tmp_path, now=0) == (["AAPL"], "new")
+    patched(monkeypatch, offline)
+    assert universes.index_members("dow30", tmp_path, now=1) == (["AAPL"], "new")
+    assert universes.index_members("dow30", tmp_path, now=REFRESH_SECONDS + 1) == (["AAPL"], "stale")
+    assert universes.index_members("dow30", tmp_path / "empty") == (universes.BUNDLED["dow30"], "bundled")

@@ -10,6 +10,8 @@ crumb). What its answers need before they can be compared:
   (``0Q16.L``) are left out, and of what remains one listing counts: :func:`one_each`. Where a company is at home
   can only be told with every country at hand, so it is kept for a week.
 * Prices and values are in the listing's currency, London's prices in pence but its market values in pounds.
+* Some companies' market value is missing (TCS, Continental, ...): it is worked out from the shares in their last
+  annual accounts, asked for one by one and kept for a week.
 * The lists have no change over a week and longer. :func:`add_period` works it out from daily closes, when asked.
 
 Yahoo tells the size and the category of ETFs listed in the US only, so there are no others. Coins come from CoinGecko,
@@ -119,6 +121,8 @@ ETF_BETS = ("Trading--Leveraged Equity", "Trading--Inverse Equity", "Trading--Le
 ETF_EXCHANGES = ("PCX", "NMS", "NGM", "BTS", "NYQ")
 
 SCREENER_URL = "https://query1.finance.yahoo.com/v1/finance/screener"
+SHARES_URL = "https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
+SHARES = "annualOrdinarySharesNumber"
 CLOSES_URL = "https://query1.finance.yahoo.com/v7/finance/spark?symbols={}&range=1y&interval=1d"
 COINS_URL = "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=250&page=1"
 COIN_CLOSES_URL = "https://api.binance.com/api/v3/klines?symbol={}&interval=1d&limit=370"
@@ -134,6 +138,8 @@ MOST = 600  #: tiles of a country
 PER_ETF_KIND = 100
 COINS = 100
 HOME_SHARE = 0.05  #: a listing outside the US with this share of the busiest one's trading is where a company is at home
+UNTRADED = 1e-6  #: a listing with less than this share of the company's value traded a day only stands for a foreign one
+WORTH_ASKING = 2e6  #: dollars traded on a usual day from which a missing market value is looked up
 WEEK = 7 * 24 * 3600
 STOPPED = 10 * 24 * 3600  #: a share without a price for this long is no longer traded
 SHARED_FOR = 600  #: seconds the Start page takes the kept map of the world for new
@@ -145,7 +151,7 @@ LABELS = {"2222.SR": "Aramco", "2330.TW": "TSMC", "005930.KS": "Samsung", "00066
           "601988.SS": "Bank of China", "3988.HK": "Bank of China", "601288.SS": "AgBank", "1288.HK": "AgBank", "7203.T": "Toyota",
           "8306.T": "MUFG", "9988.HK": "Alibaba", "2454.TW": "MediaTek", "2317.TW": "Foxconn", "6758.T": "Sony", "9984.T": "SoftBank",
           "6501.T": "Hitachi", "300750.SZ": "CATL", "600519.SS": "Moutai"}
-_LEGAL = {"the", "co", "company", "corp", "corporation", "inc", "ltd", "limited", "plc", "holding", "holdings", "group", "and", "kk"}
+_LEGAL = {"the", "co", "company", "corp", "corporation", "inc", "ltd", "limited", "plc", "holding", "holdings", "group", "and", "kk", "co.,ltd", "(publ)", "s.a"}
 
 
 @dataclass(frozen=True)
@@ -263,6 +269,18 @@ def _post(body: dict) -> dict:
     return answer.json()
 
 
+def _ask_shares(symbol: str) -> float | None:
+    """How many shares the company's last annual accounts tell of. The other seam."""
+    from yfinance.data import YfData
+
+    now = int(time.time())
+    answer = YfData().get(SHARES_URL + url_quote(symbol), timeout=TIMEOUT,
+                          params={"symbol": symbol, "type": SHARES, "period1": now - 900 * 86400, "period2": now})
+    answer.raise_for_status()
+    told = [v["reportedValue"]["raw"] for part in answer.json()["timeseries"]["result"] for v in part.get(SHARES) or [] if v]
+    return _number(told[-1]) if told else None
+
+
 def _twice(ask: Callable):
     """What ``ask`` returns, asked once more when it fails."""
     try:
@@ -322,8 +340,8 @@ def _label(symbol: str, name: str, country: str) -> str:
     ticker = symbol if country == "us" else symbol.rsplit(".", 1)[0]
     if not ticker[:1].isdigit():
         return ticker
-    words = [w for w in re.sub(r"[,.()&]", " ", name).split() if w.lower() not in _LEGAL]
-    return " ".join(words[:2]) or ticker
+    words = [w for w in (w.strip(",.()") for w in name.split()) if w and w.lower() not in _LEGAL]
+    return " ".join(words[:3 if words[1:2] in (["of"], ["&"]) else 2]).removesuffix(" &") or ticker
 
 
 def _tile(row: dict, group: str, country: str, rates: dict[str, float]) -> Tile | None:
@@ -334,7 +352,7 @@ def _tile(row: dict, group: str, country: str, rates: dict[str, float]) -> Tile 
     cap = _number(row.get("netAssets") if row.get("quoteType") == "ETF" else row.get("marketCap"))
     if not rate or not cap or cap <= 0 or not row.get("symbol"):
         return None
-    price, volume = _number(row.get("regularMarketPrice")), _number(row.get("regularMarketVolume"))
+    price, volume = _number(row.get("regularMarketPrice")), _number(row.get("regularMarketVolume")) or None  # 0: not told
     opened = _over(row.get("regularMarketOpen"), row.get("regularMarketPreviousClose"))
     name = " ".join(str(row.get("displayName") or row.get("longName") or row.get("shortName") or row["symbol"]).split())
     return Tile(row["symbol"], name, _label(row["symbol"], name, country), group, country, cap * rate, volume,
@@ -365,22 +383,55 @@ def _dollars(cache_dir: Path | None) -> tuple[dict[str, float], str]:
 class _Listing:
     tile: Tile
     company: str  #: the same for every listing of a company
+    board: str  #: Yahoo's id of it, nearly always the same for them all
     trading: float  #: dollars traded on a usual day
 
 
-def _listings(found: dict[tuple[str, str], list[dict]], rates: dict[str, float]) -> list[_Listing]:
+def _usual(row: dict, rates: dict[str, float]) -> float:
+    """Dollars traded on a usual day."""
+    currency, factor = split_subunit(str(row.get("currency") or ""))
+    volume = _number(row.get("averageDailyVolume3Month")) or _number(row.get("regularMarketVolume")) or 0
+    return volume * (_number(row.get("regularMarketPrice")) or 0) * factor * rates.get(currency, 0)
+
+
+def _foreign_line(row: dict) -> bool:
+    return bool(re.fullmatch(r"0\w{3}\.L", row.get("symbol") or ""))
+
+
+def _shares(found: dict[tuple[str, str], list[dict]], rates: dict[str, float], known: dict[str, float | None],
+            cache_dir: Path | None) -> dict[str, float | None]:
+    """The number of shares of the companies whose market value is missing: ``known`` and those it lacks, asked for now.
+    Not for preferred shares (in the US all such rows are) and depositary receipts: theirs is another number."""
+    asked = [r["symbol"] for (country, _), rows in found.items() if country != "us" for r in rows
+             if not _number(r.get("marketCap")) and r.get("longName") and not _foreign_line(r) and r["symbol"] not in known
+             and not re.search(r"\b[A-Z]?DRS?\b", str(r.get("shortName")))
+             and _usual(r, rates) >= WORTH_ASKING]
+    try:
+        new, _ = _all({s: lambda s=s: _twice(lambda: _ask_shares(s)) for s in asked})
+    except Exception as exc:
+        log.warning("heat map, numbers of shares: %s", exc)
+        return known
+    if new:
+        _write(cache_dir, "shares.json", stamp=time.time(), shares=known | new)
+    return known | new
+
+
+def _listings(found: dict[tuple[str, str], list[dict]], rates: dict[str, float], shares: dict[str, float | None]) -> list[_Listing]:
     """The rows of every ``(country, sector)`` without foreign lines and shares that are no longer traded."""
     newest = max((_number(r.get("regularMarketTime")) or 0 for rows in found.values() for r in rows), default=0)
-    out = []
-    for (country, sector), rows in found.items():
+    out, by_board, by_name = [], {}, {}
+    for (country, sector), rows in sorted(found.items()):
         for r in rows:
-            if re.fullmatch(r"0\w{3}\.L", r.get("symbol") or "") or (_number(r.get("regularMarketTime")) or 0) < newest - STOPPED:
+            if _foreign_line(r) or (_number(r.get("regularMarketTime")) or 0) < newest - STOPPED:
                 continue
+            if not _number(r.get("marketCap")) and shares.get(r["symbol"]):
+                r = {**r, "marketCap": shares[r["symbol"]] * (_number(r.get("regularMarketPrice")) or 0) * split_subunit(r["currency"])[1]}
             tile = _tile(r, sector, country, rates)
             if tile:
-                usual = _number(r.get("averageDailyVolume3Month"))
-                trading = tile.money / tile.volume * usual if tile.money and usual is not None else tile.money or 0.0
-                out.append(_Listing(tile, r.get("messageBoardId") or tile.name, trading))
+                name = str(r.get("longName") or tile.name).lower()
+                board = r.get("messageBoardId") or name
+                company = by_board.get(board) or by_name.get(name) or board
+                out.append(_Listing(tile, by_board.setdefault(board, by_name.setdefault(name, company)), board, _usual(r, rates)))
     return out
 
 
@@ -391,18 +442,18 @@ def one_each(listings: list[_Listing], homes: dict[str, str]) -> tuple[list[Tile
     by_company, tiles, found = defaultdict(list), [], {}
     for x in listings:
         by_company[x.company].append(x)
-    for company, its in by_company.items():
+    for its in by_company.values():
         its.sort(key=lambda x: -x.trading)
-        best = its[0]
-        if company in homes:
-            best = next((x for x in its if x.tile.country == homes[company]), None)
+        best, home = its[0], next((homes[x.board] for x in its if x.board in homes), None)
+        if home:
+            best = next((x for x in its if x.tile.country == home), None)
         else:
             abroad = next((x for x in its if x.tile.country != "us"), None)
             if abroad and abroad.trading >= HOME_SHARE * best.trading:
                 best = abroad
             if len({x.tile.country for x in its}) > 1:
-                found[company] = best.tile.country
-        if best:
+                found |= {x.board: best.tile.country for x in its}
+        if best and best.trading >= UNTRADED * best.tile.cap:
             tiles.append(best.tile)
     return sorted(tiles, key=lambda t: -t.cap), found
 
@@ -417,11 +468,13 @@ def _load_stocks(show: str, sector: str, cache_dir: Path | None, progress: Progr
     size = WORLD_PAGE if what == "world" and homes and not sector else PAGE
     rates, note = _dollars(cache_dir)
     members, source = universes.index_members(key, (cache_dir or os_cache_dir()) / "symbols") if what == "index" else ([], "")
+    counted = _read(cache_dir, "shares.json")
+    shares = counted["shares"] if time.time() - counted.get("stamp", 0) < WEEK else {}
     caption = ""
 
     def pick(found: dict) -> tuple[list[Tile], dict[str, str]]:
         nonlocal caption
-        listings = _listings(found, rates)
+        listings = _listings(found, rates, shares)
         if what == "index":
             return one_each([x for x in listings if x.tile.symbol in members], {})
         tiles, learnt = one_each(listings, homes)
@@ -447,6 +500,7 @@ def _load_stocks(show: str, sector: str, cache_dir: Path | None, progress: Progr
     found, failed = _all({(c, s): lambda c=c, s=s: screen("EQUITY", [_any("region", [c]), _any("exchange", EXCHANGES[c]),
                                                                      _any("sector", [_SECTOR_NAMES[s]])], size) for c, s in pairs},
                          step if progress else None)
+    shares = _shares(found, rates, shares, cache_dir)
     tiles, learnt = pick(found)
     if learn and len(failed) <= len(pairs) // 20:
         _write(cache_dir, "homes.json", stamp=time.time(), homes=learnt)
@@ -463,8 +517,8 @@ def _load_stocks(show: str, sector: str, cache_dir: Path | None, progress: Progr
         notes.append(f"Yahoo Finance did not answer for {_listed([f'{SECTORS[s]} in {COUNTRIES[c]}' for c, s in missing])}"
                      f"{': those figures are older' if old else ''}.")
     elif members and not sector:
-        there = {r.get("symbol") for rows in found.values() for r in rows}
-        gone = [m for m in members if m not in there]
+        valued = {x.tile.symbol for x in _listings(found, rates, shares)}
+        gone = [m for m in members if m not in valued]
         if gone:
             notes.append(f"Without figures: {_listed(gone)}.")
     if not tiles:
@@ -604,9 +658,9 @@ def _yahoo_changes(symbols: list[str]) -> dict[str, dict]:
         try:
             series = r["response"][0]
             meta, zone = series["meta"], ZoneInfo(series["meta"].get("exchangeTimezoneName") or "UTC")
-            closes = [(datetime.fromtimestamp(t, zone).date(), float(c)) for t, c in
-                      zip(series["timestamp"], series["indicators"]["quote"][0]["close"]) if _number(c)]
-            out[r["symbol"]] = period_changes(closes, _number(meta.get("regularMarketPrice")), _number(meta.get("chartPreviousClose")))
+            price, stamps, known = _number(meta.get("regularMarketPrice")), series["timestamp"], series["indicators"]["quote"][0]["close"]
+            closes = [(datetime.fromtimestamp(t, zone).date(), float(c)) for t, c in zip(stamps, [*known[:-1], price]) if _number(c)]  # a running day has no close yet
+            out[r["symbol"]] = period_changes(closes, price, _number(meta.get("chartPreviousClose")))
         except (KeyError, IndexError, TypeError, ValueError, OSError) as exc:  # a symbol without a history
             log.info("heat map: no history of %s: %r", r.get("symbol"), exc)
     return out
