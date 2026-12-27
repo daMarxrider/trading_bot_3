@@ -134,4 +134,17 @@ class MarketsTest {
         val noon = Day(2026, 12, 21).epochDay * 24 * hour + 12 * hour
         assertEquals(emptyList(), comingUp(listOf(EconEvent(noon - 1, "Past")), mapOf(results("A", Day(2027, 2, 1)), results("B", Day(2026, 12, 1))), noon, write))
     }
+
+    @Test
+    fun uprightEveryMarketIsOnItsTabsMapAndTheMapFitsTheWidth() {
+        assertEquals(PLACES.map { it.symbol }.toSet(), AMERICA.labels!! + EUROPE_ASIA.labels!!)
+        for (region in listOf(AMERICA, EUROPE_ASIA)) {
+            for (p in PLACES.filter { it.symbol in region.labels!! }) {
+                assertTrue(p.lon in region.west..region.east && p.lat in region.south..region.north, p.name)
+            }
+            val (scale, left, height) = region.fit(330.0)
+            assertTrue(left >= 0 && left + (region.east - region.west) * scale <= 330.001)
+            assertTrue(height <= 200)
+        }
+    }
 }

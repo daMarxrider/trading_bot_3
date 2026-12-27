@@ -57,11 +57,12 @@ from tradebot.backtest.engine import bps
 from tradebot.backtest.metrics import fmt
 from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
-from tradebot.config import Settings, load_config, save_config_value, watchlists
+from tradebot.config import Settings, load_config, save_config_value, watchlist, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.names import NAMES
 from tradebot.portfolio import CASH, KINDS
 from tradebot.gui import dialogs
+from tradebot.gui.performance_figures import PerformancePanel, PriceNotes
 from tradebot.gui.wallets import WalletsView
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.glossary import AGGREGATES, METHODS, OBJECTIVES, STRATEGIES, explain
@@ -675,12 +676,9 @@ class _Legend(QWidget):
     """The performance chart's legend (#310): a colour swatch and a row per line. The benchmark is a
     symbol row, ticker over name; the portfolio's own line has no name to show."""
 
-    WIDTH = 210
-
     def __init__(self, themes: ThemeManager):
         super().__init__()
         self.themes = themes
-        self.setFixedWidth(self.WIDTH)
         self.rows = QVBoxLayout(self)
         self.rows.setContentsMargins(0, 0, 0, 0)
         self.rows.setSpacing(2)
@@ -750,9 +748,11 @@ class PortfolioView(QWidget):
     status = pyqtSignal(str)
     loaded = pyqtSignal(list)
 
-    def __init__(self, engine, themes: ThemeManager, journal_factory=None, settings: Settings | None = None):
+    def __init__(self, engine, themes: ThemeManager, journal_factory=None, settings: Settings | None = None,
+                 symbol_search=None):
         super().__init__()
         self.engine, self.themes = engine, themes
+        self._symbol_search = symbol_search or SymbolSearch(watchlist)
         self._settings = settings  # where the performance plot keeps its auto-fit and log toggles
         self._journal_factory = journal_factory
         self._pf = None  # the last loaded PortfolioSummary, input of the analytics (#169)
@@ -873,6 +873,8 @@ class PortfolioView(QWidget):
         self.benchmark_hint = self.benchmark.toolTip()
         self.benchmark.textChanged.connect(self._benchmark_tip)
         name_feed().changed.connect(self._benchmark_tip)
+        self.benchmark_symbols = SymbolCompleter(self.benchmark, self._symbol_search)
+        self.benchmark_symbols.chosen.connect(self._benchmark_chosen)
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.targets.setText(str(setup.get("targets") or ""))
@@ -903,7 +905,6 @@ class PortfolioView(QWidget):
         row.addWidget(self.analyze_btn)
         self.perf_summary = QLabel("Load the portfolio, then Analyze: needs the journal for the history.")
         self.perf_summary.setWordWrap(True)
-        self.perf_summary.setTextFormat(Qt.TextFormat.RichText)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.setMinimumHeight(180)
         self.perf_fit = PlotAutoFit(self.perf_plot, self._settings, "portfolio.autofit", self.themes.touch,
@@ -912,6 +913,8 @@ class PortfolioView(QWidget):
         style_plot(self.perf_plot, self.themes.current)
         self.themes.changed.connect(lambda t: style_plot(self.perf_plot, t))
         self.perf_legend = _Legend(self.themes)  # a row per line: the ticker, the name beneath (#310)
+        self.perf_figures = PerformancePanel(self.themes, self.perf_legend)
+        self.perf_notes = PriceNotes()
         self.corr_model, self.risk_model, self.reb_model = DataFrameModel(), DataFrameModel(formats={
             "weight": pct, "volatility": pct, "risk_share": pct}), DataFrameModel(formats={
             "value": lambda v: f"{v:,.2f}", "weight": pct, "target": pct, "trade_value": lambda v: f"{v:+,.2f}",
@@ -921,8 +924,9 @@ class PortfolioView(QWidget):
         pl.addWidget(self.perf_summary)
         plot_row = QHBoxLayout()
         plot_row.addWidget(self.perf_plot, 1)
-        plot_row.addWidget(self.perf_legend)
+        plot_row.addWidget(self.perf_figures)
         pl.addLayout(plot_row, 1)
+        pl.addWidget(self.perf_notes)
         self.analytics = QTabWidget()
         self.analytics.addTab(perf, "Performance")
         for title, model in (("Correlation", self.corr_model), ("Risk", self.risk_model),
@@ -943,6 +947,12 @@ class PortfolioView(QWidget):
                                   else self.benchmark_hint)
         if symbol:
             request_names([symbol])
+
+    def _benchmark_chosen(self, _symbol: str):
+        """Picked from the search: kept, and compared with at once when an analysis is shown."""
+        self._save_setup("benchmark", self.benchmark)
+        if self._pf is not None and self._last_analysis is not None:
+            self.analyze(reuse=True)
 
     def analyze(self, *, reuse: bool = False):
         """``reuse`` keeps what the last analysis of this portfolio and these brokers read."""
@@ -1037,25 +1047,16 @@ class PortfolioView(QWidget):
                     drawn.append(ser.astype(float) * scale)
             self.perf_fit.set_data(*on_common_x(drawn))
             self.perf_legend.set_entries(entries, self.benchmark.text().strip())
-            text = (f"Value {s['value']:,.2f}, paid in {s['invested']:,.2f}, "
-                    f"profit {s['profit']:,.2f}. Time-weighted {pct(s['twr'])}, money-weighted "
-                    f"{pct(s['mwr'])} (annualised {pct(s['mwr_annual'])}), benchmark "
-                    f"{pct(s['benchmark'])}, vs benchmark {pct(s['excess'])}.")
-            if s.get("cash") is not None:
-                text += f"<br>Cash {s['cash']:,.2f} is part of the value; paid in counts deposits less withdrawals."
-            if s.get("shadow") is not None:
-                text += "<br>" + _shadow_line(s, bench_name, t)
-            from html import escape
-
             from tradebot.portfolio_quality import notes_for
 
-            notes = notes_for(s, out.get("price_notes", {}), out.get("quality", []))
-            if notes:  # muted, so a data problem is seen but doesn't shout (#309)
-                shown = notes[:5] + ([f"and {len(notes) - 5} more: tradebot portfolio-analytics lists them"]
-                                     if len(notes) > 5 else [])
-                text += f'<br><span style="color:{t.muted}">' + "<br>".join(escape(n) for n in shown) + "</span>"
-            self.perf_summary.setText(text)
+            period = self.perf_period.currentText()
+            self.perf_figures.show_summary(s, "all" if self.perf_period.currentData() == "all" else period, bench_name)
+            self.perf_notes.set_notes(notes_for(s, out.get("price_notes", {}), out.get("quality", [])))
+            self.perf_summary.hide()
         else:
+            self.perf_figures.show_summary(None)
+            self.perf_notes.set_notes([])
+            self.perf_summary.show()
             self.perf_summary.setText("No journal fills with price data: the history needs orders recorded in the journal.")
         corr, risk, reb = out["correlation"], out["risk"], out["rebalance"]
         self.corr_model.set_frame(corr.round(2).reset_index(names="symbol") if corr is not None else pd.DataFrame())
@@ -1260,26 +1261,6 @@ def _heat_cell(table: pd.DataFrame, point) -> str:
         return ""
     when = html.escape(f"{table.columns[j]} {table.index[i]}")
     return f"<b>{when}</b><br>{up_down_mark(v)} {v * 100:+.1f} %"
-
-
-def _shadow_line(s: dict, bench: str, t) -> str:
-    """"The same money in SPY: 12,300.00 (money-weighted +8.1 % a year). You are ▲ 450.00 (+2.3
-    points a year) ahead." with the gap in the theme's up or down colour (#276)."""
-    import html
-
-    annual = s.get("shadow_mwr_annual")
-    rate = (f"money-weighted {pct(annual)} a year" if annual is not None
-            else f"money-weighted {pct(s.get('shadow_mwr'))}")
-    head = f"The same money in {html.escape(bench)}: {s['shadow']:,.2f} ({rate})."
-    ahead, pp = s.get("ahead"), s.get("ahead_pp")
-    if ahead is None or abs(ahead) < 0.005:
-        return head + " You are level with it."
-    unit = " points a year" if s.get("mwr_annual") is not None and annual is not None else " points"
-    gap = f"{up_down_mark(ahead)} {abs(ahead):,.2f}"
-    if pp is not None:
-        gap += f" ({pp * 100:+.1f}{unit})"
-    colour, where = (t.up, "ahead") if ahead > 0 else (t.down, "behind")
-    return f"{head} You are <span style='color:{colour}'>{gap}</span> {where}."
 
 
 def _earnings_default() -> int:

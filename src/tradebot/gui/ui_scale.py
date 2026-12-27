@@ -2,7 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 """The interface size: ``ui_scale`` in the config file, a percentage of the size the desktop
 reports, applied before the QApplication exists (Qt reads its scale factors once, at startup, so
-a change applies after a restart).
+so Settings' Apply button restarts the app).
 
 Until the user picks a size in Settings the app takes the desktop's own scale as it is: nothing
 is guessed from the monitor. A percentage (``"125"``, ``"90"``, …) multiplies the desktop's
@@ -26,6 +26,25 @@ STEP = 5
 #: Qt's scale settings: set by the user, they win
 QT_VARIABLES = ("QT_SCALE_FACTOR", "QT_SCREEN_SCALE_FACTORS", "QT_USE_PHYSICAL_DPI",
                 "QT_ENABLE_HIGHDPI_SCALING")
+
+#: what :func:`apply` replaced: variable -> its value before, None when it wasn't set
+_replaced: dict[str, str | None] = {}
+
+
+def _set(environ: MutableMapping[str, str], name: str, value: str) -> None:
+    _replaced.setdefault(name, environ.get(name))
+    environ[name] = value
+
+
+def undo(environ: MutableMapping[str, str] = os.environ) -> None:
+    """Take back what :func:`apply` set. A restarted app inherits the environment and would take
+    the old size for the user's own Qt setting, which wins."""
+    for name, before in _replaced.items():
+        if before is None:
+            environ.pop(name, None)
+        else:
+            environ[name] = before
+    _replaced.clear()
 
 
 def percent(config: dict) -> int:
@@ -55,7 +74,7 @@ def apply(config: dict, environ: MutableMapping[str, str] = os.environ,
     size = percent(config)
     if size == SYSTEM:
         return None
-    environ["QT_SCALE_FACTOR"] = f"{size / 100:g}"
+    _set(environ, "QT_SCALE_FACTOR", f"{size / 100:g}")
     return f"QT_SCALE_FACTOR={environ['QT_SCALE_FACTOR']}" + _via_xwayland(environ, platform)
 
 
@@ -69,5 +88,5 @@ def _via_xwayland(environ: MutableMapping[str, str], platform: str) -> str:
     if not (platform.startswith("linux") and native_wayland
             and environ.get("WAYLAND_DISPLAY") and environ.get("DISPLAY")):
         return ""
-    environ["QT_QPA_PLATFORM"] = "xcb"
+    _set(environ, "QT_QPA_PLATFORM", "xcb")
     return ", QT_QPA_PLATFORM=xcb"

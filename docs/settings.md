@@ -1,7 +1,7 @@
 # Settings
 
 **Settings** (bottom of the left navigation) opens a page with the categories on the left. Changes are saved to
-`config.toml` right away; only the lines you change are rewritten, your comments and other settings stay, a missing
+`config.toml` right away (the interface size with its Apply button); only the lines you change are rewritten, your comments and other settings stay, a missing
 file is created, and an empty field removes its line.
 
 ## Appearance
@@ -17,6 +17,9 @@ file is created, and an empty field removes its line.
   (`theme = "graphite"` in the config).
 * **Opening**: which page tradebot opens with: [Start](start.md) (the default), the chart, or the page that was open
   last (`start_page = "start"`, `"chart"` or `"last"`).
+* **Interface size**: makes everything in tradebot larger or smaller than the size your desktop reports (100 %), from
+  50 to 300 % (`ui_scale = "125"`). **Apply** saves it and restarts tradebot, as the size is only read at startup; it
+  asks first when bots are running.
 * **GPU rendering (experimental)**: draws the chart through OpenGL for smoother panning (`gpu_rendering = true`). Off
   by default, applies after a restart. Without OpenGL (no driver, a VM, a remote desktop) the chart uses the normal
   renderer and the status bar says so.

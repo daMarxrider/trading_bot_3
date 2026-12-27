@@ -147,11 +147,21 @@ class StartState(private val client: StartClient, private val store: KeyValueSto
 }
 
 /** What part of the world the map shows, in degrees, and whose labels (null: all). */
-private class Region(val west: Double, val east: Double, val north: Double, val south: Double, val labels: Set<String>?)
+internal class Region(val west: Double, val east: Double, val north: Double, val south: Double, val labels: Set<String>?) {
+    /** Where the map lies in [width]: pixels per degree, the left edge and the height. As wide as fits; a region taller
+     *  than [TALLEST] of the width is narrower and centred, so the list under it stays in place when the tab changes. */
+    fun fit(width: Double): Triple<Double, Double, Double> {
+        val scale = minOf(width / (east - west), TALLEST * width / (north - south))
+        return Triple(scale, (width - (east - west) * scale) / 2, (north - south) * scale)
+    }
+}
 
-private val WORLD = Region(-170.0, 188.0, 78.0, -48.0, null)
-private val AMERICA = Region(-172.0, -24.0, 62.0, -9.0, setOf("^GSPTSE", "^GSPC", "^BVSP"))
-private val EUROPE_ASIA = Region(-20.0, 150.0, 70.0, -12.0, setOf("^GDAXI", "^NSEI", "^N225"))
+private const val TALLEST = 0.59
+
+internal val WORLD = Region(-170.0, 188.0, 78.0, -48.0, null)
+// upright (#440): whole continents, with every market of the tab
+internal val AMERICA = Region(-170.0, -30.0, 72.0, -56.0, AMERICAS)
+internal val EUROPE_ASIA = Region(-20.0, 180.0, 72.0, -46.0, PLACES.map { it.symbol }.toSet() - AMERICAS)
 private val TABS = listOf("Europe, Asia", "Americas", "Coins", "Gold, oil, rates")
 
 /**
@@ -338,20 +348,20 @@ private fun WorldMap(region: Region, places: List<Pair<Place, MarketQuote>>, now
     Layout(
         content = { shown.forEach { (place, q) -> MapLabel(place, q, now) { onOpen(q.charted) } } },
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).drawBehind {
-            val scale = size.width / (region.east - region.west).toFloat()
+            val (scale, left) = region.fit(size.width.toDouble())
             for ((lon, lat) in LAND_DOTS) {
                 if (lon < region.west || lon > region.east || lat > region.north || lat < region.south) continue
-                drawCircle(dot, scale * LAND_STEP.toFloat() * 0.27f, Offset(((lon - region.west) * scale).toFloat(), ((region.north - lat) * scale).toFloat()))
+                drawCircle(dot, (scale * LAND_STEP * 0.27).toFloat(), Offset((left + (lon - region.west) * scale).toFloat(), ((region.north - lat) * scale).toFloat()))
             }
         },
     ) { measurables, constraints ->
         val width = constraints.maxWidth
-        val scale = width / (region.east - region.west)
-        val height = ((region.north - region.south) * scale).toInt()
+        val (scale, left, tall) = region.fit(width.toDouble())
+        val height = tall.toInt()
         val labels = measurables.map { it.measure(Constraints(maxWidth = width)) }
         val boxes = labels.mapIndexed { i, l ->
             val place = shown[i].first
-            Box(((place.lon - region.west) * scale - l.width / 2).toFloat(), ((region.north - place.lat) * scale - l.height / 2).toFloat(), l.width.toFloat(), l.height.toFloat())
+            Box((left + (place.lon - region.west) * scale - l.width / 2).toFloat(), ((region.north - place.lat) * scale - l.height / 2).toFloat(), l.width.toFloat(), l.height.toFloat())
         }
         val at = spread(boxes, width.toFloat(), height.toFloat(), 2.dp.toPx())
         layout(width, height) { labels.forEachIndexed { i, l -> l.place(at[i].x.toInt(), at[i].y.toInt()) } }

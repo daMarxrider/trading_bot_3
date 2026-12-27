@@ -144,3 +144,32 @@ def test_the_macos_disk_image_is_not_taken_for_the_archive():
     data = {"tag_name": "v2.30.0", "assets": [{"name": n, "browser_download_url": base + n} for n in names]}
     release = updater.parse_release(data, "macos-arm64")
     assert release.asset_name == names[2] and release.checksum_url == base + names[3]
+
+
+def test_a_restart_runs_the_same_command_again(monkeypatch):
+    ran = []
+    monkeypatch.setattr(updater.os, "execv", lambda exe, args: ran.append((exe, args)))
+    monkeypatch.setattr(updater.sys, "platform", "linux")
+    monkeypatch.setattr(updater.sys, "executable", "/opt/tradebot/tradebot")
+    monkeypatch.setattr(updater.sys, "orig_argv", ["python", "/venv/bin/tradebot", "gui"])
+    monkeypatch.setattr(updater.sys, "argv", ["tradebot", "gui"])
+    monkeypatch.delattr(updater.sys, "frozen", raising=False)
+    updater.restart()  # from source: the interpreter, then the script and its arguments
+    assert ran.pop() == ("/opt/tradebot/tradebot", ["/opt/tradebot/tradebot", "/venv/bin/tradebot", "gui"])
+    monkeypatch.setattr(updater.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updater, "install_dir", lambda: updater.Path("/opt/tradebot"))
+    updater.restart()  # the binary: itself and its arguments
+    exe = str(updater.Path("/opt/tradebot") / "tradebot")
+    assert ran.pop() == (exe, [exe, "gui"])
+
+
+def test_a_restart_on_windows_starts_a_new_process(monkeypatch):
+    ran = []
+    monkeypatch.setattr(updater.subprocess, "Popen", ran.append)
+    monkeypatch.setattr(updater.sys, "platform", "win32")
+    monkeypatch.setattr(updater.sys, "executable", r"C:\Program Files\py\python.exe")
+    monkeypatch.setattr(updater.sys, "orig_argv", ["python", "tradebot", "gui"])
+    monkeypatch.delattr(updater.sys, "frozen", raising=False)
+    with pytest.raises(SystemExit):
+        updater.restart()
+    assert ran == [[r"C:\Program Files\py\python.exe", "tradebot", "gui"]]
