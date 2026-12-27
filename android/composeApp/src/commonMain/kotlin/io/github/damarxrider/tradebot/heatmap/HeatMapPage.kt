@@ -389,7 +389,7 @@ private fun ListHead(state: HeatState, onOpenChart: (String) -> Unit, onOpenComp
             val line = BorderStroke(1.dp, colors.onAccentContainer.copy(alpha = 0.6f))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ onOpenChart(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp), colors = ink, border = line) { Text("Chart", maxLines = 1) }
-                OutlinedButton({ onOpenCompany(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp), colors = ink, border = line) { Text("Company page", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                OutlinedButton({ onOpenCompany(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp), colors = ink, border = line) { Text("Company", maxLines = 1) }
             }
         }
     }
