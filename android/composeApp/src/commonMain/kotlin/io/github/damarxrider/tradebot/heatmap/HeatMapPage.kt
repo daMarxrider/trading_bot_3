@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.heatmap
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -77,10 +80,10 @@ import io.github.damarxrider.tradebot.ui.TbIcons
 import io.github.damarxrider.tradebot.ui.Tip
 import io.github.damarxrider.tradebot.ui.Triangle
 import io.github.damarxrider.tradebot.ui.keepSheetInPlace
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.time.Duration.Companion.minutes
+import kotlinx.coroutines.delay
 
 private val GAP = 2.dp
 private const val LARGEST = 24f // a field's name, in sp
@@ -317,16 +320,17 @@ private fun Heading(state: HeatState) {
     val type = LocalTradebotType.current
     val open = state.open
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            if (open == null) state.view.kind.label else groups(state.view.kind)[open] ?: "Other", Modifier.weight(1f, fill = false).semantics { heading() },
-            color = colors.titleInk, style = type.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        Figure(mean(state.tiles(), state::figure), state.view.colour, type.figure, ink = colors.muted)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            if (open != null) TextButton({ state.openGroup(null) }) {
-                Text(allOf(state.view.kind), color = colors.accent, style = type.tab, maxLines = 1)
-                Icon(TbIcons.ChevronRight, contentDescription = null, Modifier.size(18.dp), tint = colors.accent)
-            }
+        // with large text the change goes below the name, so that neither the name nor the way back is cut off
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (open == null) state.view.kind.label else groups(state.view.kind)[open] ?: "Other", Modifier.semantics { heading() },
+                color = colors.titleInk, style = type.title.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Figure(mean(state.tiles(), state::figure), state.view.colour, type.figure, ink = colors.muted)
+        }
+        if (open != null) TextButton({ state.openGroup(null) }) {
+            Text(allOf(state.view.kind), color = colors.accent, style = type.tab, maxLines = 1)
+            Icon(TbIcons.ChevronRight, contentDescription = null, Modifier.size(18.dp), tint = colors.accent)
         }
     }
 }
@@ -375,14 +379,17 @@ private fun ListHead(state: HeatState, onOpenChart: (String) -> Unit, onOpenComp
             }
         }
         val marked = state.tiles().firstOrNull { it.symbol == state.marked } ?: return@Column
-        Column(Modifier.fillMaxWidth().background(colors.accentContainer).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().background(colors.accentContainer).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(marked.name, Modifier.weight(1f), color = colors.onAccentContainer, style = type.body.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Figure(state.figure(marked), state.view.colour, type.figure, ink = colors.onAccentContainer)
             }
+            // the default ink and line are made for the page's ground, and are too faint on this one
+            val ink = ButtonDefaults.outlinedButtonColors(contentColor = colors.onAccentContainer)
+            val line = BorderStroke(1.dp, colors.onAccentContainer.copy(alpha = 0.6f))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton({ onOpenChart(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Chart", maxLines = 1) }
-                OutlinedButton({ onOpenCompany(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp)) { Text("Company page", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                OutlinedButton({ onOpenChart(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp), colors = ink, border = line) { Text("Chart", maxLines = 1) }
+                OutlinedButton({ onOpenCompany(marked.symbol) }, Modifier.weight(1f).heightIn(min = 48.dp), colors = ink, border = line) { Text("Company page", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
     }
