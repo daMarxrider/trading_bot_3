@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
+import io.github.damarxrider.tradebot.ui.settleStop
 import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatPrice
 import io.github.damarxrider.tradebot.ui.formatPriceCompact

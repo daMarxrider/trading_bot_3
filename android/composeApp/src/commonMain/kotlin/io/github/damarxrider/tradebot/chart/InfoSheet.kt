@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.github.damarxrider.tradebot.chart
 
-import io.github.damarxrider.tradebot.theme.Edge
-import io.github.damarxrider.tradebot.theme.panel
 import io.github.damarxrider.tradebot.data.FundamentalsClient
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,25 +14,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -61,18 +47,15 @@ import io.github.damarxrider.tradebot.symbols.WatchlistPanel
 import io.github.damarxrider.tradebot.theme.LocalTradebotColors
 import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import io.github.damarxrider.tradebot.ui.FixedTabs
+import io.github.damarxrider.tradebot.ui.PullSheet
 import io.github.damarxrider.tradebot.ui.formatAmount
 import io.github.damarxrider.tradebot.ui.formatFixed
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.roundToInt
 import io.github.damarxrider.tradebot.ui.Tip
 
 private const val BOOK_REFRESH_MS = 3_000L
 private const val BOOK_LEVELS = 20
-private const val FLING_VELOCITY = 1_200f
 
 enum class InfoTab(val label: String, val tip: String) {
     Watchlist("Watchlist", "Your watchlists with live prices. Tap a row to chart it."),
@@ -83,13 +66,6 @@ enum class InfoTab(val label: String, val tip: String) {
 
 /** Where the sheet rests: [peek] (handle and tabs), half the page, or nearly all of it. */
 internal fun sheetStops(peek: Float, max: Float): List<Float> = listOf(peek, max * 0.55f, max * 0.92f).map { it.coerceAtLeast(peek) }
-
-/** The stop a drag released at [height] with [velocity] (px/s, positive = down) settles on. */
-internal fun settleStop(height: Float, velocity: Float, stops: List<Float>): Float = when {
-    velocity < -FLING_VELOCITY -> stops.firstOrNull { it > height + 1 } ?: stops.last()
-    velocity > FLING_VELOCITY -> stops.lastOrNull { it < height - 1 } ?: stops.first()
-    else -> stops.minBy { abs(it - height) }
-}
 
 /**
  * Mockup "chart" C: the desktop's info sidebar as a peeking bottom sheet with Watchlist, Depth, News and Info tabs.
@@ -106,58 +82,23 @@ fun InfoSheet(
     onOpenNews: (NewsItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalTradebotColors.current
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val stops = with(density) { sheetStops(peek.toPx(), maxHeight.toPx()) }
-    var height by remember { mutableFloatStateOf(stops.first()) }
+    val stops = with(LocalDensity.current) { sheetStops(peek.toPx(), maxHeight.toPx()) }
     var tab by rememberSaveable { mutableIntStateOf(InfoTab.Watchlist.ordinal) }
-    val peekPx = stops.first()
-    val open by remember(peekPx) { derivedStateOf { height > peekPx + 1 } } // flips twice per drag, not every frame
-
-    fun settle(target: Float, velocity: Float = 0f) {
-        scope.launch { animate(height, target, velocity, spring(stiffness = 500f)) { v, _ -> height = v } }
-    }
-
-    val drag = rememberDraggableState { delta -> height = (height - delta).coerceIn(stops.first(), stops.last()) }
-    val shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    Column(
-        modifier.fillMaxWidth()
-            .layout { measurable, constraints ->
-                val h = height.roundToInt().coerceAtMost(constraints.maxHeight)
-                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                layout(placeable.width, h) { placeable.place(0, 0) }
-            }
-            .shadow(8.dp, shape)
-            .clip(shape)
-            .panel(28.dp, setOf(Edge.Bottom)),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().draggable(
-                drag,
-                Orientation.Vertical,
-                onDragStopped = { velocity -> settle(settleStop(height, velocity, stops), -velocity) },
-            ),
-        ) {
-            Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(colors.outline))
-            }
-            FixedTabs(InfoTab.entries.map { it.label }, tab, onSelect = {
-                tab = it
-                if (!open) settle(stops[1])
-            }, tips = InfoTab.entries.map { it.tip })
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (InfoTab.entries[tab]) {
-                InfoTab.Watchlist -> WatchlistPanel(state)
-                InfoTab.Depth -> DepthPanel(state, active = open)
-                InfoTab.News -> SymbolNews(
-                    state.symbol.symbol,
-                    changeSince = remember(state) { state.priceChangeSince() },
-                    onOpenItem = onOpenNews,
-                )
-                InfoTab.Info -> InfoPanel(state.symbol.symbol, fundamentals, active = open, onOpenCompany)
-            }
+    PullSheet(stops, modifier, head = { open, pullUp ->
+        FixedTabs(InfoTab.entries.map { it.label }, tab, onSelect = {
+            tab = it
+            if (!open) pullUp()
+        }, tips = InfoTab.entries.map { it.tip })
+    }) { open ->
+        when (InfoTab.entries[tab]) {
+            InfoTab.Watchlist -> WatchlistPanel(state)
+            InfoTab.Depth -> DepthPanel(state, active = open)
+            InfoTab.News -> SymbolNews(
+                state.symbol.symbol,
+                changeSince = remember(state) { state.priceChangeSince() },
+                onOpenItem = onOpenNews,
+            )
+            InfoTab.Info -> InfoPanel(state.symbol.symbol, fundamentals, active = open, onOpenCompany)
         }
     }
 }
