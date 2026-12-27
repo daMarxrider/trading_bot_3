@@ -79,6 +79,7 @@ class SettingsDialog(QDialog):
     message = pyqtSignal(str)  #: e.g. a setting that couldn't be saved, for the status bar
     cache_changed = pyqtSignal()  #: the cache was switched on/off, resized or cleared
     update_check_requested = pyqtSignal()  #: "Check now" on the Updates page (#302)
+    restart_requested = pyqtSignal()  #: Apply on the interface size, which Qt only reads at startup
     synced = pyqtSignal()  #: a phone synced the journal or broker files (#336)
 
     def __init__(self, themes: ThemeManager, theme_key: str, parent=None, embedded: bool = False,
@@ -217,8 +218,8 @@ class SettingsDialog(QDialog):
         size_row.addRow("Interface size", self._ui_scale_box())
         lay.addLayout(size_row)
         lay.addWidget(QLabel("100 % is the size your desktop reports. Change it here to make "
-                             "tradebot larger or smaller without touching other apps. Applies "
-                             "after a restart.", objectName="Muted", wordWrap=True))
+                             "tradebot larger or smaller without touching other apps. Apply "
+                             "restarts tradebot.", objectName="Muted", wordWrap=True))
         self.gpu_box = QCheckBox("GPU rendering (experimental)")
         self.gpu_box.setChecked(bool(load_config().get("gpu_rendering", False)))
         self.gpu_box.toggled.connect(self._save_gpu_rendering)
@@ -228,22 +229,29 @@ class SettingsDialog(QDialog):
                              objectName="Muted", wordWrap=True))
         return box
 
-    def _ui_scale_box(self) -> QSpinBox:
+    def _ui_scale_box(self) -> QHBoxLayout:
         from tradebot.gui import ui_scale
 
         box = self.ui_scale_box = QSpinBox(minimum=ui_scale.LIMITS[0], maximum=ui_scale.LIMITS[1],
                                            singleStep=ui_scale.STEP, suffix=" %")
-        box.setValue(ui_scale.percent(load_config()))
-        box.valueChanged.connect(self._save_ui_scale)
-        return box
+        saved = ui_scale.percent(load_config())
+        box.setValue(saved)
+        self.ui_scale_apply = QPushButton("Apply", enabled=False)
+        self.ui_scale_apply.clicked.connect(self._apply_ui_scale)
+        box.valueChanged.connect(lambda value: self.ui_scale_apply.setEnabled(value != saved))
+        row = QHBoxLayout()
+        row.addWidget(box)
+        row.addWidget(self.ui_scale_apply)
+        row.addStretch()
+        return row
 
-    def _save_ui_scale(self, value: int):
+    def _apply_ui_scale(self):
         from tradebot.gui import ui_scale
 
+        value = self.ui_scale_box.value()
         stored = "system" if value == ui_scale.SYSTEM else str(value)
         if save_config_value(ui_scale.CONFIG_KEY, stored):
-            size = "the desktop's size" if value == ui_scale.SYSTEM else f"{value} %"
-            self.message.emit(f"Interface size {size}: restart tradebot to apply")
+            self.restart_requested.emit()
         else:
             self.message.emit(f"Interface size not saved: couldn't write {config_path()}")
 

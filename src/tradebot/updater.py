@@ -19,6 +19,7 @@ import logging
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -191,6 +192,13 @@ def swap(stage_dir: Path, current: Path, old: Path, running: str = __version__) 
 
 
 def restart() -> None:
-    """Start the program again in place of this process (after :func:`apply_pending`)."""
-    exe = str(install_dir() / Path(sys.executable).name)
-    os.execv(exe, [exe, *sys.argv[1:]])
+    """Start the program again in place of this process, with the same arguments."""
+    if getattr(sys, "frozen", False):
+        exe = str(install_dir() / Path(sys.executable).name)  # by path: an update may have replaced it
+        command = [exe, *sys.argv[1:]]
+    else:
+        command = [sys.executable, *sys.orig_argv[1:]]
+    if sys.platform == "win32":  # execv there starts a second process and doesn't quote spaces
+        subprocess.Popen(command)
+        sys.exit(0)
+    os.execv(command[0], command)

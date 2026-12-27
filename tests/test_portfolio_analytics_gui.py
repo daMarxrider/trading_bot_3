@@ -99,6 +99,19 @@ def test_analyze_shows_the_shadow_and_the_value_view_and_period_rerun(view):
     assert first >= pd.Timestamp("2025-01-30", tz="UTC")
 
 
+def test_a_benchmark_picked_from_the_search_is_kept_and_compared_with(view, tmp_path, monkeypatch):
+    from tradebot.config import load_config
+
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    view.benchmark_symbols._chosen("BTC/USDT")
+    assert load_config()["portfolio"]["benchmark"] == "BTC/USDT"
+    assert view._last_analysis is None  # nothing was analysed yet
+    view.analyze()
+    view.benchmark_symbols._from_dialog("URTH")
+    assert load_config()["portfolio"]["benchmark"] == "URTH"
+    assert "URTH" in [item.name() for item in view.perf_plot.getPlotItem().listDataItems()]
+
+
 def test_a_period_change_reads_nothing_again_but_analyze_does(view, monkeypatch):
     """#324: another period only recomputes; the button reads the export, the journal and prices anew."""
     asked: list[str] = []

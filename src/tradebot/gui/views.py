@@ -57,7 +57,7 @@ from tradebot.backtest.engine import bps
 from tradebot.backtest.metrics import fmt
 from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
-from tradebot.config import Settings, load_config, save_config_value, watchlists
+from tradebot.config import Settings, load_config, save_config_value, watchlist, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.names import NAMES
 from tradebot.portfolio import CASH, KINDS
@@ -750,9 +750,11 @@ class PortfolioView(QWidget):
     status = pyqtSignal(str)
     loaded = pyqtSignal(list)
 
-    def __init__(self, engine, themes: ThemeManager, journal_factory=None, settings: Settings | None = None):
+    def __init__(self, engine, themes: ThemeManager, journal_factory=None, settings: Settings | None = None,
+                 symbol_search=None):
         super().__init__()
         self.engine, self.themes = engine, themes
+        self._symbol_search = symbol_search or SymbolSearch(watchlist)
         self._settings = settings  # where the performance plot keeps its auto-fit and log toggles
         self._journal_factory = journal_factory
         self._pf = None  # the last loaded PortfolioSummary, input of the analytics (#169)
@@ -873,6 +875,8 @@ class PortfolioView(QWidget):
         self.benchmark_hint = self.benchmark.toolTip()
         self.benchmark.textChanged.connect(self._benchmark_tip)
         name_feed().changed.connect(self._benchmark_tip)
+        self.benchmark_symbols = SymbolCompleter(self.benchmark, self._symbol_search)
+        self.benchmark_symbols.chosen.connect(self._benchmark_chosen)
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.targets.setText(str(setup.get("targets") or ""))
@@ -943,6 +947,12 @@ class PortfolioView(QWidget):
                                   else self.benchmark_hint)
         if symbol:
             request_names([symbol])
+
+    def _benchmark_chosen(self, _symbol: str):
+        """Picked from the search: kept, and compared with at once when an analysis is shown."""
+        self._save_setup("benchmark", self.benchmark)
+        if self._pf is not None and self._last_analysis is not None:
+            self.analyze(reuse=True)
 
     def analyze(self, *, reuse: bool = False):
         """``reuse`` keeps what the last analysis of this portfolio and these brokers read."""

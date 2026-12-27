@@ -2,7 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 import logging
 
-from tradebot.gui.ui_scale import CONFIG_KEY, apply, percent
+from tradebot.gui.ui_scale import CONFIG_KEY, apply, percent, undo
 
 
 def _apply(config, environ=None, platform="linux"):
@@ -55,7 +55,17 @@ def test_an_unknown_or_out_of_range_value_is_logged_and_read_as_the_desktops_siz
     assert percent({CONFIG_KEY: "125 %"}) == 125
 
 
-def test_the_settings_save_a_custom_size_and_say_it_applies_after_a_restart(tmp_path, monkeypatch):
+def test_undo_gives_a_restarted_app_the_environment_from_before():
+    environ = {**WAYLAND, "QT_QPA_PLATFORM": "wayland;xcb"}
+    before = dict(environ)
+    _apply({CONFIG_KEY: "150"}, environ)
+    undo(environ)
+    assert environ == before
+    assert _apply({CONFIG_KEY: "125"}, environ)[1]["QT_SCALE_FACTOR"] == "1.25"  # the new size counts
+    undo(environ)
+
+
+def test_apply_saves_the_size_and_asks_for_a_restart(tmp_path, monkeypatch):
     import pytest
 
     pytest.importorskip("PyQt6")
@@ -69,13 +79,39 @@ def test_the_settings_save_a_custom_size_and_say_it_applies_after_a_restart(tmp_
     monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
     themes = ThemeManager(user_dir=tmp_path / "themes")
     dialog = SettingsDialog(themes, "dark")
-    messages = []
-    dialog.message.connect(messages.append)
-    box = dialog.ui_scale_box
-    assert box.value() == 100  # the desktop's size until the user picks one
+    restarts = []
+    dialog.restart_requested.connect(lambda: restarts.append(load_config().get(CONFIG_KEY)))
+    box, button = dialog.ui_scale_box, dialog.ui_scale_apply
+    assert box.value() == 100 and not button.isEnabled()  # the desktop's size until the user picks one
     box.setValue(115)
-    assert load_config()[CONFIG_KEY] == "115" and "restart" in messages[-1]
-    assert SettingsDialog(themes, "dark").ui_scale_box.value() == 115  # shown as saved
-    box.setValue(100)
-    assert load_config()[CONFIG_KEY] == "system" and "desktop" in messages[-1]
+    assert button.isEnabled() and CONFIG_KEY not in load_config()  # nothing happens before Apply
+    button.click()
+    assert restarts == ["115"]
+    again = SettingsDialog(themes, "dark")
+    assert again.ui_scale_box.value() == 115 and not again.ui_scale_apply.isEnabled()
+    again.ui_scale_box.setValue(100)
+    again.ui_scale_apply.click()
+    assert load_config()[CONFIG_KEY] == "system"
+    assert app is QApplication.instance()
+
+
+def test_a_size_that_cannot_be_saved_does_not_restart(tmp_path, monkeypatch):
+    import pytest
+
+    pytest.importorskip("PyQt6")
+    from PyQt6.QtWidgets import QApplication
+
+    from tradebot.gui import settings
+    from tradebot.gui.theme import ThemeManager
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setattr(settings, "save_config_value", lambda *a, **k: False)
+    dialog = settings.SettingsDialog(ThemeManager(user_dir=tmp_path / "themes"), "dark")
+    said, restarts = [], []
+    dialog.message.connect(said.append)
+    dialog.restart_requested.connect(lambda: restarts.append(1))
+    dialog.ui_scale_box.setValue(115)
+    dialog.ui_scale_apply.click()
+    assert "not saved" in said[-1] and not restarts
     assert app is QApplication.instance()

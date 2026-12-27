@@ -57,6 +57,8 @@ import io.github.damarxrider.tradebot.backtest.ChipRow
 import io.github.damarxrider.tradebot.backtest.KpiGrid
 import io.github.damarxrider.tradebot.backtest.Legend
 import io.github.damarxrider.tradebot.data.Day
+import io.github.damarxrider.tradebot.TimeStyle
+import io.github.damarxrider.tradebot.formatTime
 import io.github.damarxrider.tradebot.rememberOpenTextFile
 import io.github.damarxrider.tradebot.symbols.MarketsState
 import io.github.damarxrider.tradebot.symbols.SearchTarget
@@ -354,6 +356,9 @@ private fun PerformanceLegend(own: String, ownColor: androidx.compose.ui.graphic
     }
 }
 
+/** A UTC [day] since 1970 as a date; from its noon, so that it is the same date in the phone's time zone. */
+internal fun dayText(day: Long): String = formatTime(day * 86_400_000L + 12 * 3_600_000L, TimeStyle.Date)
+
 /** Mockup C: value against a benchmark over a period, the gap in numbers, then risk shares and rebalancing. */
 @Composable
 private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
@@ -412,7 +417,8 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                 LineChart(
                     listOf(restarted.history.total to colors.series[3], restarted.shadow to colors.muted),
                     Modifier.fillMaxWidth().height(190.dp), description = "Portfolio value against the same money in ${state.benchmark}", dashed = setOf(1),
-                    names = listOf("Portfolio", state.benchmark), valueText = ::money,
+                    names = listOf("Portfolio", state.benchmark),
+                    xLabel = { k -> restarted.history.days.getOrNull(k)?.let(::dayText) ?: "" }, valueText = ::money,
                 )
             } else {
                 PerformanceLegend("Portfolio (time-weighted)", colors.series[3], state.benchmark, colors.muted)
@@ -420,7 +426,7 @@ private fun PerformanceView(state: PortfolioState, markets: MarketsState) {
                     listOf(mine to colors.series[3], theirs to colors.muted), Modifier.fillMaxWidth().height(190.dp),
                     description = "Portfolio return against ${state.benchmark}", dashed = setOf(1),
                     names = listOf("Portfolio", state.benchmark),
-                    xLabel = { k -> days.getOrNull(i0 + k)?.toString() ?: "" },
+                    xLabel = { k -> days.getOrNull(i0 + k)?.let(::dayText) ?: "" },
                     valueText = { (if (it >= 0) "+" else "−") + formatFixed(kotlin.math.abs(it), 1) + " %" },
                 )
             }

@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -64,6 +65,9 @@ from tradebot.gui.symbol_dialog import SymbolContext
 from tradebot.symbols import disk_symbol_search, symbol_name, yahoo_search
 
 log = logging.getLogger(__name__)
+
+RESTART = 75  #: the event loop's exit code that asks :func:`main` to start the app again
+REOPEN_SETTINGS = "TRADEBOT_REOPEN_SETTINGS"  #: set for the restarted app: back to where Apply was pressed
 
 START_LAST = "last_page"  #: the settings key of the page that was open last
 
@@ -113,7 +117,7 @@ class MainWindow(QMainWindow):
                                      settings=settings)  # #266, #330
         self.pairs = PairView(engine, themes, symbols, search, settings)
         self.basket = PortfolioBacktestView(engine, themes, symbols, settings)  # #148
-        self.portfolio = PortfolioView(engine, themes, settings=settings)
+        self.portfolio = PortfolioView(engine, themes, settings=settings, symbol_search=search)
         QTimer.singleShot(2500, self._prewarm_portfolio)  # its first click shows data at once
         self.lab = BacktestView(engine, themes, symbols, search, settings, lambda: self.chart.watchlists.lists)
         self.evolve = EvolveView(engine, themes, symbols, search, settings, lambda: self.chart.watchlists.lists)
@@ -324,6 +328,19 @@ class MainWindow(QMainWindow):
         self.bots.shutdown()  # the bots' state is saved, they resume when started again
         super().closeEvent(event)
 
+    def _restart(self):
+        """Close and start again, for a setting only read at startup. Running bots are asked about first."""
+        running = self.bots.manager.running()
+        if running:
+            bots = "1 bot is" if len(running) == 1 else f"{len(running)} bots are"
+            answer = dialogs.question(self, "Restart tradebot", f"{bots} running and will stop. Their state is saved; "
+                                      "start them again on the Bots page. Restart now?")
+            if answer != QMessageBox.StandardButton.Yes:
+                self.statusBar().showMessage("The new interface size is saved and applies the next time tradebot starts", 8000)
+                return
+        if self.close():
+            QApplication.exit(RESTART)
+
     def show_page(self, name: str):
         """A page of the sidebar, by its name."""
         self._nav_buttons[name].click()
@@ -396,6 +413,7 @@ class MainWindow(QMainWindow):
             dialog.cache_changed.connect(self._cache_changed)
             dialog.update_check_requested.connect(lambda: self.update_banner.check(manual=True))
             dialog.synced.connect(self._synced)
+            dialog.restart_requested.connect(self._restart)
             self.stack.addWidget(dialog)
         self.stack.setCurrentWidget(self._settings_dialog)
         self.settings_btn.setChecked(True)
@@ -500,7 +518,14 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(sys, "frozen", False):
         QTimer.singleShot(1000, window.launcher_banner.start)  # #436
     window.alert_watcher.start()  # price/indicator alerts and scheduled scans while the app is open (#156)
-    return app.exec()
+    if os.environ.pop(REOPEN_SETTINGS, None):
+        window.show_settings()
+    code = app.exec()
+    if code == RESTART:
+        ui_scale.undo()
+        os.environ[REOPEN_SETTINGS] = "1"
+        updater.restart()
+    return code
 
 
 if __name__ == "__main__":
