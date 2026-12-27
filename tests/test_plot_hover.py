@@ -106,11 +106,12 @@ def test_the_source_scan_finds_every_chart_the_main_window_builds(qapp, tmp_path
 
 
 @pytest.fixture
-def zplot(qapp, tmp_path):
+def zplot(qapp, tmp_path, monkeypatch):
     """An app chart (Pairs' z-score) to break on purpose; its result isn't counted as checked."""
     from tradebot.gui.pairs import PairView
 
-    before, sites = dict(chart_tips.CHECKED), set(chart_tips.SITES)
+    monkeypatch.setattr(chart_tips, "CHECKED", {})  # not what earlier test files recorded
+    sites = set(chart_tips.SITES)
     view = PairView(None, ThemeManager(user_dir=tmp_path), [])
     view.zplot.resize(600, 400)
     days = _days(30)
@@ -118,8 +119,6 @@ def zplot(qapp, tmp_path):
     yield view.zplot
     view.zplot.clear()  # leaves nothing for the check after this test
     view.zplot.setProperty(plot_hover.TIPS_OFF, None)
-    chart_tips.CHECKED.clear()
-    chart_tips.CHECKED.update(before)
     chart_tips.SITES.clear()
     chart_tips.SITES.update(sites)
     view.deleteLater()
