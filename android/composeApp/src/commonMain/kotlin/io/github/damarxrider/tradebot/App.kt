@@ -49,6 +49,9 @@ import io.github.damarxrider.tradebot.data.FundamentalsClient
 import io.github.damarxrider.tradebot.data.MarketExtras
 import io.github.damarxrider.tradebot.data.createHttpClient
 import io.github.damarxrider.tradebot.data.createMarketData
+import io.github.damarxrider.tradebot.heatmap.HeatClient
+import io.github.damarxrider.tradebot.heatmap.HeatMapPage
+import io.github.damarxrider.tradebot.heatmap.HeatState
 import io.github.damarxrider.tradebot.evolve.EvolvePage
 import io.github.damarxrider.tradebot.evolve.EvolveState
 import io.github.damarxrider.tradebot.news.NewsPage
@@ -143,6 +146,10 @@ fun App(
         io.github.damarxrider.tradebot.start.StartState(io.github.damarxrider.tradebot.start.StartClient(http, store, clock), store, clock)
     }
     val screener = remember(markets) { ScreenerState(markets.market) }
+    val heat = remember(http, store, eventSources) {
+        val clock = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+        HeatState(HeatClient(http, eventSources.fundamentals, store, clock), store, clock)
+    }
     val calendar = remember(eventSources) { CalendarState(eventSources.economic) { kotlin.time.Clock.System.now().toEpochMilliseconds() } }
     LaunchedEffect(calendar, markets) {
         calendar.actuals = EconActuals(http, store, { kotlin.time.Clock.System.now().toEpochMilliseconds() })
@@ -267,8 +274,15 @@ fun App(
                 }
                 when (page) {
                     Page.Start -> Readable(modifier) {
-                        io.github.damarxrider.tradebot.start.StartPage(start, portfolio, markets, eventSources, wallNow, openChart, openCompany, openPage, it)
+                        io.github.damarxrider.tradebot.start.StartPage(start, portfolio, markets, eventSources, wallNow, openChart, openCompany, openPage, it, heat) { sector ->
+                            heat.showWorld(sector)
+                            openPage(Page.HeatMap)
+                        }
                     }
+                    Page.HeatMap -> HeatMapPage(heat, openChart, openCompany, onScreen = { name, symbols ->
+                        screener.screenThese(Universe("heatmap", name, symbols, "from the Heat map"))
+                        openPage(Page.Screener)
+                    }, modifier = modifier)
                     // tablets (mockup "Tablet"): the watchlist on the left, the chart on the right
                     Page.Company -> Readable(modifier) {
                         CompanyPage(company, markets, io.github.damarxrider.tradebot.data.Day.ofMillis(wallNow()), onOpenChart = { symbol ->

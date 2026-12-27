@@ -9,8 +9,8 @@ class NavigationTest {
     fun groupsAndTabOrderMatchTheMockup() {
         assertEquals(listOf("Start", "Markets", "Strategies", "Account"), NavGroup.shown.map { it.label }) // Start since #440
         assertEquals(NavGroup.entries.toSet(), NavGroup.shown.toSet())
-        // the mockup's five plus Calendar, the phone's home for the desktop's `tradebot calendar`, and Company (#435)
-        assertEquals(listOf("Chart", "Company", "Screener", "Scanner", "Pairs", "News", "Calendar"), NavGroup.Markets.pages.map { it.label })
+        // the mockup's five plus Calendar, the phone's home for the desktop's `tradebot calendar`, Company (#435) and the Heat map (#452)
+        assertEquals(listOf("Chart", "Heat map", "Company", "Screener", "Scanner", "Pairs", "News", "Calendar"), NavGroup.Markets.pages.map { it.label })
         assertEquals(listOf("Backtest", "Evolve", "Basket", "Scripts"), NavGroup.Strategies.pages.map { it.label })
         assertEquals(listOf("Portfolio", "Bots", "Journal"), NavGroup.Account.pages.map { it.label })
     }

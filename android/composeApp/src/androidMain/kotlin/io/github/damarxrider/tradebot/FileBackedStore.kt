@@ -46,7 +46,7 @@ class FileBackedStore(private val base: KeyValueStore, private val dir: File, no
     }
 
     companion object {
-        val LARGE = listOf("hist.", "fund.", "extra.")
+        val LARGE = listOf("hist.", "fund.", "extra.", "heat.")
         const val UNUSED_MS = 60 * 86_400_000L
         private const val TEMP = ".tmp"
     }
