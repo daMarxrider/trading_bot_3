@@ -34,3 +34,23 @@ The choices are remembered.
 * A group's change is the average of its members, each counted by its market value.
 * Figures come from Yahoo Finance and can be delayed. They are renewed every ten minutes while the page is on screen and
   kept in the [cache folder](data.md#the-cache), so the page has something to show at once and without a network.
+
+## On the phone
+
+The Android app has the same page under Markets, after Chart. It opens with a large field for each sector: its change, and
+under it the company that moved it most (its change times its market value).
+
+* A tap opens a sector: the map of its companies, and the same companies ranked in the sheet below, which can be pulled up.
+  On its side, or on a tablet, the list is beside the map. The back gesture or **All sectors** returns.
+* A tap on a company marks it and offers its chart and its [Company](company.md) page.
+* The chips above choose stocks, ETFs or coins, the world, an index or a country, the colour, and the size. Coins are one map.
+* **Open in Screener**, at the end of the list, takes the symbols shown.
+
+It differs from the desktop in these points:
+
+* A country and an index have at most 55 companies for each sector, as the world does. The indices have the short lists of
+  the phone's Screener.
+* Coins have changes over a day, a week, a month and a year.
+* There is no grouping by country, and no way to the Scanner.
+* Figures are renewed every 15 minutes while the page is on screen, to save mobile data. Changes over a week and longer
+  are only loaded for what is shown, so choosing one inside a sector takes less than choosing it for the whole world.
