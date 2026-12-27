@@ -935,6 +935,8 @@ class ChartView(QWidget):
         self._slots: dict[int, int] = {}  # id(indicator) -> first palette index of its outputs
         self._next_slot = 0
         self._loaded_symbol = ""  # the symbol of self.df, remembered for the next start
+        self.charted = ""  # the symbol last asked for, here or on the Company page (#449); not what is half typed
+        self._due = False  # it is loaded when the chart is next shown
         self._pending_note = ""  # a message from restoring the last session, shown with the first load
         self._log = False  # the price pane's view y is log10(price) (#60)
 
@@ -1173,6 +1175,17 @@ class ChartView(QWidget):
         self.symbol.setText(symbol)
         self.load()
 
+    def open_when_shown(self, symbol: str):
+        """Another page's choice (#449): it is the chart's symbol from now on and loads when the chart is next shown."""
+        if symbol != self.charted:
+            self.symbol.setText(symbol)
+            # what is on screen needs no load, unless an error lies over it
+            self.charted, self._due = symbol, symbol != self._loaded_symbol or not self.state.isHidden()
+
+    def _load_due(self):
+        if self._due:
+            self.load()
+
     def show_time(self, when: datetime):
         """The charted symbol around ``when`` (a calendar release, #266): hourly candles when it
         is recent enough for them, else the timeframe on screen."""
@@ -1233,6 +1246,7 @@ class ChartView(QWidget):
         others = self._others()
         if self._type == "Ratio" and others:  # the engine builds "A:B" from both legs
             symbol = f"{symbol}:{others[0]}"
+        self.charted, self._due = symbol, False
         self.status.emit(f"loading {symbol} {tf} …")
         self.compare = {k: v for k, v in self.compare.items() if k in others and self._type == "Compare"}
         if self._type == "Compare":
@@ -1247,13 +1261,15 @@ class ChartView(QWidget):
 
         def failed(err):
             self.status.emit(f"{symbol}: {err}")
-            if cached is None:  # nothing on screen to fall back on: say so on the chart, with a way to try again
+            # nothing on screen to fall back on: say so on the chart, with a way to try again
+            if cached is None and symbol == self.charted:
                 self.state.show_error(f"Couldn't load {symbol} {tf}", str(err), self.load)
 
-        run_async(lambda: self.engine.get_ohlc(symbol, tf, start=start, end=end, bars=bars),
-                  lambda df: self._loaded(symbol, df, shortfall(df, bars, start) + _offline_note(df),
-                                          refresh=cached is not None),
-                  failed)
+        def loaded(df):
+            if symbol == self.charted:  # else another one was asked for meanwhile
+                self._loaded(symbol, df, shortfall(df, bars, start) + _offline_note(df), refresh=cached is not None)
+
+        run_async(lambda: self.engine.get_ohlc(symbol, tf, start=start, end=end, bars=bars), loaded, failed)
 
     def _others(self) -> list[str]:
         return [t for t in (p.strip() for p in self.versus.text().split(",")) if t]
@@ -1282,7 +1298,8 @@ class ChartView(QWidget):
         self.state.clear()
         if symbol != self._loaded_symbol:
             self._switch_drawings(symbol)
-        self._loaded_symbol = symbol
+        self._loaded_symbol = self.charted = symbol
+        self._due = False
         note, self._pending_note = note + self._pending_note, ""
         tf = self.tf.currentText()
         self._title = f"{display_symbol(symbol)} · {tf}"  # the ticker until the full name arrives
@@ -1499,6 +1516,7 @@ class ChartView(QWidget):
         QTimer.singleShot(0, lambda: QApplication.focusWidget() in (None, self.symbol) and self.canvas.setFocus())
         if self.drives_sidebar and self.sidebar.is_open and self.sidebar.current:
             self._sidebar_shown(self.sidebar.current)
+        QTimer.singleShot(0, self._load_due)  # after what a page that opened the chart asks for, so it loads once
 
     def closeEvent(self, event):
         self.live.stop()

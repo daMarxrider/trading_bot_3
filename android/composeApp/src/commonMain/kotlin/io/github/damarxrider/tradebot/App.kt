@@ -258,7 +258,7 @@ fun App(
                 onPage = settings::left,
             ) { page, modifier, openPage ->
                 val openCompany = { symbol: String ->
-                    company.open(symbol, markets.symbol.symbol)
+                    company.open(markets.infoFor(symbol), markets)
                     openPage(Page.Company)
                 }
                 val openChart = { symbol: String ->
