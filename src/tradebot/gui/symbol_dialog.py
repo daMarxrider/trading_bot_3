@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from PyQt6 import sip
 from PyQt6.QtCore import QAbstractTableModel, QEvent, QModelIndex, QObject, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen
 from PyQt6.QtWidgets import (
@@ -361,7 +362,7 @@ class _OutsideWatcher(QObject):
 def forward_key(dialog: QDialog | None, event) -> bool:
     """While ``dialog`` is open but doesn't have the keyboard yet, a key that reached its opener goes to its search
     field instead; True if it was handed over."""
-    if dialog is None or not dialog.isVisible() or dialog.isActiveWindow():
+    if dialog is None or sip.isdeleted(dialog) or not dialog.isVisible() or dialog.isActiveWindow():
         return False
     query = dialog.query
     QApplication.sendEvent(query, QKeyEvent(event.type(), event.key(), event.modifiers(), event.text(),

@@ -9,7 +9,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 
-from PyQt6.QtCore import Qt  # noqa: E402
+from PyQt6 import sip  # noqa: E402
+from PyQt6.QtCore import QEvent, Qt  # noqa: E402
 from PyQt6.QtTest import QTest  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QLineEdit, QMainWindow  # noqa: E402
 
@@ -131,6 +132,18 @@ def test_alt_down_opens_the_dialog(window):
     QTest.keyClick(window.edit, Qt.Key.Key_Down, Qt.KeyboardModifier.AltModifier)
     assert comp.dialog.isVisible() and list(comp.dialog.chosen) == ["KO"]
     comp.dialog.reject()
+
+
+def test_typing_goes_on_after_a_dialog_that_is_not_kept(window, monkeypatch):
+    errors = []
+    monkeypatch.setattr("sys.excepthook", lambda *exc: errors.append(exc))  # where PyQt sends an event filter's
+    window.symbol_context = None  # without the main window's context the dialog is deleted once it closes
+    comp = SymbolCompleter(window.edit, window.search, multi=True)
+    comp.open_dialog().use()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert sip.isdeleted(comp.dialog)
+    QTest.keyClicks(window.edit, "KO")
+    assert window.edit.text() == "KO" and errors == []
 
 
 # -- a field that feeds a list elsewhere -------------------------------------------------------------------------
