@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""Screener, news, portfolio and backtest-lab pages."""
+"""News, portfolio and backtest-lab pages."""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMenu,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -162,7 +161,6 @@ def _signed_color(themes: ThemeManager, cols: set[str]):
     return color
 
 
-# -- screener -----------------------------------------------------------------------------------------
 class MemberPicker(QWidget):
     """Checkboxes for ensemble members plus All: by default the vote's (#78), every registered algorithm but the
     ensembles themselves.
@@ -349,106 +347,6 @@ def pool_picker() -> MemberPicker:
                else (f"{n} · filter", RULES[n].description) for n in members}
     return MemberPicker(choices, members, strategies,
                         "Let the optimizer pick from every strategy and indicator, plugins included.")
-
-
-class ScreenerView(QWidget):
-    open_symbol = pyqtSignal(str)
-    status = pyqtSignal(str)
-
-    PRESETS = {
-        "Custom": "",
-        "Oversold (RSI < 30)": "rsi < 30",
-        "Overbought (RSI > 70)": "rsi > 70",
-        "Uptrend (close > SMA50 > SMA200)": "close > sma50; sma50 > sma200",
-        "Golden zone pullback": "close > sma200; rsi < 45",
-        "Momentum leaders (+10% 1M)": "change_1m > 0.10",
-        "Large caps (> $100B)": "market_cap > 1e11",
-        "High volatility (ATR > 4%)": "atr_pct > 0.04",
-        "Unusual volume (> 2× average)": "volume_ratio > 2",
-        "Cheap and profitable (P/E < 15, margin > 10%)": "pe < 15; profit_margin > 0.10",
-        "Dividend payers (yield > 3%)": "dividend_yield > 0.03",
-        "Earnings within 14 days": "days_to_earnings <= 14",
-    }
-
-    def __init__(self, engine, themes: ThemeManager, watchlist: list[str]):
-        super().__init__()
-        self.engine = engine
-        self.symbols = QPlainTextEdit(", ".join(watchlist))
-        self.symbols.setMaximumHeight(70)
-        self.preset = QComboBox()
-        self.preset.addItems(list(self.PRESETS))
-        self.preset.currentTextChanged.connect(lambda k: self.filters.setText(self.PRESETS[k]) if self.PRESETS[k] else None)
-        self.filters = QLineEdit()
-        self.filters.setPlaceholderText("filters separated by ';'  e.g.  rsi < 35; close > sma200; market_cap > 1e10")
-        run = QPushButton("Run screen")
-        run.setObjectName("Primary")
-        run.clicked.connect(self.run)
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.hide()
-        self.model = DataFrameModel(formats={
-            "change_1d": pct, "change_1m": pct, "change_1y": pct, "atr_pct": pct,
-            "market_cap": lambda v: f"{v / 1e9:,.1f}B", "avg_volume": lambda v: f"{v:,.0f}",
-            "volume_ratio": lambda v: f"{v:.2f}×",
-            "pe": lambda v: f"{v:.1f}", "forward_pe": lambda v: f"{v:.1f}", "ps": lambda v: f"{v:.1f}",
-            "profit_margin": pct, "operating_margin": pct, "revenue_growth": pct, "earnings_growth": pct,
-            "dividend_yield": pct, "days_to_earnings": lambda v: f"{v:.0f}",
-        }, colors=_signed_color(themes, {"change_1d", "change_1m", "change_1y", "revenue_growth", "earnings_growth"}))
-        table = self.table = _table(self.model)
-        table.doubleClicked.connect(lambda idx: self.open_symbol.emit(self.model.df.iat[idx.row(), 0]))
-        hint = QLabel("Columns: close, change_1d/1m/1y, rsi, sma50, sma200, atr_pct, avg_volume, volume_ratio, market_cap · stocks only, added when a filter uses "
-                      "them: pe, forward_pe, ps, profit_margin, operating_margin, revenue_growth, earnings_growth, "
-                      "dividend_yield, days_to_earnings · double-click a row to chart it")
-        hint.setWordWrap(True)
-        hint.setObjectName("Muted")
-
-        top = QGridLayout()
-        top.addWidget(QLabel("Universe"), 0, 0)
-        top.addWidget(self.symbols, 0, 1, 1, 3)
-        top.addWidget(QLabel("Preset"), 1, 0)
-        top.addWidget(self.preset, 1, 1)
-        top.addWidget(self.filters, 1, 2)
-        top.addWidget(run, 1, 3)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 16, 16, 16)
-        lay.addWidget(_title("Screener"))
-        box = card()
-        box.layout().addLayout(top)
-        lay.addWidget(box)
-        lay.addWidget(self.progress)
-        self.results = TableWithEmpty(table, self.model, themes, "screener", "Nothing screened yet",
-                                      "Pick a preset or type filters, then press Run screen.")
-        lay.addWidget(self.results, 1)
-        lay.addWidget(hint)
-
-    def show_symbols(self, name: str, symbols: list[str]):
-        """Another page's symbols as the universe (the Heat map, #439)."""
-        self.symbols.setPlainText(", ".join(symbols))
-        self.status.emit(f"{name}: {len(symbols)} symbols in the universe. Run screen starts")
-
-    def run(self):
-        from tradebot.screener import run_screen
-
-        symbols = [s.strip() for s in self.symbols.toPlainText().replace("\n", ",").split(",") if s.strip()]
-        filters = [f.strip() for f in self.filters.text().split(";") if f.strip()]
-        start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=420)
-        self.progress.show()
-        self.status.emit(f"screening {len(symbols)} symbols …")
-
-        def done(table):
-            self.progress.hide()
-            self.results.empty.set_message("No symbol matches", "Loosen a filter, or add symbols to the universe.")
-            self.model.set_frame(table)
-            wide = len(table.columns) > 14  # with the fundamentals: size to the content (the table scrolls) so no header is cut
-            self.table.horizontalHeader().setSectionResizeMode(
-                QHeaderView.ResizeMode.ResizeToContents if wide else QHeaderView.ResizeMode.Stretch)
-            self.status.emit(f"screener: {len(table)} of {len(symbols)} match")
-
-        def failed(err):
-            self.progress.hide()
-            self.status.emit(f"screener failed: {err}")
-
-        run_async(lambda: run_screen(symbols, lambda s: self.engine.get_ohlc(s, "1d", start=start), filters), done, failed)
 
 
 # -- news -------------------------------------------------------------------------------------------------

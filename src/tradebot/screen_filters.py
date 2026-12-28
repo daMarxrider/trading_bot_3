@@ -7,7 +7,7 @@ column compared with a number or another column, become a :class:`Condition`; :a
 filter again. Everything else that pandas understands (arithmetic, ``and`` / ``or``) stays text: :func:`parse_filter`
 says None. :data:`COLUMNS` is the one place for what the columns are called and mean.
 
-A share is shown and typed as percent: ``dividend_yield > 0.03`` reads "Dividend yield above 3 %". Numbers are kept as
+A share is shown and typed as percent: ``dividend_yield > 0.03`` reads "Dividend yield above 3%". Numbers are kept as
 decimals, so nothing is rounded on the way there and back.
 """
 
@@ -131,12 +131,12 @@ def columns_in(text: str) -> list[str]:
 
 
 def show_value(column: str, value: Decimal | str, brief: bool = True) -> str:
-    """The value as the page shows it for ``column``: ``3 %``, ``10B``, ``200-day``."""
+    """The value as the page shows it for ``column``: ``3%``, ``10B``, ``200-day``."""
     if isinstance(value, str):
         return COLUMNS[value].brief if brief else COLUMNS[value].label
     unit = COLUMNS[column].unit
     if unit == "pct":
-        return f"{plain(value.scaleb(2))} %"
+        return f"{plain(value.scaleb(2))}%"
     if unit in ("money", "count"):
         for letter, power in (("T", 12), ("B", 9), ("M", 6)):
             if abs(value) >= 10 ** power:

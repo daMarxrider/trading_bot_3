@@ -25,13 +25,13 @@ def test_the_table_has_exactly_the_screeners_columns():
 @pytest.mark.parametrize("text, column, op, value, shown", [
     ("rsi < 35", "rsi", "<", Decimal(35), "35"),
     ("close>sma200", "close", ">", "sma200", "200-day"),
-    ("dividend_yield >= 0.03", "dividend_yield", ">=", Decimal("0.03"), "3 %"),
-    ("change_1m > -0.105", "change_1m", ">", Decimal("-0.105"), "-10.5 %"),
+    ("dividend_yield >= 0.03", "dividend_yield", ">=", Decimal("0.03"), "3%"),
+    ("change_1m > -0.105", "change_1m", ">", Decimal("-0.105"), "-10.5%"),
     ("market_cap > 1e10", "market_cap", ">", Decimal("1e10"), "10B"),
     ("market_cap < 1234567.5", "market_cap", "<", Decimal("1234567.5"), "1.2345675M"),
     ("volume_ratio > 2.0", "volume_ratio", ">", Decimal(2), "2×"),
     ("days_to_earnings <= 14", "days_to_earnings", "<=", Decimal(14), "14"),
-    ("change_1d != 0", "change_1d", "!=", Decimal(0), "0 %"),
+    ("change_1d != 0", "change_1d", "!=", Decimal(0), "0%"),
 ])
 def test_a_condition_there_and_back(text, column, op, value, shown):
     cond = sf.parse_filter(text)
