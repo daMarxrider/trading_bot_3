@@ -284,16 +284,15 @@ class _SuggestionRows(QStyledItemDelegate):
         self.themes, self.typed = themes, typed
 
     def sizeHint(self, option, index):
-        height = option.fontMetrics.height()
-        if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
-            return QSize(200, height + 8)
-        return QSize(200, max(44 if self.themes.touch else 28, height + 10))
+        # one height for headings, too: the popup counts with the first row's
+        return QSize(200, max(44 if self.themes.touch else 28, option.fontMetrics.height() + 10))
 
     def paint(self, p, option, index):
         self.initStyleOption(option, index)
         option.text = ""
         s: Suggestion = index.data(self.ROLE)
-        option.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, option, p, option.widget)
+        if index.flags() & Qt.ItemFlag.ItemIsEnabled:  # a heading never looks chosen
+            option.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, option, p, option.widget)
         t, box, middle = self.themes.current, option.rect.adjusted(10, 0, -10, 0), Qt.AlignmentFlag.AlignVCenter
         small = QFontMetrics(option.font)
         p.save()
@@ -481,7 +480,7 @@ class _Combo(QComboBox):
         option, p = QStyleOptionComboBox(), QStylePainter(self)
         self.initStyleOption(option)
         room = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxEditField, self)
-        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight, room.width() - 4)
+        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.TextElideMode.ElideRight, room.width())
         p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
         p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
@@ -543,7 +542,7 @@ class ConditionRow(QWidget):
             self.value.activated.connect(self._touched)
             self.value.lineEdit().textEdited.connect(self._touched)
             self.value.lineEdit().editingFinished.connect(self._tidy)
-            for w, share, least in ((self.column, 5, 96), (self.op, 0, 90), (self.value, 1, 102)):
+            for w, share, least in ((self.column, 5, 96), (self.op, 0, 90), (self.value, 1, 98)):
                 w.setMinimumWidth(least)
                 line.addWidget(w, share)
             self.op.setMaximumWidth(140 if themes.touch else 104)
