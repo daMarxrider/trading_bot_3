@@ -17,11 +17,24 @@ on the left filters by category (All, Stocks, Forex, Crypto, Indices, Futures, B
 stocks) or shows one of your lists (recent symbols, each watchlist). Each row has the last price and the day change.
 ↑/↓ move, Enter loads, Tab switches category, Esc closes. To chart a ratio, press `/` on a symbol (or its ÷ button)
 and pick the divisor: `BTCUSD/ETHUSD` typed the way Scalable writes it works too. For now both sides must be crypto
-pairs, or neither. Fields that take several symbols (Backtest, Evolve) open the dialog with their search icon; it
-stays open until Esc, so you can add several. With the keyboard in a symbol field (Tab), typing still suggests
-matches inline. The **timeframe** and **candles** boxes reload the chart; optional **From/To**
+pairs, or neither. With the keyboard in a symbol field (Tab), typing still suggests matches inline, and Alt+↓ opens
+the dialog. The **timeframe** and **candles** boxes reload the chart; optional **From/To**
 dates override the candle count. `A:B` (for example `KO:PEP`) is a symbol too: candles of the ratio, converted into
 one currency (see [Pairs](pairs.md)).
+
+### Choosing several symbols
+
+Fields that take several symbols (Backtest, Evolve, Basket, the chart's **vs** box in Compare, the target allocation)
+complete the entry the caret is in, and open the dialog with their search icon or Alt+↓. It opens with the field's symbols
+ticked; a half-typed one becomes the search text and is replaced by what you pick.
+
+* Click a row or press Enter to tick it, again to untick it. What is chosen stands as chips under the search; the cross
+  on a chip takes that one out, Backspace in the empty search the last one, and **Clear all** (Ctrl+Backspace)
+  everything.
+* Choose a watchlist in the rail, or type its name: the first row is the whole list. Tab goes through the
+  categories and the lists.
+* **Use N symbols** (Ctrl+Enter) puts the selection into the field. Esc, the cross or a click beside the dialog leaves
+  the field as it was.
 
 The chart reopens with the symbol, timeframe, indicators and signal you had when you closed it, saved or not.
 
@@ -57,7 +70,8 @@ The **type** box next to the timeframe changes how the price is drawn:
 * **Renko**: bricks of a fixed size (the ATR over 14 candles) that only form when the close moves a full brick; a
   reversal needs two bricks of movement. Time is not an axis in Renko, so each brick sits at the time of the candle
   that completed it and several bricks from one candle share its width. **Line** is ignored.
-* **Compare**: type symbols in the **vs** box (`ETH/USDT, SOL/USDT`) and press Enter. The charted symbol and those
+* **Compare**: type symbols in the **vs** box (`ETH/USDT, SOL/USDT`) and press Enter, or pick them from the search,
+  which draws them at once. The charted symbol and those
   are drawn as percent change from the first time they all have, so everything starts at 0 %. Overlay indicators and
   signal markers are hidden (they are prices), indicator panes still show.
 * **Ratio**: the charted symbol divided by the first symbol in **vs** (`KO` and `PEP` chart `KO:PEP`, see

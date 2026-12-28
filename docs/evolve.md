@@ -21,7 +21,8 @@ tradebot evolve AAPL --save my_rule                    # keep it as a plugin alg
 
 The form (left) has three groups, each with tooltips:
 
-* **Data**: symbols (the ☰ button fills in a watchlist), timeframe, candles or dates, fee, slippage, monthly amount;
+* **Data**: symbols (completed as you type, or several at once in the
+  [symbol dialog](chart.md#choosing-several-symbols) behind the search icon; the ☰ button fills in a watchlist), timeframe, candles or dates, fee, slippage, monthly amount;
 * **Search**: population, generations, *From scratch* (see below), max depth and size, islands, objective, how several
   symbols combine, aligned dates, whether exit rules may look at the open trade, the seed;
 * **Keeping it honest**: validation and test fractions, segments, minimum trades, parsimony, shuffled-price runs,

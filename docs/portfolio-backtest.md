@@ -11,7 +11,8 @@ tradebot backtest BTC/USDT,ETH/USDT,SOL/USDT combo --entry "close>sma(200)" --ma
 ```
 
 `--max-positions` or `--watchlist` turn on `--portfolio` by themselves. `--trades-csv` and `--report` work
-too. The trade list gets a `symbol` column. In the app, the **Basket** page does the same thing.
+too. The trade list gets a `symbol` column. In the app, the **Basket** page does the same thing;
+its symbols are completed as you type, or chosen in the [symbol dialog](chart.md#choosing-several-symbols).
 
 ## How it trades
 

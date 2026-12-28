@@ -10,7 +10,8 @@ paper account reports it), a note and tags.
 ## The page
 
 It shows the fills with the realised P&L, fees, win rate and the unrealised P&L of what is still open (at the latest
-price). Select a trade to edit its note and tags. Views and exports default to live and paper trades; dry runs are a
+price). Select a trade to edit its note and tags. The tag filter and a trade's tags offer the tags used so far (type,
+press ↓ or use the arrow in the field). Views and exports default to live and paper trades; dry runs are a
 separate filter.
 
 ## Realised P&L and tax lots
