@@ -10,6 +10,8 @@ Extra columns can be any registered indicator output: ``extra={"stoch_k": ("stoc
 from __future__ import annotations
 
 import logging
+import operator
+import queue
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
@@ -24,6 +26,8 @@ log = logging.getLogger(__name__)
 
 COLUMNS = ["symbol", "close", "change_1d", "change_1m", "change_1y", "rsi", "sma50", "sma200",
            "atr_pct", "avg_volume", "volume_ratio", "market_cap"]
+
+OPERATORS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le, "==": operator.eq, "!=": operator.ne}
 
 
 def screen_row(symbol: str, df: pd.DataFrame, market_cap: float | None = None,
@@ -67,6 +71,42 @@ def yf_market_cap(symbol: str) -> float | None:
         return None
 
 
+CAPS_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
+CAPS_BATCH = 250
+
+
+def _ask_caps(symbols: list[str]) -> list[dict]:
+    """One request for up to :data:`CAPS_BATCH` symbols. The seam tests replace."""
+    from tradebot.data.providers import quiet_yfinance
+
+    quiet_yfinance()
+    from yfinance.data import YfData
+
+    answer = YfData().get(CAPS_URL, params={"symbols": ",".join(symbols), "formatted": "false", "fields": "marketCap"}, timeout=8)
+    answer.raise_for_status()
+    return answer.json()["quoteResponse"]["result"]
+
+
+def market_caps(symbols: list[str]) -> tuple[dict[str, float], bool]:
+    """The market values of many companies in a few requests (:func:`yf_market_cap` makes at least one for each), in the
+    currency they trade in, and whether every request was answered. A symbol without one is left out."""
+    from tradebot.fundamentals import supported
+
+    asked = [s for s in symbols if supported(s)]
+    caps: dict[str, float] = {}
+    complete = True
+    for i in range(0, len(asked), CAPS_BATCH):
+        for last in (False, True):  # an answer takes half a second, but now and then one never comes
+            try:
+                rows = _ask_caps(asked[i:i + CAPS_BATCH])
+                caps.update({r["symbol"]: float(r["marketCap"]) for r in rows if r.get("marketCap")})
+                break
+            except Exception as exc:
+                log.warning("market values: %s%s", exc, "" if last else "; asking again")
+                complete = complete and not last
+    return caps, complete
+
+
 def _wants_fundamentals(filters) -> bool:
     import re
 
@@ -74,6 +114,20 @@ def _wants_fundamentals(filters) -> bool:
 
     text = " ".join(filters or [])
     return any(re.search(rf"\b{c}\b", text) for c in SCREEN_COLUMNS)
+
+
+def _cheap_test(filters: list[str], extra) -> Callable[[dict], bool] | None:
+    """Whether a row without fundamentals can still pass; None when that can't be told row by row (a filter with a mean
+    over the table depends on the rows before it)."""
+    from tradebot.screen_filters import parse_filter
+
+    conditions = [parse_filter(f) for f in filters]
+    if None in conditions or extra:
+        return None
+    known = set(COLUMNS) - {"market_cap"}  # the fundamentals may still fill that one
+    tests = [(OPERATORS[c.op], c.column, c.value) for c in conditions
+             if c.column in known and (c.value in known if isinstance(c.value, str) else True)]
+    return lambda row: all(op(row[a], row[b] if isinstance(b, str) else float(b)) for op, a, b in tests)
 
 
 def run_screen(
@@ -84,12 +138,19 @@ def run_screen(
     market_cap: Callable[[str], float | None] = yf_market_cap,
     workers: int = 8,
     fundamentals: Callable[[str], object] | bool | None = None,
+    progress: Callable[[int, int], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
+    skipped: list[str] | None = None,
 ) -> pd.DataFrame:
     """Evaluate ``symbols`` concurrently; rows failing a filter (or lacking data) are dropped.
 
     ``fundamentals`` (#165) adds P/E, P/S, margins, growth, dividend yield and days to the next earnings (a
     :func:`tradebot.fundamentals.load`-like function, or True for the default). Left at None they are added
     only when a filter uses one of them; a symbol without such data (crypto) has NaN there and fails a filter on it.
+
+    ``progress(done, total)`` is called after each symbol, from the calling thread. ``cancel()`` is asked a few times a
+    second; once it says so, the rows found so far are the result, without waiting for downloads under way.
+    ``skipped`` gets the symbols that have no data.
     """
     from tradebot import fundamentals as fund
 
@@ -97,21 +158,47 @@ def run_screen(
         fundamentals = _wants_fundamentals(filters)
     loader = fund.load if fundamentals is True else fundamentals or None
 
-    def one(sym):
-        try:
-            row = screen_row(sym, fetch(sym), market_cap(sym), extra)
-            if loader:
-                snap = loader(sym)
-                row.update(fund.screen_values(snap))
-                if np.isnan(row["market_cap"]) and snap.fundamentals.market_cap:
-                    row["market_cap"] = snap.fundamentals.market_cap
-            return row
-        except Exception as exc:
-            log.warning("screener skipped %s: %s", sym, exc)
-            return None
+    cheap = _cheap_test(filters or [], extra) if loader else None
 
-    with ThreadPoolExecutor(workers) as pool:
-        rows = [r for r in pool.map(one, symbols) if r]
+    def one(sym):
+        row = screen_row(sym, fetch(sym), market_cap(sym), extra)
+        if loader:
+            if cheap and not cheap(row):
+                return None  # it fails anyway: don't ask for its fundamentals
+            snap = loader(sym)
+            row.update(fund.screen_values(snap))
+            if np.isnan(row["market_cap"]) and snap.fundamentals.market_cap:
+                row["market_cap"] = snap.fundamentals.market_cap
+        return row
+
+    found: dict[int, dict] = {}
+    finished: queue.SimpleQueue = queue.SimpleQueue()
+    pool = ThreadPoolExecutor(workers)
+    stopped = False
+    try:
+        for i, sym in enumerate(symbols):
+            pool.submit(one, sym).add_done_callback(lambda f, i=i: finished.put((i, f)))
+        for done in range(1, len(symbols) + 1):
+            while not (stopped := bool(cancel and cancel())):
+                try:
+                    i, future = finished.get(timeout=0.2 if cancel else None)
+                    break
+                except queue.Empty:
+                    pass
+            if stopped:
+                break
+            try:
+                if row := future.result():
+                    found[i] = row
+            except Exception as exc:
+                log.warning("screener skipped %s: %s", symbols[i], exc)
+                if skipped is not None:
+                    skipped.append(symbols[i])
+            if progress:
+                progress(done, len(symbols))
+    finally:
+        pool.shutdown(wait=not stopped, cancel_futures=stopped)
+    rows = [found[i] for i in sorted(found)]
     table = pd.DataFrame(rows, columns=COLUMNS + list(extra or {}) + (fund.SCREEN_COLUMNS if loader else []))
     for expr in filters or []:
         table = table.query(expr, engine="python")
