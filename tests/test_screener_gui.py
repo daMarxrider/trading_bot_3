@@ -398,6 +398,17 @@ def test_other_symbols_during_a_run_end_it(world):
     assert p.found is None and matches(p) == []
 
 
+def test_quitting_ends_a_run(app, world):
+    world.gate = threading.Event()
+    p = world.page()
+    p.show_symbols("Many", [f"S{i}" for i in range(500)])
+    p.run()
+    until(lambda: p.progress.value() == 3)
+    app.aboutToQuit.emit()
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    assert len(world.asked) < 50
+
+
 @pytest.mark.parametrize("origin", ["stale", "bundled"])
 def test_an_old_list_of_members_is_said(world, origin):
     world.members = (["KO"], origin)

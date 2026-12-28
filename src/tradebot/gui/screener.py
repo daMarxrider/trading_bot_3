@@ -19,6 +19,7 @@ import pandas as pd
 from PyQt6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QFontMetrics, QStandardItem, QStandardItemModel
 from PyQt6.QtWidgets import (
+    QApplication,
     QComboBox,
     QCompleter,
     QFrame,
@@ -664,6 +665,7 @@ class ScreenerView(QWidget):
         self._show_entries()
         self._progress.connect(self._on_progress)
         name_feed().changed.connect(self._show_entries)
+        QApplication.instance().aboutToQuit.connect(self._abandon)  # quitting waits for the workers, not for 500 symbols
 
     # -- layout ---------------------------------------------------------------------------------------
     def _build(self, settings):
