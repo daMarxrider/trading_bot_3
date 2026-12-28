@@ -59,6 +59,7 @@ from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
 from tradebot.config import Settings, load_config, save_config_value, watchlist, watchlists
 from tradebot.brokers import BROKERS, create_broker
+from tradebot.indicators import INDICATORS
 from tradebot.names import NAMES
 from tradebot.portfolio import CASH, KINDS
 from tradebot.gui import dialogs
@@ -76,6 +77,8 @@ from tradebot.gui.common import (
     kpi_strip,
     Panes,
     SymbolCompleter,
+    Word,
+    WordCompleter,
     card,
     epoch_seconds,
     pct,
@@ -222,6 +225,22 @@ class MemberPicker(QWidget):
         self.all.setChecked(all(box.isChecked() for box in self.boxes.values()))
 
 
+def _block_strategies() -> list[str]:
+    """The strategies a combo can be built from."""
+    return [n for n in ALGORITHMS.names() if not issubclass(ALGORITHMS.get(n), VotingEnsemble) and n != "combo"]
+
+
+def rule_words(entry: bool) -> list[Word]:
+    """What can stand in a combo's rule: strategies and indicators, and in the entry rule limit entries, in the exit
+    rule risk exits, those with their default number."""
+    words = [Word(n, STRATEGIES.get(n) or ALGORITHMS.get(n).description) for n in _block_strategies()]
+    words += [Word(n, INDICATORS.get(n).description) for n in INDICATORS.names() if n not in ALGORITHMS]
+    for name, ((_, spec), *_rest) in (LIMITS if entry else RISK).items():
+        number = f"{spec.default:g}"
+        words.append(Word(name, spec.description, f"{name}({number})"))
+    return words
+
+
 class ComboBuilder(QWidget):
     """The combo builder (#22): entry and exit rules as text, filled by picking blocks, a logic and a threshold."""
 
@@ -238,8 +257,7 @@ class ComboBuilder(QWidget):
         self.block.setEditable(True)  # any block or condition, e.g. rsi(14) < 30
         self.block.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.block.setMinimumContentsLength(12)  # the longest entry must not widen the side panel (Windows' wider text)
-        self.block.addItems([n for n in ALGORITHMS.names() if not issubclass(ALGORITHMS.get(n), VotingEnsemble)
-                             and n != "combo"] + [f"{r}({RISK[r][0][1].default:g})" for r in RISK]
+        self.block.addItems(_block_strategies() + [f"{r}({RISK[r][0][1].default:g})" for r in RISK]
                             + ["take_profit(5, 0.5)"] + [f"{r}({LIMITS[r][0][1].default:g})" for r in LIMITS]
                             + ["close > sma(200)", "rsi(14) < 30"])
         self.block.setToolTip(tooltip("A strategy, a risk exit, a limit entry (entry rule) or an indicator "
@@ -292,6 +310,8 @@ class ComboBuilder(QWidget):
         lay.addLayout(row)
         lay.addLayout(save_row)
         lay.addWidget(self.status)
+        self.words = [WordCompleter(edit, lambda e=edit: rule_words(e is self.entry), r"\w", not_after=r"\.", button=False)
+                      for edit in (self.entry, self.exit)]
         for edit in (self.entry, self.exit):
             edit.editingFinished.connect(self.changed)
 
@@ -748,6 +768,12 @@ KPI_LABELS = {"value": "Total equity", "cost": "Cost basis", "gain": "Unrealised
               "total": "Total return since purchase"}
 
 
+def held_symbols(pf) -> list[str]:
+    """The holdings of a portfolio as symbols the engine knows."""
+    holdings = pf.holdings if pf is not None else ()
+    return [h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in holdings]
+
+
 class PortfolioView(QWidget):
     open_symbol = pyqtSignal(str)
     status = pyqtSignal(str)
@@ -883,6 +909,10 @@ class PortfolioView(QWidget):
         self.targets = QLineEdit(placeholderText="target allocation, e.g. AAPL=40, MSFT=40, BTC/USDT=20",
                                  toolTip="Weights in percent (any scale, normalised); holdings not listed are sold")
         self.targets.setText(str(setup.get("targets") or ""))
+        # a pick writes "AAPL=" for the number to follow; what the portfolio holds comes first (#448)
+        self.target_symbols = SymbolCompleter(self.targets, self._symbol_search, multi=True, ratios=False, weights=True,
+                                              first=lambda: held_symbols(self._pf))
+        self.target_symbols.chosen.connect(lambda _: self._save_setup("targets", self.targets))
         self.targets.editingFinished.connect(lambda: self._save_setup("targets", self.targets))
         self.analyze_btn = QPushButton("Analyze")
         self.analyze_btn.clicked.connect(self.analyze)
@@ -1163,7 +1193,7 @@ class PortfolioView(QWidget):
         self.by_class.set_weights(pf.allocation("asset_class").rename(lambda k: KINDS.get(k, k.capitalize())))  # #285
         self.model.set_frame(pf.to_frame().sort_values("value", ascending=False))
         self.xray.set_portfolio(pf)
-        self.loaded.emit([h.symbol if h.asset_class.value == "stock" else f"{h.symbol}/USDT" for h in pf.holdings])
+        self.loaded.emit(held_symbols(pf))
 
     def _show_total_return(self, pf, sales, dists):
         """Total return since purchase (#282): unrealised + realised + dividends after tax; a dash

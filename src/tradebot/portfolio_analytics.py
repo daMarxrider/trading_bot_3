@@ -337,7 +337,7 @@ def parse_targets(text: str) -> dict[str, float]:
     for part in text.replace(";", ",").split(","):
         if not part.strip():
             continue
-        sym, sep, val = part.replace(":", "=").partition("=")
+        sym, sep, val = part.replace(":", "=").rpartition("=")  # the last one: "GC=F=10"
         sym = sym.strip()
         if not sep or not sym:
             raise ValueError(f"target {part.strip()!r}: expected SYMBOL=percent")

@@ -162,3 +162,7 @@ def test_a_period_restarts_both_with_the_value_before_it_as_the_first_deposit():
     assert pa.period_start("all", "2025-06-15") is None
     with pytest.raises(ValueError):
         pa.period_start("2w", "2025-06-15")
+
+
+def test_a_target_may_have_an_equals_sign_in_its_symbol():
+    assert pa.parse_targets("GC=F=25, AAPL=75") == {"GC=F": 0.25, "AAPL": 0.75}
