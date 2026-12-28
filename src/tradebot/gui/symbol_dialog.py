@@ -10,6 +10,10 @@ symbol the data engine builds from both legs (#117).
 It opens from a symbol field (:class:`~tradebot.gui.common.SymbolCompleter`) and by typing over the chart. What it
 needs from the main window (prices, recent symbols, watchlists, theme) comes from a :class:`SymbolContext`, found
 as the window's ``symbol_context``; without one it still searches, just without those extras.
+
+For a field that takes several symbols (#448) every row has a box to tick, what is chosen stands as removable chips
+under the search, and "Use N symbols" hands the whole selection over. A whole watchlist can be ticked at once, and
+where the field takes them (``groups``) a whole index, as one entry each (:func:`~tradebot.universes.split_group`).
 """
 
 from __future__ import annotations
@@ -31,6 +35,8 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
+    QScrollArea,
     QStackedWidget,
     QStyledItemDelegate,
     QTableView,
@@ -42,7 +48,7 @@ from PyQt6.QtWidgets import (
 from tradebot.core.models import canonical_symbol, display_symbol, split_pair
 from tradebot.gui.symbol_cell import ROW_HEIGHT, SymbolDelegate
 from tradebot.names import NAMES
-from tradebot.gui.common import last_and_change, run_async
+from tradebot.gui.common import FlowLayout, entry_key, last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
 from tradebot.symbols import (
@@ -57,6 +63,7 @@ from tradebot.symbols import (
     sibling_of,
     symbol_name,
 )
+from tradebot.universes import INDICES, known_members, split_group
 
 RECENT_KEY = "symbols.recent"
 RECENT_MAX = 15
@@ -68,14 +75,17 @@ DEBOUNCE_MS = 250
 
 #: the Type column's text for a source kind
 KIND_LABELS = {"stock": "Stock", "ETF": "ETF", "fund": "Fund", "index": "Index", "crypto": "Crypto", "forex": "FX",
-               "future": "Future", "ratio": "Ratio"}
+               "future": "Future", "ratio": "Ratio", "list": "List"}
 #: and for a symbol without a known kind (from a watchlist), by category; plain tickers could be stock or ETF
 CATEGORY_LABELS = {"crypto": "Crypto", "forex": "FX", "futures": "Future", "indices": "Index", "bonds": "Yield"}
 
 PLACEHOLDER = "Symbol or name, e.g. AAPL, bitcoin, EURUSD, BTCUSD/ETHUSD"
+PLACEHOLDER_NO_RATIO = PLACEHOLDER.rpartition(",")[0]
 HINTS = "↑↓ move    ↵ open    / divide by…    Tab category    Esc close"
 HINTS_RATIO = "↑↓ move    ↵ open    ⌫ back to one symbol    Tab category    Esc close"
-HINTS_MULTI = "↑↓ move    ↵ add    / divide by…    Tab category    Esc done"
+HINTS_MULTI = "↑↓ move    ↵ tick    / divide by…    Tab category    Ctrl+↵ use    Esc cancel"
+HINTS_NO_RATIO = HINTS_MULTI.replace("/ divide by…    ", "")
+CHIP_ROWS = 3  #: rows of chips before they scroll
 
 
 def can_divide(numerator: str, divisor: str) -> bool:
@@ -85,6 +95,68 @@ def can_divide(numerator: str, divisor: str) -> bool:
 
 def _compact(text: str) -> str:
     return text.strip().lower().replace("/", "").replace(" ", "")
+
+
+# -- whole indices and watchlists as entries (#448) --------------------------------------------------------------
+def _count(n: int, about: bool = False) -> str:
+    return f"{'about ' if about else ''}{n} symbol{'' if n == 1 else 's'}"
+
+
+def entry_text(entry: str, lists: dict[str, list[str]]) -> tuple[str, str]:
+    """An entry of a list of symbols in words, and how much is in it: ``("DAX 40", "40 symbols")``, ``("Main", "14
+    symbols")``, ``("AAPL", "")``. Never loads: an index not loaded yet has "about 500 symbols"."""
+    group = split_group(entry)
+    if group is None:
+        return display_symbol(entry), ""
+    kind, name = group
+    if kind == "index":
+        members, complete = known_members(name)
+        return INDICES[name].name, _count(len(members) if complete else INDICES[name].size, not complete)
+    return name, _count(len(set(lists[name]))) if name in lists else "no longer there"
+
+
+def group_match(entry: str, lists: dict[str, list[str]]) -> SymbolMatch:
+    """The row of a whole index or watchlist among the search results."""
+    return SymbolMatch(entry, entry_text(entry, lists)[1], kind=split_group(entry)[0])
+
+
+def _group_entries(lists: dict[str, list[str]], indices: bool = True) -> list[str]:
+    return [*(f"index:{key}" for key in INDICES if indices), *(f"list:{name}" for name in lists)]
+
+
+def named_group(text: str, lists: dict[str, list[str]]) -> str | None:
+    """The index or watchlist that ``text`` is the name of, typed in full; an index also without its number
+    ("dax", "s&p")."""
+    typed = text.strip().lower()
+    for entry in _group_entries(lists):
+        name = entry_text(entry, lists)[0].lower()
+        kind, key = split_group(entry)
+        if typed == name or kind == "index" and typed in (key, name.rstrip("0123456789 ")):
+            return entry
+    return None
+
+
+def with_groups(found: list[SymbolMatch], query: str, lists: dict[str, list[str]],
+                indices: bool = True) -> list[SymbolMatch]:
+    """``found`` and the whole indices and watchlists that match ``query``: an index whose name starts like it comes
+    first, the others follow the symbols that start like it, so Enter on a ticker never takes a whole list."""
+    q = query.strip().lower()
+    first, later = [], []
+    for entry in _group_entries(lists, indices) if q else ():
+        kind, key = split_group(entry)
+        name = entry_text(entry, lists)[0].lower()
+        words = [name, *name.split(), *((key, INDICES[key].ticker.lower().lstrip("^")) if kind == "index" else ())]
+        starts = any(w.startswith(q) for w in words)
+        if starts and kind == "index" and len(q) > 1:
+            first.append(group_match(entry, lists))
+        elif starts or q in name:
+            later.append(group_match(entry, lists))
+    n = next((i for i, m in enumerate(found) if (s := score(query, m)) is None or s > 1), len(found))
+    return [*first, *found[:n], *later, *found[n:]]
+
+
+def _is_group(m: SymbolMatch) -> bool:
+    return split_group(m.symbol) is not None
 
 
 class QuoteBook(QObject):
@@ -210,7 +282,7 @@ def rail_item(rail: QListWidget, key: str, label: str) -> QLabel:
     rl.setContentsMargins(10, 6, 10, 6)
     rl.addWidget(name, 1)
     rl.addWidget(count)
-    item.setSizeHint(QSize(160, 32))
+    item.setSizeHint(QSize(120, 32))  # it fills the rail; narrower, so a scroll bar beside it cuts nothing off
     rail.addItem(item)
     rail.setItemWidget(item, row)
     return count
@@ -220,7 +292,7 @@ def rail_header(rail: QListWidget, label: str):
     """A heading in a picker's rail, not selectable."""
     item = QListWidgetItem(label)
     item.setFlags(Qt.ItemFlag.NoItemFlags)
-    item.setSizeHint(QSize(160, 30))
+    item.setSizeHint(QSize(120, 30))
     font = _scaled(rail.font(), 0.85)
     font.setWeight(QFont.Weight.Medium)
     item.setFont(font)
@@ -310,7 +382,7 @@ WIDTHS = {STAR: 30, TYPE: 70, EXCHANGE: 112, LAST: 96, DAY: 96, DIVIDE: 34}
 
 def type_label(m: SymbolMatch) -> str:
     """"Stock", "ETF · Dist" (the share class, #263), "Yield"."""
-    if category(m) == "bonds":
+    if not _is_group(m) and category(m) == "bonds":
         return "Yield"
     kind = KIND_LABELS.get(m.kind) or CATEGORY_LABELS.get(category(m), "")
     return " · ".join(p for p in (kind, share_class(m)) if p)
@@ -352,7 +424,7 @@ class SymbolTableModel(QAbstractTableModel):
             return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        if role == Qt.ItemDataRole.ToolTipRole and section == STAR:
+        if role == Qt.ItemDataRole.ToolTipRole and section == STAR and not self.dialog.multi:
             return "In one of your watchlists"
         return None
 
@@ -362,7 +434,15 @@ class SymbolTableModel(QAbstractTableModel):
         m, col, d = self.rows[index.row()], index.column(), self.dialog
         quote = d.ctx.quotes.get(m.symbol)
         theme = d.theme()
+        if _is_group(m) and (col in (LAST, DAY, DIVIDE) or role == Qt.ItemDataRole.ToolTipRole):
+            return " · ".join(entry_text(m.symbol, d.lists)) if role == Qt.ItemDataRole.ToolTipRole else None
+        if d.multi and col == STAR:
+            if role == Qt.ItemDataRole.AccessibleTextRole:
+                return "chosen" if d.ticked(m.symbol) else "not chosen"
+            return None
         if role == Qt.ItemDataRole.DisplayRole:
+            if col == SYMBOL and _is_group(m):
+                return entry_text(m.symbol, d.lists)[0]
             if col == SYMBOL:
                 return display_symbol(m.symbol)
             if col == NAME:
@@ -500,24 +580,74 @@ class _TypeDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class _TickDelegate(QStyledItemDelegate):
+    """The first column while several symbols are chosen: a box, ticked for those that are."""
+
+    def paint(self, painter: QPainter, option, index):
+        super().paint(painter, option, index)
+        dialog = self.parent()
+        if not dialog.multi:
+            return
+        t = _Themed(dialog).current
+        rect = QRectF(0, 0, 16, 16)
+        rect.moveCenter(QRectF(option.rect).center())
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if dialog.ticked(index.model().rows[index.row()].symbol):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(t.accent))
+            painter.drawRoundedRect(rect, 3, 3)
+            icon("check", t.accent_ink, 14).paint(painter, rect.toRect())
+        else:
+            outline = QColor(t.text)
+            outline.setAlphaF(0.5)
+            painter.setPen(QPen(outline, 1.5))
+            painter.drawRoundedRect(rect.adjusted(0.75, 0.75, -0.75, -0.75), 3, 3)
+        painter.restore()
+
+
+class _Chip(QFrame):
+    """One chosen entry: its name, the size of an index or watchlist, and a cross that takes it out."""
+
+    def __init__(self, dialog: SymbolDialog, entry: str):
+        super().__init__(objectName="SymbolChip")
+        self.entry = entry
+        name, detail = entry_text(entry, dialog.lists)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 2, 2, 2)
+        lay.setSpacing(6)
+        lay.addWidget(QLabel(name, textFormat=Qt.TextFormat.PlainText))
+        size = detail.removesuffix("s").removesuffix(" symbol")
+        if size and not name.endswith(f" {size}"):  # "DAX 40" says it
+            lay.addWidget(QLabel(size, objectName="Muted"))
+        self.close_btn = QToolButton(toolTip=f"Take {name} out", objectName="SymbolIconButton",
+                                     focusPolicy=Qt.FocusPolicy.NoFocus)
+        self.close_btn.setAccessibleName(self.close_btn.toolTip())
+        self.close_btn.clicked.connect(lambda: dialog.toggle(entry))
+        lay.addWidget(self.close_btn)
+        self.setFixedHeight(28)
+        self.setToolTip(f"{name}: {detail}" if detail else "")
+
+
 # -- the dialog --------------------------------------------------------------------------------------------------
 class SymbolDialog(Palette, QDialog):
-    """Pick a symbol; :attr:`picked` carries it (``A:B`` for a ratio). With ``multi`` it stays open for more."""
+    """Pick a symbol; :attr:`picked` carries it (``A:B`` for a ratio). With ``multi`` it stays open while symbols are
+    ticked and unticked, and :attr:`used` carries the whole selection."""
 
     picked = pyqtSignal(str)
+    used = pyqtSignal(list)
 
     def __init__(self, search: SymbolSearch, parent: QWidget | None = None, context: SymbolContext | None = None,
-                 initial: str = "", multi: bool = False):
+                 initial: str = "", multi: bool = False, **options):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("SymbolDialog")
-        self.setWindowTitle("Choose a symbol")
-        self.search, self.multi = search, multi
+        self.search = search
         self.ctx = context or (context_for(parent) if parent is not None else None) or SymbolContext()
         self.numerator: str | None = None  # set while picking the divisor of a ratio
         self.source = "cat:all"  # the rail's selection: "cat:<category>" or "list:<name>" ("list:" alone = recent)
         self.names: dict[str, str] = {}  # names looked up for symbols the sources gave without one
         self.watched = self.ctx.watched()
-        self.added: list[str] = []  # multi: what was picked so far
+        self._choose_for(multi, **options)
         self._remote: tuple[str, list[SymbolMatch]] | None = None  # (query, its network matches)
         self._browse: dict[str, list[SymbolMatch]] = {}
         self._pending = ""  # the query whose network search is running
@@ -551,6 +681,27 @@ class SymbolDialog(Palette, QDialog):
         bar.setFixedHeight(48)
         self.ratio_note = QLabel(objectName="RatioNote", visible=False, wordWrap=True)
 
+        # multi: what is chosen, as chips under the search
+        self.chip_bar = QFrame(objectName="SymbolChips")
+        self.no_chips = QLabel("Nothing chosen yet. Tick what you want in the list.", objectName="Muted")
+        self.no_chips.setFixedHeight(28)
+        body = QWidget(objectName="SymbolChipBody")
+        self.chip_flow = FlowLayout(body, spacing=8)
+        self.chip_scroll = QScrollArea(objectName="SymbolChipScroll", widgetResizable=True,
+                                       focusPolicy=Qt.FocusPolicy.NoFocus)
+        self.chip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.chip_scroll.setWidget(body)
+        self.clear_btn = QToolButton(text="Clear all", toolTip="Take everything out (Ctrl+Backspace in the empty "
+                                     "search)", objectName="Link", focusPolicy=Qt.FocusPolicy.NoFocus)
+        self.clear_btn.clicked.connect(self.clear_chosen)
+        cl = QHBoxLayout(self.chip_bar)
+        cl.setContentsMargins(14, 8, 10, 8)
+        cl.setSpacing(12)
+        cl.addWidget(self.no_chips, 1)
+        cl.addWidget(self.chip_scroll, 1)
+        cl.addWidget(self.clear_btn, 0, Qt.AlignmentFlag.AlignTop)
+        self._chips: dict[str, _Chip] = {}
+
         # rail: categories, then the lists
         self.rail = QListWidget(objectName="SymbolRail")
         self.rail.setFixedWidth(180)
@@ -559,8 +710,6 @@ class SymbolDialog(Palette, QDialog):
         self._counts: dict[str, QLabel] = {}
         for key, label in CATEGORIES.items():
             self._rail_item(f"cat:{key}", label)
-        self._rail_header("Lists")
-        self._rail_item("list:", "Recent")
         self._fixed_rail_rows = self.rail.count()
         self._fill_lists()
         self.rail.setCurrentRow(0)
@@ -571,9 +720,11 @@ class SymbolDialog(Palette, QDialog):
         self.table = QTableView(objectName="SymbolTable")
         self.table.setModel(self.model)
         self.table.setItemDelegateForColumn(TYPE, _TypeDelegate(self))
+        self.table.setItemDelegateForColumn(STAR, _TickDelegate(self))
         self.table.setItemDelegateForColumn(SYMBOL, SymbolDelegate(
             _Themed(self), self.table, name_of=lambda index, _: name_label(self.model.rows[index.row()],
-                                                                           self.names)))
+                                                                           self.names),
+            plain_of=lambda index: _is_group(self.model.rows[index.row()])))
         self.table.setColumnHidden(NAME, True)  # the name sits under the ticker now (#310)
         self._color = _ColorDelegate(self)
         for col in (EXCHANGE, LAST, DAY):
@@ -619,15 +770,23 @@ class SymbolDialog(Palette, QDialog):
         self.status = QLabel(objectName="Muted", alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         fl = QHBoxLayout(foot)
         fl.setContentsMargins(14, 7, 14, 7)
+        fl.setSpacing(12)
+        self.count = QLabel(objectName="Muted")
+        self.use_btn = QPushButton(objectName="Primary", toolTip="Put the selection into the field (Ctrl+Enter)",
+                                   autoDefault=False, focusPolicy=Qt.FocusPolicy.NoFocus)
+        self.use_btn.clicked.connect(self.use)
+        fl.addWidget(self.count)
         fl.addWidget(self.hints)
         fl.addStretch(1)
         fl.addWidget(self.status)
+        fl.addWidget(self.use_btn)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(1, 1, 1, 1)
         lay.setSpacing(0)
         lay.addWidget(bar)
         lay.addWidget(self.ratio_note)
+        lay.addWidget(self.chip_bar)
         lay.addLayout(body, 1)
         lay.addWidget(foot)
 
@@ -639,20 +798,41 @@ class SymbolDialog(Palette, QDialog):
         self.query.installEventFilter(self)
         self._themed()
         self._fit_to(parent)
-        self._update_hints()
+        self._show_mode()
         self._refresh()
         if initial.strip():
             self._search_timer.start()
 
-    def reset(self, search: SymbolSearch, parent: QWidget, initial: str = "", multi: bool = False):
+    def _choose_for(self, multi: bool, chosen: list[str] | None = None, groups: bool = False, ratios: bool = True,
+                    first: list[str] | tuple = (), whole: bool = False):
+        """What the field it opens for takes, and what that holds already. ``whole``: only the finished selection is
+        reported, not each pick."""
+        self.multi, self.groups, self.ratios, self.whole = multi, multi and groups, ratios, whole
+        self.first = list(first)
+        self.lists = self.ctx.lists()
+        self.chosen: dict[str, str] = {}  # entry_key -> entry, in the order they were chosen
+        for entry in (chosen or ()) if multi else ():
+            self.chosen.setdefault(entry_key(entry), entry)
+        self.added: list[str] = []  # the symbols ticked since it opened
+
+    def _show_mode(self):
+        """The parts that only one of the two uses has: chips and "Use" for several symbols."""
+        self.setWindowTitle("Choose symbols" if self.multi else "Choose a symbol")
+        for w in (self.chip_bar, self.count, self.use_btn):
+            w.setVisible(self.multi)
+        self.table.setColumnHidden(DIVIDE, not self.ratios)
+        self.query.setPlaceholderText(PLACEHOLDER if self.ratios else PLACEHOLDER_NO_RATIO)
+        self._update_hints()
+        self._show_chosen()
+
+    def reset(self, search: SymbolSearch, parent: QWidget, initial: str = "", multi: bool = False, **options):
         """Ready a reused dialog for a new pick: shown at once, filled on the next turn of the event loop."""
-        self.search, self.multi = search, multi
+        self.search = search
+        self._choose_for(multi, **options)
         self._search_timer.stop()
         self.numerator, self._pending, self._remote = None, "", None
         self.token.hide()
         self.ratio_note.hide()
-        self.query.setPlaceholderText(PLACEHOLDER)
-        self.added = []
         self.watched = self.ctx.watched()
         self.query.setText(initial)
         self.rail.blockSignals(True)
@@ -663,8 +843,8 @@ class SymbolDialog(Palette, QDialog):
         self.model.set_rows([])
         self.results.setCurrentWidget(self.table)
         self.status.setText("")
-        self._update_hints()
         self._fit_to(parent)
+        self._show_mode()
         QTimer.singleShot(0, self._refresh)  # the window first, the rows right after
         if initial.strip():
             self._search_timer.start()
@@ -679,6 +859,8 @@ class SymbolDialog(Palette, QDialog):
         self.search_icon.setPixmap(pixmap("search", muted, 18))
         self.close_btn.setIcon(icon("close", muted, 16))
         self.token_close.setIcon(icon("close", muted, 12))
+        for chip in self._chips.values():
+            chip.close_btn.setIcon(icon("close", muted, 12))
         self.model.layoutChanged.emit()
 
     def _fit_to(self, parent):
@@ -688,34 +870,53 @@ class SymbolDialog(Palette, QDialog):
         self._counts[key] = rail_item(self.rail, key, label)
 
     def _fill_lists(self):
-        """The watchlists under Recent, as they are now."""
+        """The recent symbols and the watchlists as they are now; above them the indices, for a field that takes them."""
         while self.rail.count() > self._fixed_rail_rows:
             item = self.rail.takeItem(self.rail.count() - 1)
             self._counts.pop(item.data(Qt.ItemDataRole.UserRole), None)
-        for name in self.ctx.lists():
+        if self.groups:
+            self._rail_header("Whole indices")
+            for key, index in INDICES.items():
+                self._rail_item(f"index:{key}", index.name)
+                members, complete = known_members(key)
+                self._counts[f"index:{key}"].setText(str(len(members)) if complete else f"~{index.size}")
+        self._rail_header("Lists")
+        self._rail_item("list:", "Recent")
+        for name, symbols in self.lists.items():
             self._rail_item(f"list:{name}", name)
+            if self.multi:
+                self._counts[f"list:{name}"].setText(str(len(set(symbols))))
 
     def _rail_header(self, label: str):
         rail_header(self.rail, label)
 
     def _update_hints(self):
-        self.hints.setText(HINTS_RATIO if self.numerator else HINTS_MULTI if self.multi else HINTS)
+        self.hints.setText(HINTS_RATIO if self.numerator else HINTS if not self.multi
+                           else HINTS_MULTI if self.ratios else HINTS_NO_RATIO)
 
     # -- what the table shows ----------------------------------------------------------------------------------
     def _local_pool(self) -> list[SymbolMatch]:
-        """The user's own symbols: recent first, then the watchlists and portfolio."""
-        symbols = dict.fromkeys([*self.ctx.recent(), *self.search.local_symbols()])
-        return [SymbolMatch(s, kind="watchlist") for s in symbols]
+        """The user's own symbols: recent first, then the watchlists and portfolio. What the field asked to have
+        first is before them."""
+        symbols = dict.fromkeys([*self.first, *self.ctx.recent(), *self.search.local_symbols()])
+        return [SymbolMatch(s, kind="watchlist") for s in symbols if self._takes(s)]
+
+    def _takes(self, symbol: str) -> bool:
+        return self.ratios or split_pair(symbol) is None
 
     def _list_symbols(self, name: str) -> list[str]:
-        return self.ctx.recent() if not name else list(self.ctx.lists().get(name, []))
+        symbols = self.ctx.recent() if not name else dict.fromkeys(self.lists.get(name, []))
+        return [s for s in symbols if self._takes(s)]
 
     def _pool(self) -> list[SymbolMatch]:
         """Everything that matches the query, before the category filter."""
         q = self.query.text().strip()
         kind, _, name = self.source.partition(":")
-        if kind == "list":
-            pool = [SymbolMatch(s, kind="watchlist") for s in self._list_symbols(name)]
+        if kind in ("list", "index"):
+            symbols = self._list_symbols(name) if kind == "list" else known_members(name)[0]
+            pool = [SymbolMatch(s, kind="watchlist") for s in symbols]
+            if self.multi and name and symbols and self.numerator is None and not q:  # all of it, above what is in it
+                pool.insert(0, group_match(self.source, self.lists))
             return [m for m in pool if rank(q, m) is not None] if q else pool
         if not q:
             if name in ("all", ""):
@@ -726,6 +927,8 @@ class SymbolDialog(Palette, QDialog):
                           lambda err: None)
             own = [m for m in self._local_pool() if category(m) == name]
             seen = {m.symbol for m in own}
+            if self.groups and name == "indices" and self.numerator is None:
+                own = [group_match(f"index:{key}", self.lists) for key in INDICES] + own
             return own + [m for m in self._browse[name] if m.symbol not in seen]
         local = [m for m in self._local_pool() if rank(q, m) is not None]
         remote = self._remote[1] if self._remote and self._remote[0] == q else []
@@ -734,11 +937,17 @@ class SymbolDialog(Palette, QDialog):
         seen = {m.symbol for m in own}
         merged = own + [m for m in remote if m.symbol not in seen]
         # stable: on a tie the user's own symbol comes first
-        found = sorted(merged, key=lambda m: (s if (s := score(q, m)) is not None else 9))
+        found = sorted(merged, key=lambda m: (m.symbol not in self.first, s if (s := score(q, m)) is not None else 9))
         typed = canonical_symbol(q)  # BTCUSD/ETHUSD typed in full is offered as the ratio it names
-        if split_pair(q) and not any(m.symbol == typed for m in found):
+        if self.ratios and split_pair(q) and not any(m.symbol == typed for m in found):
             found.insert(0, SymbolMatch(typed, kind="ratio"))
-        return found
+        return with_groups(found, q, self.lists, self.groups) if self.multi and self.numerator is None else found
+
+    @staticmethod
+    def _in_category(m: SymbolMatch, name: str) -> bool:
+        if name == "all":
+            return True
+        return m.kind == "index" and name == "indices" if _is_group(m) else category(m) == name
 
     def _refresh(self):
         q = self.query.text().strip()
@@ -746,10 +955,11 @@ class SymbolDialog(Palette, QDialog):
         if self.numerator:
             pool = [m for m in pool if can_divide(self.numerator, m.symbol)]
         kind, _, name = self.source.partition(":")
-        rows = [m for m in pool if kind == "list" or name == "all" or category(m) == name]
+        rows = [m for m in pool if kind != "cat" or self._in_category(m, name)]
         for key, label in self._counts.items():
             k, _, n = key.partition(":")
-            label.setText(str(sum(1 for m in pool if n == "all" or category(m) == n)) if q and k == "cat" else "")
+            if k == "cat":
+                label.setText(str(sum(1 for m in pool if self._in_category(m, n))) if q else "")
         self.model.set_rows(rows)
         if rows:
             self.results.setCurrentWidget(self.table)
@@ -774,12 +984,7 @@ class SymbolDialog(Palette, QDialog):
         return f"Type a ticker or a name to search {CATEGORIES.get(name, 'symbols').lower()}."
 
     def _status(self):
-        if self.multi and self.added:
-            self.status.setText("Added " + ", ".join(self.added[-4:]) + (" …" if len(self.added) > 4 else ""))
-        elif self._pending:
-            self.status.setText("Searching…")
-        else:
-            self.status.setText("")
+        self.status.setText("Searching…" if self._pending else "")
 
     def _browsed(self, name: str, found: list[SymbolMatch]):
         self._browse[name] = found
@@ -790,7 +995,7 @@ class SymbolDialog(Palette, QDialog):
     def _edited(self, text: str):
         if self.numerator is None:  # "BTC/USD / " (a slash between spaces): the first part becomes the numerator
             head, sep, tail = text.rpartition(" / ")
-            if sep and not tail.strip() and self._divide_by_text(head):
+            if self.ratios and sep and not tail.strip() and self._divide_by_text(head):
                 return
         self._refresh()
         if len(text.strip()) >= 1:
@@ -801,7 +1006,7 @@ class SymbolDialog(Palette, QDialog):
 
     def _divide_by_text(self, text: str) -> bool:
         target = _compact(text)
-        match = next((m for m in self.model.rows if _compact(m.symbol) == target), None)
+        match = next((m for m in self.model.rows if _compact(m.symbol) == target and not _is_group(m)), None)
         if match is None:
             return False
         self.start_ratio(match.symbol)
@@ -836,6 +1041,8 @@ class SymbolDialog(Palette, QDialog):
         last = self.table.rowAt(self.table.viewport().height() - 1)
         last = len(self.model.rows) - 1 if last < 0 else last
         for m in self.model.rows[first:last + 1]:
+            if _is_group(m):
+                continue
             self.ctx.quotes.request(m.symbol)
             if not m.name and m.symbol not in self.names and split_pair(m.symbol) is None:
                 self.names[m.symbol] = ""  # asked once
@@ -877,17 +1084,109 @@ class SymbolDialog(Palette, QDialog):
                 self.model.dataChanged.emit(self.model.index(row, DIVIDE), self.model.index(row, DIVIDE))
 
     def pick(self, symbol: str):
+        """Take the row: with ``multi`` it is ticked or unticked, and the dialog stays."""
         full = f"{self.numerator}:{symbol}" if self.numerator else symbol
+        if self.multi:
+            self.toggle(full)
+            self.clear_ratio()
+            self.query.selectAll()
+            return
         self.ctx.remember(full)
         self.picked.emit(full)
-        if not self.multi:
-            self.accept()
+        self.accept()
+
+    # -- several symbols: what is chosen -----------------------------------------------------------------------
+    def _entries(self, entry: str) -> list[str]:
+        """What ticking ``entry`` chooses: itself, or the symbols of a watchlist in a field that takes no groups."""
+        group = split_group(entry)
+        return self._list_symbols(group[1]) if group and group[0] == "list" and not self.groups else [entry]
+
+    def ticked(self, entry: str) -> bool:
+        entries = self._entries(entry)
+        return bool(entries) and all(entry_key(e) in self.chosen for e in entries)
+
+    def toggle(self, entry: str):
+        entries, on = self._entries(entry), not self.ticked(entry)
+        for e in entries:
+            if not on:
+                self.chosen.pop(entry_key(e), None)
+            elif entry_key(e) not in self.chosen:
+                self.chosen[entry_key(e)] = e
+                if len(entries) == 1 and split_group(e) is None:
+                    self.added.append(e)
+                if not self.whole:
+                    self.picked.emit(e)
+        self._show_chosen()
+
+    def clear_chosen(self):
+        self.chosen.clear()
+        self._show_chosen()
+
+    def use(self):
+        """Hand the whole selection over and close."""
+        for entry in self.added:
+            if entry_key(entry) in self.chosen:
+                self.ctx.remember(entry)
+        entries = list(self.chosen.values())
+        self.accept()
+        self.used.emit(entries)
+
+    def _symbol_count(self) -> tuple[int, bool]:
+        """How many symbols the selection has, each counted once, and whether that is only about right."""
+        symbols, missing, about = set(), 0, False
+        for entry in self.chosen.values():
+            kind, name = split_group(entry) or ("", "")
+            if kind == "index":
+                members, complete = known_members(name)
+                about = about or not complete
+                missing += 0 if complete else INDICES[name].size - len(members)
+            else:
+                members = self.lists.get(name, []) if kind else [entry]
+            symbols.update(map(entry_key, members))
+        return len(symbols) + missing, about
+
+    def _show_chosen(self):
+        """The chips, the count and the ticks follow the selection."""
+        for key in [k for k in self._chips if self.chosen.get(k) != self._chips[k].entry]:
+            chip = self._chips.pop(key)
+            self.chip_flow.removeWidget(chip)
+            chip.hide()
+            chip.deleteLater()  # later: this may be the click on its own cross
+        theme = self.theme()
+        for key, entry in self.chosen.items():
+            if key not in self._chips:
+                chip = self._chips[key] = _Chip(self, entry)
+                chip.close_btn.setIcon(icon("close", theme.muted if theme else "#888888", 12))
+                self.chip_flow.addWidget(chip)
+        some = bool(self.chosen)
+        self.no_chips.setVisible(not some)
+        self.chip_scroll.setVisible(some)
+        self.clear_btn.setVisible(some)
+        self.count.setText(f"{len(self.chosen)} chosen")
+        n, about = self._symbol_count()
+        self.use_btn.setText(f"Use {_count(n, about)}" if n else "Use no symbols")
+        self._fit_chips()
+        QTimer.singleShot(0, self._show_newest_chip)
+        if self.model.rows:
+            self.model.dataChanged.emit(self.model.index(0, STAR), self.model.index(len(self.model.rows) - 1, STAR))
+
+    def _fit_chips(self):
+        """As high as the chips need, up to :data:`CHIP_ROWS` rows; then they scroll."""
+        if not self.multi or not self.chosen:
             return
-        self.added.append(full)
-        self.watched = self.ctx.watched()
-        self.clear_ratio()
-        self.query.selectAll()
-        self._status()
+        self.chip_bar.layout().activate()
+        room = self.width() - 2 - 24 - 12 - self.clear_btn.sizeHint().width()
+        gap = self.chip_flow.spacing()
+        most = CHIP_ROWS * 28 + (CHIP_ROWS - 1) * gap
+        self.chip_scroll.setFixedHeight(min(self.chip_flow.heightForWidth(room), most))
+
+    def _show_newest_chip(self):
+        bar = self.chip_scroll.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_chips()
 
     def start_ratio(self, symbol: str):
         """``symbol`` becomes the numerator; the next pick divides it."""
@@ -908,7 +1207,7 @@ class SymbolDialog(Palette, QDialog):
         self.numerator = None
         self.token.hide()
         self.ratio_note.hide()
-        self.query.setPlaceholderText(PLACEHOLDER)
+        self.query.setPlaceholderText(PLACEHOLDER if self.ratios else PLACEHOLDER_NO_RATIO)
         self._update_hints()
         self._refresh()
 
@@ -916,7 +1215,7 @@ class SymbolDialog(Palette, QDialog):
         """``/`` divides when the query names the highlighted symbol ("BTCUSD/", "KO/") or the user moved the highlight;
         otherwise it is typed, so "EUR/USD" still works."""
         m, q = self.current_match(), self.query.text().strip()
-        if self.numerator is not None or m is None or not q or ":" in m.symbol:
+        if not self.ratios or self.numerator is not None or m is None or not q or ":" in m.symbol:
             return False
         return _compact(q) == _compact(m.symbol) or self.current_row() > 0
 
@@ -934,7 +1233,7 @@ class SymbolDialog(Palette, QDialog):
             self.query.setFocus()
 
     def _next_category(self, step: int):
-        keys = [f"cat:{k}" for k in CATEGORIES]
+        keys = list(self._counts) if self.multi else [f"cat:{k}" for k in CATEGORIES]  # with several: the lists too
         i = keys.index(self.source) if self.source in keys else -1
         self.set_source(keys[(i + step) % len(keys)])
 
@@ -955,6 +1254,17 @@ class SymbolDialog(Palette, QDialog):
         if key in moves:
             self.select_row(self.current_row() + moves[key])
             self._quote_timer.start()
+            return True
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if self.multi and ctrl and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.use()
+            return True
+        if (self.multi and key == Qt.Key.Key_Backspace and self.numerator is None and not self.query.text()
+                and self.chosen and not event.isAutoRepeat()):  # held down to clear the text, it stops there
+            if ctrl:
+                self.clear_chosen()
+            else:
+                self.toggle(list(self.chosen.values())[-1])
             return True
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             m = self.current_match()
@@ -988,7 +1298,7 @@ class SymbolDialog(Palette, QDialog):
 
     def _fit_columns(self):
         """In a small window Exchange goes first, then Type, so the name keeps room to be read."""
-        room = self.table.viewport().width() - SYMBOL_MIN
+        room = self.table.viewport().width() - SYMBOL_MIN + (0 if self.ratios else WIDTHS[DIVIDE])
         fixed = sum(WIDTHS.values())
         for col in (EXCHANGE, TYPE):
             hide = fixed > room
@@ -1002,23 +1312,35 @@ class SymbolDialog(Palette, QDialog):
         QTimer.singleShot(0, lambda: self.query.end(False))  # the caret after the typed text, nothing selected
 
 
-def open_symbol_dialog(search: SymbolSearch, parent: QWidget, on_pick: Callable[[str], None], initial: str = "",
-                       multi: bool = False) -> SymbolDialog:
+def open_symbol_dialog(search: SymbolSearch, parent: QWidget, on_pick: Callable[[str], None] | None, initial: str = "",
+                       multi: bool = False, *, chosen: list[str] | None = None,
+                       on_done: Callable[[list[str]], None] | None = None, groups: bool = False, ratios: bool = True,
+                       first: list[str] | tuple = ()) -> SymbolDialog:
     """Show the dialog over ``parent``'s window; ``on_pick`` gets each chosen symbol.
+
+    With ``multi`` and ``on_done`` it opens with the entries ``chosen`` ticked, and ``on_done`` gets the whole
+    selection once the user takes it; closed any other way, nothing is reported. ``groups`` offers whole indices and
+    watchlists as entries, ``ratios=False`` takes the divide button and the ratios away, ``first`` are symbols to list
+    before all others.
 
     With a :class:`SymbolContext` the window keeps one dialog and reuses it, so it opens without being built."""
     ctx = context_for(parent)
     window = parent.window()
+    options = dict(chosen=chosen, groups=groups, ratios=ratios, first=first, whole=on_done is not None)
     if ctx is None:
-        dialog = SymbolDialog(search, window, None, initial, multi)
+        dialog = SymbolDialog(search, window, None, initial, multi, **options)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     else:
         dialog = ctx.dialog(search, window)
-        dialog.reset(search, window, initial, multi)
-        try:
-            dialog.picked.disconnect()  # the field it was opened for last time
-        except TypeError:
-            pass
-    dialog.picked.connect(on_pick)
+        dialog.reset(search, window, initial, multi, **options)
+        for signal in (dialog.picked, dialog.used):
+            try:
+                signal.disconnect()  # the field it was opened for last time
+            except TypeError:
+                pass
+    if on_done is not None:
+        dialog.used.connect(on_done)
+    elif on_pick is not None:
+        dialog.picked.connect(on_pick)
     dialog.show_palette()
     return dialog

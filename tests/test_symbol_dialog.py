@@ -21,6 +21,8 @@ from tradebot.gui.symbol_dialog import DAY, DIVIDE, SYMBOL, SymbolContext, Symbo
 from tradebot.gui.theme import ThemeManager  # noqa: E402
 from tradebot.symbols import SymbolMatch, SymbolSearch, category, rank  # noqa: E402
 
+from .conftest import assert_usable  # noqa: E402
+
 REMOTE = [
     SymbolMatch("ETH/USDT", "ETH / USDT", "binance", "crypto"),
     SymbolMatch("ETH/BTC", "ETH / BTC", "binance", "crypto"),
@@ -196,13 +198,13 @@ def test_spaced_slash_and_divide_column(window):
     d.close()
 
 
-def test_multi_stays_open_and_collects(window):
+def test_multi_stays_open_and_reports_each_pick_without_on_done(window):
     d = dialog(window, "eth", multi=True)
     picked = []
     d.picked.connect(picked.append)
     key(d, Qt.Key.Key_Return)
     d._clicked(d.model.index(2, 1))
-    assert picked == ["ETH/USDT", "ETHA"] and d.isVisible() and d.status.text() == "Added ETH/USDT, ETHA"
+    assert picked == ["ETH/USDT", "ETHA"] and d.isVisible() and list(d.chosen.values()) == picked
     d.close()
 
 
@@ -236,10 +238,12 @@ def test_completer_opens_the_dialog(window, monkeypatch):
     QApplication.sendEvent(multi, click)
     assert comp.dialog is None  # a click edits the list; the search icon opens the dialog
     comp.dialog_action.trigger()
+    assert list(comp.dialog.chosen.values()) == ["AAPL", "MSFT"]  # what the field holds is ticked
     comp.dialog.pick("KO")
-    comp.dialog.pick("MSFT")
-    assert multi.text() == "AAPL, MSFT, KO"
-    comp.dialog.close()
+    comp.dialog.pick("MSFT")  # a ticked one comes out again
+    assert multi.text() == "AAPL, MSFT"  # nothing changes before the selection is taken
+    comp.dialog.use()
+    assert multi.text() == "AAPL, KO" and not comp.dialog.isVisible()
 
 
 def test_typing_over_the_chart_opens_the_dialog(window, monkeypatch, tmp_path):
@@ -331,3 +335,206 @@ def test_the_type_cell_explains_the_class_and_names_the_other_one(window):
     assert "no payouts" in tip and "EXD.DE" in tip
     assert d.model.data(d.model.index(rows.index("EXA.DE"), sd.TYPE)) == "ETF · Acc"
     d.close()
+
+
+# -- several symbols (#448) --------------------------------------------------------------------------------------
+@pytest.fixture
+def no_cache(tmp_path, monkeypatch):
+    monkeypatch.setenv("TRADEBOT_CACHE_DIR", str(tmp_path / "cache"))
+    return tmp_path / "cache" / "symbols"
+
+
+def choose(window, chosen=(), **options):
+    """The window's dialog for several symbols; returns it and the list ``on_done`` writes to."""
+    done = []
+    d = sd.open_symbol_dialog(window.search, window, None, options.pop("initial", ""), True, chosen=list(chosen),
+                              on_done=done.append, **options)
+    QApplication.processEvents()
+    return d, done
+
+
+def ctrl(d, k):
+    d._key(QKeyEvent(QEvent.Type.KeyPress, k, Qt.KeyboardModifier.ControlModifier, ""))
+
+
+def chips(d) -> list[str]:
+    from PyQt6.QtWidgets import QLabel
+
+    return [chip.findChild(QLabel).text() for chip in d._chips.values()]
+
+
+def test_it_opens_with_the_chosen_ones_ticked_and_ticks_with_the_keyboard(window):
+    d, done = choose(window, ["KO", "BTC/USD:ETH/USD"])
+    assert chips(d) == ["KO", "BTC/USD ÷ ETH/USD"] and d.count.text() == "2 chosen"
+    assert d.ticked("KO") and not d.ticked("AAPL")
+    typed(d, "aapl")
+    key(d, Qt.Key.Key_Return)
+    assert d.isVisible() and d.ticked("AAPL") and d.use_btn.text() == "Use 3 symbols"
+    typed(d, "ko")
+    key(d, Qt.Key.Key_Return)  # ticked: it comes out
+    assert not d.ticked("KO") and done == []
+    ctrl(d, Qt.Key.Key_Return)
+    assert done == [["BTC/USD:ETH/USD", "AAPL"]] and not d.isVisible()
+    assert window.symbol_context.recent()[0] == "AAPL"
+
+
+def test_mouse_alone_ticks_unticks_clears_and_uses(window):
+    d, done = choose(window, ["KO", "PEP"])
+    d._clicked(d.model.index(shown(d).index("AAPL"), sd.STAR))
+    d._chips["PEP"].close_btn.click()
+    assert chips(d) == ["KO", "AAPL"]
+    d.use_btn.click()
+    assert done == [["KO", "AAPL"]]
+    d, done = choose(window, ["KO"])
+    d.clear_btn.click()
+    assert chips(d) == [] and d.use_btn.text() == "Use no symbols" and not d.no_chips.isHidden()
+    d.use_btn.click()
+    assert done == [[]]
+
+
+def test_backspace_takes_the_last_one_out_and_a_held_one_stops(window):
+    d, done = choose(window, ["KO", "PEP", "AAPL"])
+    key(d, Qt.Key.Key_Backspace)
+    assert chips(d) == ["KO", "PEP"]
+    d._key(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier, "", True))
+    assert chips(d) == ["KO", "PEP"]
+    ctrl(d, Qt.Key.Key_Backspace)
+    assert chips(d) == []
+    d.close()
+
+
+def test_escape_and_the_cross_change_nothing(window):
+    before = window.symbol_context.recent()
+    for leave in (lambda d: d.reject(), lambda d: d.close_btn.click()):
+        d, done = choose(window, ["KO"])
+        d.pick("AAPL")
+        leave(d)
+        assert done == [] and not d.isVisible() and window.symbol_context.recent() == before
+
+
+def test_a_selection_never_carries_over_to_the_next_field(window):
+    d, first = choose(window, ["KO", "PEP"], groups=True, ratios=False)
+    d.pick("AAPL")
+    d.reject()
+    again, second = choose(window, ["MSFT"])
+    assert again is d and chips(d) == ["MSFT"] and not d.groups and d.ratios and "index:sp500" not in d._counts
+    d.use()
+    assert first == [] and second == [["MSFT"]]
+    picked = []  # and a field for one symbol gets the dialog it always had
+    d = sd.open_symbol_dialog(window.search, window, picked.append)
+    QApplication.processEvents()
+    assert not (d.multi or d.chosen or d._chips)
+    assert d.chip_bar.isHidden() and d.use_btn.isHidden() and d.count.isHidden() and d.hints.text() == sd.HINTS
+    assert not d.table.isColumnHidden(DIVIDE) and "list:Main" in d._counts and d._counts["list:Main"].text() == ""
+    d.set_source("list:Main")
+    assert shown(d) == LISTS["Main"]
+    d.pick("KO")
+    assert picked == ["KO"] and second == [["MSFT"]] and not d.isVisible()
+
+
+def test_a_whole_watchlist_is_added_symbol_by_symbol_without_groups(window):
+    d, done = choose(window, ["PEP"])
+    assert d._counts["list:Main"].text() == "2"
+    for _ in range(len(d._counts)):  # Tab reaches the lists too
+        if d.source == "list:Main":
+            break
+        key(d, Qt.Key.Key_Tab)
+    assert shown(d) == ["list:Main", "BTC/USDT", "AAPL"]
+    assert d.model.index(0, SYMBOL).data() == "Main" and d.model.index(0, sd.TYPE).data() == "List"
+    key(d, Qt.Key.Key_Return)
+    assert chips(d) == ["PEP", "BTC/USDT", "AAPL"] and d.ticked("list:Main") and d.ticked("AAPL")
+    key(d, Qt.Key.Key_Return)
+    assert chips(d) == ["PEP"]
+    d.pick("list:Main")
+    d.use()
+    assert done == [["PEP", "BTC/USDT", "AAPL"]]
+
+
+def test_groups_are_single_entries_and_the_button_counts_symbols_once(window, no_cache):
+    d, done = choose(window, ["AAPL"], groups=True)
+    typed(d, "dax")
+    assert shown(d)[0] == "index:dax40" and d.model.index(0, SYMBOL).data() == "DAX 40"
+    key(d, Qt.Key.Key_Return)
+    d.pick("list:Main")  # holds AAPL as well
+    assert chips(d) == ["AAPL", "DAX 40", "Main"] and d.count.text() == "3 chosen"
+    assert d.use_btn.text() == "Use 42 symbols"  # 40, BTC/USDT and one AAPL
+    d.use()
+    assert done == [["AAPL", "index:dax40", "list:Main"]]
+    assert "index:dax40" not in window.symbol_context.recent()
+
+
+def test_an_index_never_loaded_is_about_so_big_and_nothing_is_fetched(window, no_cache, monkeypatch):
+    monkeypatch.setattr("tradebot.universes._get", lambda url: pytest.fail("network on the GUI thread"))
+    d, _ = choose(window, ["index:sp500", "AAPL"], groups=True)
+    assert d._counts["index:sp500"].text() == "~500" and d.use_btn.text() == "Use about 500 symbols"
+    d.set_source("index:sp500")
+    assert shown(d)[0] == "index:sp500" and "AAPL" in shown(d)
+    d._load_visible()
+    assert "index:sp500" not in window.symbol_context.engine.calls  # no price of its own
+    d.reject()
+    no_cache.mkdir(parents=True)
+    (no_cache / "index_sp500.json").write_text('{"time": 0, "symbols": ["AAPL", "NEW"]}', encoding="utf-8")
+    d, _ = choose(window, ["index:sp500", "AAPL"], groups=True)
+    assert d.use_btn.text() == "Use 2 symbols"  # an old list is better than none
+    d.reject()
+
+
+def test_a_list_named_like_a_ticker_never_comes_before_it(window):
+    LISTS["Koala"] = ["NVDA"]
+    try:
+        d, _ = choose(window, initial="ko")
+        assert shown(d) == ["KO", "list:Koala"]
+        typed(d, "nothing like it")
+        assert shown(d) == []
+        d.reject()
+    finally:
+        del LISTS["Koala"]
+
+
+def test_no_ratios_where_they_make_no_sense(window):
+    window.symbol_context.remember("KO:PEP")
+    LISTS["Mixed"] = ["NVDA", "KO:PEP"]
+    try:
+        d, done = choose(window, ratios=False)
+        assert d.table.isColumnHidden(DIVIDE) and "KO:PEP" not in shown(d) and "divide" not in d.hints.text()
+        typed(d, "ko")
+        key(d, Qt.Key.Key_Slash, "/")
+        assert d.numerator is None
+        typed(d, "BTCUSD/ETHUSD")
+        assert "BTC/USD:ETH/USD" not in shown(d)
+        d.pick("list:Mixed")
+        d.use()
+        assert done == [["NVDA"]]
+    finally:
+        del LISTS["Mixed"]
+
+
+def test_a_ratio_is_ticked_as_one_entry(window):
+    d, done = choose(window, initial="ko")
+    d.start_ratio("KO")
+    assert not any(m.startswith("list:") for m in shown(d))  # a whole list is no divisor
+    typed(d, "pep")
+    key(d, Qt.Key.Key_Return)
+    assert chips(d) == ["KO ÷ PEP"] and d.numerator is None
+    d.reject()
+
+
+def test_many_chips_scroll_and_leave_the_list_room(window):
+    window.resize(1024, 640)
+    d, _ = choose(window, [f"SYMBOL{i}" for i in range(80)])
+    QApplication.processEvents()
+    assert d.width() <= 1024 and d.height() <= 640
+    assert d.chip_scroll.verticalScrollBar().maximum() > 0
+    assert d.table.viewport().height() >= 4 * sd.ROW_HEIGHT
+    for w in (d.use_btn, d.clear_btn, d.hints, d.count):
+        assert_usable(w)
+    d.reject()
+
+
+def test_entry_text(no_cache):
+    lists = {"Main": ["AAPL", "KO", "KO"], "One": ["KO"]}
+    assert sd.entry_text("index:dax40", lists) == ("DAX 40", "40 symbols")
+    assert sd.entry_text("index:sp500", lists) == ("S&P 500", "about 500 symbols")
+    assert sd.entry_text("list:Main", lists) == ("Main", "2 symbols") and sd.entry_text("list:One", lists)[1] == "1 symbol"
+    assert sd.entry_text("list:Gone", lists) == ("Gone", "no longer there")
+    assert sd.entry_text("AAPL", lists) == ("AAPL", "") and sd.entry_text("KO:PEP", lists) == ("KO ÷ PEP", "")

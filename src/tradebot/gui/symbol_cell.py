@@ -76,12 +76,13 @@ def _elide(fm: QFontMetrics, text: str, width: float) -> str:
 
 
 def symbol_lines(symbol: str, name: str, base: QFont, width: float,
-                 meta: str = "") -> tuple[str, str]:
+                 meta: str = "", plain: bool = False) -> tuple[str, str]:
     """The two lines as drawn in ``width`` px: the ticker (``A ÷ B`` for a ratio) and the name, each
-    cut with an ellipsis to one line. The name is ``""`` when unknown."""
+    cut with an ellipsis to one line. The name is ``""`` when unknown. ``plain``: the text is no symbol
+    (a watchlist's name, a tag), so a colon in it makes no ratio."""
     ticker_font, name_font = _fonts(base)
     room = width - (_meta_width(meta, name_font, width) if meta else 0)
-    return (_elide(QFontMetrics(ticker_font), ticker_text(symbol), room),
+    return (_elide(QFontMetrics(ticker_font), symbol if plain else ticker_text(symbol), room),
             _elide(QFontMetrics(name_font), name, width) if name else "")
 
 
@@ -90,12 +91,12 @@ def _meta_width(meta: str, font: QFont, width: float) -> float:
 
 
 def draw_symbol(p: QPainter, rect: QRectF, symbol: str, name: str, base: QFont, ink: QColor,
-                muted: QColor, meta: str = ""):
+                muted: QColor, meta: str = "", plain: bool = False):
     """Ticker line over name line, centred in ``rect``. ``meta`` (exchange, type) sits muted at the
     right of the ticker line. An empty ``name`` leaves the ticker alone, centred."""
     ticker_font, name_font = _fonts(base)
     tfm, nfm = QFontMetrics(ticker_font), QFontMetrics(name_font)
-    ticker, line2 = symbol_lines(symbol, name, base, rect.width(), meta)
+    ticker, line2 = symbol_lines(symbol, name, base, rect.width(), meta, plain)
     p.save()
     p.setClipRect(rect)
     if meta:
@@ -135,12 +136,15 @@ class ActiveTheme:
 
 class SymbolDelegate(QStyledItemDelegate):
     """A table or list column of symbols as two-line rows. The cell's text is the symbol (``A:B`` for a
-    ratio); ``name_of(index, symbol)`` overrides where the name comes from."""
+    ratio); ``name_of(index, symbol)`` overrides where the name comes from, ``plain_of(index)`` tells the rows
+    whose text is no symbol."""
 
     def __init__(self, themes=None, parent=None, name_of: Callable | None = None,
-                 meta_of: Callable | None = None, symbol_role: int | None = None):
+                 meta_of: Callable | None = None, symbol_role: int | None = None,
+                 plain_of: Callable | None = None):
         super().__init__(parent)
         self.themes, self.name_of, self.meta_of = themes or ActiveTheme(), name_of, meta_of
+        self.plain_of = plain_of or (lambda index: False)
         self.column, self.view = 0, None
         self.symbol_role = symbol_role  #: read the symbol from this role instead of the cell text
 
@@ -171,7 +175,8 @@ class SymbolDelegate(QStyledItemDelegate):
             muted.setAlphaF(0.8)
         rect = QRectF(option.rect).adjusted(PAD, 0, -PAD, 0)
         meta = self.meta_of(index, symbol) if self.meta_of else ""
-        draw_symbol(painter, rect, symbol, self._name(index, symbol), option.font, ink, muted, meta)
+        draw_symbol(painter, rect, symbol, self._name(index, symbol), option.font, ink, muted, meta,
+                    self.plain_of(index))
 
     def sizeHint(self, option, index):
         hint = super().sizeHint(option, index)
@@ -182,7 +187,8 @@ class SymbolDelegate(QStyledItemDelegate):
             symbol = str(index.data(self.symbol_role) if self.symbol_role is not None else index.data() or "")
             name = self._name(index, symbol)
             if name and event.type() == QEvent.Type.ToolTip:
-                QToolTip.showText(event.globalPos(), symbol_tip(symbol, name), view)
+                tip = f"{symbol}\n{name}" if self.plain_of(index) else symbol_tip(symbol, name)
+                QToolTip.showText(event.globalPos(), tip, view)
                 return True
         return super().helpEvent(event, view, option, index)
 
