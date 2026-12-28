@@ -449,7 +449,7 @@ def test_everything_can_be_used_at_both_window_sizes(world, size):
     for row in p.conditions:
         for box in (row.column, row.op, row.value):
             assert box.visibleRegion().boundingRect() == box.rect()
-            assert box is row.column or box.fontMetrics().horizontalAdvance(box.currentText()) + 30 < box.width()
+            assert box is row.column or box.fontMetrics().horizontalAdvance(box.currentText()) + 34 <= box.width()
     assert p.side.horizontalScrollBar().maximum() == 0
 
 

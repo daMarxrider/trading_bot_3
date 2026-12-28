@@ -1,7 +1,7 @@
 # Scanner and scripts
 
 The **📡 Scanner** page (and `tradebot scan`) runs **one indicator** over a whole list of symbols and keeps
-the ones that match your filters. It's separate from the **Screener** page, which stays as it is.
+the ones that match your filters. It's separate from the [Screener](screener.md) page, which compares fixed columns.
 
 ## Using the page
 

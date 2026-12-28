@@ -54,7 +54,7 @@ from tradebot.symbols import SymbolSearch
 
 HISTORY_DAYS = 420
 ALWAYS = ("symbol", "close", "change_1d")  #: the columns every result shows; the conditions' columns follow
-SIDE_WIDTH = 370  #: the least a condition's row can be read in
+SIDE_WIDTH = 386  #: the least a condition's row can be read in
 SYMBOL_WIDTH = 130
 ROWS_SHOWN = 8  #: longer lists of entries scroll on their own, so the conditions stay in reach
 SIGNED = {"change_1d", "change_1m", "change_1y", "revenue_growth", "earnings_growth"}
@@ -523,7 +523,7 @@ class ConditionRow(QWidget):
             self.column.view().setMinimumWidth(210)
             self.column.setCurrentIndex(self.column.findData(cond.column))
             self.op = _Combo("Comparison")
-            self.op.setMinimumContentsLength(5)
+            self.op.setMinimumContentsLength(3)
             for op, name in sf.OPS.items():
                 self.op.addItem(name, op)
             self.op.setCurrentIndex(self.op.findData(cond.op))
@@ -543,9 +543,10 @@ class ConditionRow(QWidget):
             self.value.activated.connect(self._touched)
             self.value.lineEdit().textEdited.connect(self._touched)
             self.value.lineEdit().editingFinished.connect(self._tidy)
-            for w, share, least in ((self.column, 5, 96), (self.op, 0, 88), (self.value, 1, 90)):
+            for w, share, least in ((self.column, 5, 96), (self.op, 0, 90), (self.value, 1, 102)):
                 w.setMinimumWidth(least)
                 line.addWidget(w, share)
+            self.op.setMaximumWidth(140 if themes.touch else 104)
             self.fields = [self.column, self.op, self.value]
         self.cross = QToolButton(objectName="WatchlistRemove", toolTip="Remove this condition")
         self.cross.setAccessibleName("Remove this condition")

@@ -14,7 +14,7 @@ src/tradebot/
   optimize/    backend selection (CUDA, ROCm, CPU), genetic algorithm, particle swarm, comparison, walk-forward, meta-search
   evolve/      genetic programming of whole strategies: typed primitives, trees, search, plugin export
   live/        TradingBot, pairs bot, risk guards
-  portfolio.py, screener.py, scanner.py, scripts.py, news.py, notify.py, config.py, glossary.py, legal.py
+  portfolio.py, screener.py, screen_filters.py, scanner.py, scripts.py, news.py, notify.py, config.py, glossary.py, legal.py
   cli/         typer + rich + plotext
   gui/         PyQt6 + pyqtgraph
 examples/plugins/   example plugins          docs/   this documentation
