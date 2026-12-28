@@ -118,7 +118,7 @@ class MainWindow(QMainWindow):
         self.calendar = CalendarView(engine, themes, lambda: self.chart.symbol.text().strip(),
                                      settings=settings)  # #266, #330
         self.pairs = PairView(engine, themes, symbols, search, settings)
-        self.basket = PortfolioBacktestView(engine, themes, symbols, settings)  # #148
+        self.basket = PortfolioBacktestView(engine, themes, symbols, settings, search)  # #148
         self.portfolio = PortfolioView(engine, themes, settings=settings, symbol_search=search)
         QTimer.singleShot(2500, self._prewarm_portfolio)  # its first click shows data at once
         self.lab = BacktestView(engine, themes, symbols, search, settings, lambda: self.chart.watchlists.lists)

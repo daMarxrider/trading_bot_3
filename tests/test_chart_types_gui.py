@@ -101,3 +101,23 @@ def test_ratio_typed_in_the_symbol_field_loads_canonically_with_a_division_sign_
     _wait(app, lambda: "BTC/USD:ETH/USD" in engine.calls)
     _wait(app, lambda: c._title.startswith("BTC/USD ÷ ETH/USD"))
     assert c._loaded_symbol == "BTC/USD:ETH/USD" and c._title.startswith("BTC/USD ÷ ETH/USD")
+
+
+def test_vs_takes_several_symbols_in_compare_and_one_in_ratio(chart, monkeypatch):
+    c, app, engine = chart
+    monkeypatch.setattr("tradebot.gui.symbol_dialog.run_async", lambda *a, **k: None)
+    c.symbol.setText("KO")
+    c.type_box.setCurrentText("Compare")
+    d = c.versus_symbols.open_dialog()
+    d.pick("PEP")
+    d.pick("ETH/USDT")
+    d.use()  # loads at once, no Enter
+    assert c.versus.text() == "PEP, ETH/USDT" and d.ratios
+    _wait(app, lambda: len(c.compare) == 2)
+    assert sorted(c.compare) == ["ETH/USDT", "PEP"]
+    c.type_box.setCurrentText("Ratio")
+    d = c.versus_symbols.open_dialog()
+    assert not d.multi and not d.ratios
+    d.pick("AAPL")
+    assert c.versus.text() == "AAPL" and c.charted == "KO:AAPL"
+    _wait(app, lambda: "KO:AAPL" in engine.calls)
