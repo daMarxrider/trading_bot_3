@@ -151,3 +151,34 @@ def index_members(key: str, cache_dir: Path | None = None, now: float | None = N
         if cached and cached.get("symbols"):
             return _cap(key, cached["symbols"]), "stale"
         return _cap(key, BUNDLED[key]), "bundled"
+
+
+# -- groups: an index or a watchlist as one entry of a list of symbols (#448) ----------------------------------
+GROUPS = ("index", "list")
+
+
+def split_group(entry: str) -> tuple[str, str] | None:
+    """``("index", "sp500")`` for ``index:sp500``, ``("list", "Main")`` for ``list:Main``, None for a symbol or a ratio."""
+    kind, colon, name = entry.partition(":")
+    if not colon or kind not in GROUPS or not name or (kind == "index" and name not in INDICES):
+        return None
+    return kind, name
+
+
+def expand_groups(entries, lists: dict[str, list[str]], members=index_members) -> tuple[list[str], list[str]]:
+    """The symbols of ``entries``, each once and in order, and the index keys whose members are not up to date.
+    Loads from the network, so not on the GUI thread."""
+    symbols: dict[str, None] = {}
+    old: list[str] = []
+    for entry in entries:
+        group = split_group(entry)
+        if group is None:
+            symbols[entry] = None
+        elif group[0] == "list":
+            symbols.update(dict.fromkeys(lists.get(group[1], [])))
+        else:
+            found, origin = members(group[1])
+            if origin != "new" and group[1] not in old:
+                old.append(group[1])
+            symbols.update(dict.fromkeys(found))
+    return list(symbols), old

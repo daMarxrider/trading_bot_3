@@ -69,3 +69,13 @@ def test_members_tell_where_they_are_from(tmp_path, monkeypatch):
     assert universes.index_members("dow30", tmp_path, now=1) == (["AAPL"], "new")
     assert universes.index_members("dow30", tmp_path, now=REFRESH_SECONDS + 1) == (["AAPL"], "stale")
     assert universes.index_members("dow30", tmp_path / "empty") == (universes.BUNDLED["dow30"], "bundled")
+
+
+def test_groups_are_one_entry_and_expand_without_duplicates():
+    assert universes.split_group("index:dax40") == ("index", "dax40")
+    assert universes.split_group("list:My list: tech") == ("list", "My list: tech")
+    assert [universes.split_group(e) for e in ("AAPL", "BTC/USD:ETH/USD", "index:nothing", "list:")] == [None] * 4
+    members = {"dax40": (["SAP.DE", "ALV.DE"], "new"), "dow30": (["KO", "AAPL"], "bundled")}
+    symbols, old = universes.expand_groups(["AAPL", "index:dax40", "list:Main", "index:dow30", "list:gone"], {"Main": ["SAP.DE", "BTC/USD"]}, members.get)
+    assert symbols == ["AAPL", "SAP.DE", "ALV.DE", "BTC/USD", "KO"]
+    assert old == ["dow30"]
