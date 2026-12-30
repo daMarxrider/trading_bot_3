@@ -13,7 +13,9 @@ kotlin {
         compileSdk = libs.versions.android.compileSdk.get().toInt()
         minSdk = libs.versions.android.minSdk.get().toInt()
         androidResources { enable = true } // Compose resources (Plex fonts) ship as Android assets
-        withHostTest {} // commonTest runs on the JVM: ./gradlew :composeApp:testAndroidHostTest
+        withHostTest { // commonTest runs on the JVM: ./gradlew :composeApp:testAndroidHostTest
+            isIncludeAndroidResources = true // Robolectric draws real Material popups, which read their strings
+        }
     }
 
     // iOS later: add iosArm64() / iosSimulatorArm64() here; commonMain holds no Android imports.
@@ -44,6 +46,9 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
             implementation(libs.ktor.client.mock)
+        }
+        getByName("androidHostTest").dependencies {
+            implementation(libs.robolectric) // what a popup really paints, and where (EdgeSheetPaintTest)
         }
     }
 }
