@@ -352,7 +352,7 @@ class PublicMarketDataTest {
         for ((query, name) in typed) assertTrue(near(query, SymbolInfo("X", name)), "$query / $name")
         val other = listOf(
             "xiami" to "XIAO-I Corporation", "tesla" to "Texas Instruments", "for" to "Fox Corp.",
-            "US0378331006" to "US0378331005", "865986" to "865985", "apple" to "",
+            "US0378331006" to "US0378331005", "865986" to "865985", "sola" to "SOL / USDT", "apple" to "",
         )
         for ((query, name) in other) assertTrue(!near(query, SymbolInfo("X", name)), "$query / $name")
     }
@@ -364,6 +364,13 @@ class PublicMarketDataTest {
     @Test
     fun aMisspelledNameYahooMissesIsFoundByItsFirstLetters() = runTest {
         val api = FakeApi(noPairs, answer("xiami", warrant), answer("xia", quote("AIXI", "XIAO-I Corporation"), quote("1810.HK", "XIAOMI-W")))
+        assertEquals(listOf("1810.HK", "66316.HK"), market(api).search("xiami").map { it.symbol })
+    }
+
+    @Test
+    fun aPairWithASimilarTickerDoesNotStandInForTheCompany() = runTest {
+        val pairs = "ticker/price" to (HttpStatusCode.OK to """[{"symbol":"XIAOMIBUSDT"}]""")
+        val api = FakeApi(pairs, answer("xiami", warrant), answer("xia", quote("1810.HK", "XIAOMI-W")))
         assertEquals(listOf("1810.HK", "66316.HK"), market(api).search("xiami").map { it.symbol })
     }
 

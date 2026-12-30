@@ -298,7 +298,7 @@ fun canBeMisspelled(query: String): Boolean = query.trim().let { q -> q.length >
  * missing, added, wrong or swapped with its neighbour. "xiami" is near "XIAOMI-W".
  */
 fun near(query: String, match: SymbolInfo): Boolean {
-    if (!canBeMisspelled(query)) return false
+    if (!canBeMisspelled(query) || " / " in match.name) return false // an exchange pair's "SOL / USDT" is no name
     val q = query.trim().lowercase()
     val words = match.name.lowercase().split(' ').filter { it.isNotEmpty() }
     val allowed = if (q.length < 8) 1 else 2
