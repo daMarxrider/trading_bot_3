@@ -9,6 +9,7 @@ androidx-glance = "1.2.0"
 ktor = "3.6.2"
 camerax = "1.7.0"
 zxing = "3.5.4"
+robolectric = "4.18.1"
 kotlinx-coroutines = "1.11.0"
 kotlinx-serialization = "1.13.0"
 android-compileSdk = "37"
@@ -35,6 +36,7 @@ kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-c
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "kotlinx-coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

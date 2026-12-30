@@ -180,7 +180,8 @@ fun ModalBottomSheet(
     val edge = colors.edge
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        modifier = if (edge != null) modifier.edgeSheet(colors, PopupKind.Sheet) else modifier,
+        // Material moves the sheet down inside this modifier, so the paint has to follow it by the same offset
+        modifier = if (edge != null) modifier.edgeSheet(colors, PopupKind.Sheet) { sheetState.requireOffset() } else modifier,
         sheetState = sheetState,
         sheetMaxWidth = sheetMaxWidth,
         sheetGesturesEnabled = sheetGesturesEnabled,

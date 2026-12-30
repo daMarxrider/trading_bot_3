@@ -475,7 +475,7 @@ fun Modifier.edgeTexture(colors: TradebotColors): Modifier {
  * grain, the style's marks, a glow for a screen, and the inked edge. Put it on a popup whose own fill is transparent
  * and whose shape is [EdgeShape]; nothing in a theme without an edge.
  */
-fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind): Modifier {
+fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind, top: () -> Float = { 0f }): Modifier {
     val style = colors.edge ?: return this
     return drawWithCache {
         val path = edgeOutline(style, kind, size, density)
@@ -484,18 +484,20 @@ fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind): Modifier {
         val w = size.width / density
         val h = size.height / density
         onDrawBehind {
-            drawPath(path, colors.menu)
-            clipPath(path) {
-                drawRect(grain, size = Size(size.width, size.height + SHEET_OVERHANG * density))
-                scale(density, density, pivot = Offset.Zero) {
-                    marks(style, Marks(w, h, Random(seed("marks", style.name, kind.name)), colors.text, colors.edgeInk))
-                }
-                if (style.glow) { // wide, faint strokes under the line: clipped, its light falls inwards only
-                    for ((width, alpha) in listOf(14f to 18, 8f to 34, 4f to 70)) {
-                        drawPath(path, colors.edgeInk.copy(alpha = alpha / 255f), style = Stroke(width * density))
+            translate(top = top()) {
+                drawPath(path, colors.menu)
+                clipPath(path) {
+                    drawRect(grain, size = Size(size.width, size.height + SHEET_OVERHANG * density))
+                    scale(density, density, pivot = Offset.Zero) {
+                        marks(style, Marks(w, h, Random(seed("marks", style.name, kind.name)), colors.text, colors.edgeInk))
                     }
+                    if (style.glow) { // wide, faint strokes under the line: clipped, its light falls inwards only
+                        for ((width, alpha) in listOf(14f to 18, 8f to 34, 4f to 70)) {
+                            drawPath(path, colors.edgeInk.copy(alpha = alpha / 255f), style = Stroke(width * density))
+                        }
+                    }
+                    drawPath(path, colors.edgeInk, style = Stroke(EDGE_PEN * density, pathEffect = dashes))
                 }
-                drawPath(path, colors.edgeInk, style = Stroke(EDGE_PEN * density, pathEffect = dashes))
             }
         }
     }
