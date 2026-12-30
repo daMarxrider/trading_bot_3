@@ -133,6 +133,11 @@ def test_yahoo_search_http_parses_and_filters(monkeypatch):
     monkeypatch.setitem(sys.modules, "requests", fake)
     assert yahoo_search_http("nvd") == [SymbolMatch("NVDA", "NVIDIA Corporation", "NASDAQ", "stock")]
     assert seen["params"]["q"] == "nvd" and seen["timeout"] <= 1.0
+    assert seen["params"]["enableFuzzyQuery"] == "false"  # too short to guess at
+    yahoo_search_http("microsft")
+    assert seen["params"]["enableFuzzyQuery"] == "true"
+    yahoo_search_http("US0378331005")
+    assert seen["params"]["enableFuzzyQuery"] == "false"  # one digit off is another security
 
 
 # -- the real protocol, as fish and bash call it ----------------------------------------------------
