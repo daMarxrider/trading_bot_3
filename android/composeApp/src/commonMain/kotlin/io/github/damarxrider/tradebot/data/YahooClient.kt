@@ -87,6 +87,7 @@ class YahooClient(
             parameters.append("q", query)
             parameters.append("quotesCount", "$limit")
             parameters.append("newsCount", "0")
+            parameters.append("enableFuzzyQuery", "${canBeMisspelled(query)}")
         }.build()
         val quotes = http.getJson(SOURCE, url).obj?.get("quotes")?.arr.orEmpty()
         return quotes.mapNotNull { element ->

@@ -37,6 +37,7 @@ def symbols(incomplete: str) -> Completion:
         return [(s, "watchlist") for s in dict.fromkeys(watchlist())]
     cache = DiskCache.from_config()
     search = cli_symbol_search(watchlist, cache.symbols_dir if cache else None)
+    search.typos = False  # a shell only offers what starts with the typed word
     # one letter: watchlist only; from two letters on also crypto pairs and Yahoo
     matches = search.search(incomplete) if len(incomplete.strip()) >= 2 else search.local(incomplete)
     # shells match suggestions against the typed word, not the description, so a search by company
