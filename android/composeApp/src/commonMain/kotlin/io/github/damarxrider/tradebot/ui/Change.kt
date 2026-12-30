@@ -21,7 +21,8 @@ import io.github.damarxrider.tradebot.theme.LocalTradebotType
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-enum class Direction { Up, Down, None }
+/** [Flat]: unchanged at the decimals shown; [None]: no value at all. */
+enum class Direction { Up, Down, Flat, None }
 
 /** A signed figure ready to show: its direction and the text, e.g. `Up` + "+2.41%" or `Down` + "−0.86%". */
 data class FormattedChange(val direction: Direction, val text: String) {
@@ -30,6 +31,7 @@ data class FormattedChange(val direction: Direction, val text: String) {
         get() = when (direction) {
             Direction.Up -> "up ${text.removePrefix("+")}"
             Direction.Down -> "down ${text.removePrefix(MINUS)}"
+            Direction.Flat -> "unchanged"
             Direction.None -> "no value"
         }
 }
@@ -39,17 +41,17 @@ private const val MAX_DECIMALS = 9
 
 /**
  * Formats a change the way the mockups do: sign, en-US digit grouping, fixed [decimals], [suffix].
- * The direction follows the rounded value, so -0.001 at 2 decimals reads "+0.00%" and points up, never "−0.00%".
+ * The direction follows the rounded value, so 0 and -0.001 at 2 decimals read "0.00%" and point nowhere.
  * A missing value (NaN or infinite) gives [Direction.None] and an em dash.
  */
 fun formatChange(value: Double, decimals: Int = 2, suffix: String = "%"): FormattedChange {
     if (!value.isFinite()) return FormattedChange(Direction.None, "—")
     val magnitude = formatFixed(abs(value), decimals)
     val isZero = magnitude.none { it in '1'..'9' }
-    return if (value < 0 && !isZero) {
-        FormattedChange(Direction.Down, "$MINUS$magnitude$suffix")
-    } else {
-        FormattedChange(Direction.Up, "+$magnitude$suffix")
+    return when {
+        isZero -> FormattedChange(Direction.Flat, "$magnitude$suffix")
+        value < 0 -> FormattedChange(Direction.Down, "$MINUS$magnitude$suffix")
+        else -> FormattedChange(Direction.Up, "+$magnitude$suffix")
     }
 }
 
@@ -83,13 +85,13 @@ fun ChangeText(
     val color = when (change.direction) {
         Direction.Up -> colors.up
         Direction.Down -> colors.down
-        Direction.None -> colors.muted
+        Direction.Flat, Direction.None -> colors.muted
     }
     Row(
         modifier.clearAndSetSemantics { contentDescription = change.spoken },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (change.direction != Direction.None) {
+        if (change.direction == Direction.Up || change.direction == Direction.Down) {
             Triangle(pointsUp = change.direction == Direction.Up, color = color)
             Spacer(Modifier.width(4.dp))
         }

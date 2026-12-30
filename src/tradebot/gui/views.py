@@ -155,7 +155,8 @@ def _table(model) -> QTableView:
 def _signed_color(themes: ThemeManager, cols: set[str]):
     def color(col, value):
         if col in cols and isinstance(value, (int, float)) and not (isinstance(value, float) and math.isnan(value)):
-            return qcolor(themes.current.up if value >= 0 else themes.current.down)
+            t = themes.current
+            return qcolor(t.up if value > 0 else t.down if value < 0 else t.muted)
         return None
 
     color.marked = cols  # DataFrameModel prefixes these columns' numbers with an up / down triangle (#191)

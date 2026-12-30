@@ -95,6 +95,7 @@ def test_signed_columns_get_an_up_or_down_triangle(qapp, tmp_path):
     from PyQt6.QtCore import Qt
 
     from tradebot.gui.common import DataFrameModel
+    from tradebot.gui.theme import qcolor
     from tradebot.gui.views import _signed_color
 
     themes = ThemeManager(user_dir=tmp_path)
@@ -102,6 +103,9 @@ def test_signed_columns_get_an_up_or_down_triangle(qapp, tmp_path):
     model = DataFrameModel(df, {"change_1d": lambda v: f"{v:+.1%}"}, colors=_signed_color(themes, {"change_1d"}))
     text = [model.data(model.index(r, 1), Qt.ItemDataRole.DisplayRole) for r in range(3)]
     assert text == ["▲ +2.1%", "▼ -1.3%", "+0.0%"]  # zero is neither
+    inks = [model.data(model.index(r, 1), Qt.ItemDataRole.ForegroundRole) for r in range(3)]
+    t = themes.current
+    assert [getattr(i, "color", lambda i=i: i)().name() for i in inks] == [qcolor(c).name() for c in (t.up, t.down, t.muted)]
     assert model.data(model.index(0, 2), Qt.ItemDataRole.DisplayRole) == "10"  # unmarked columns stay plain
 
 

@@ -14,6 +14,7 @@ from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
+from tradebot.gui.common import change_colour, change_parts
 from tradebot.gui.theme import ThemeManager
 
 MAX_PILLS = 8
@@ -147,9 +148,9 @@ class TickerStrip(QWidget):
         if change is None:
             pill.change.setText("")
             return
-        mark = "▲" if change > 0 else "▼" if change < 0 else ""
-        pill.change.setText(f"{mark} {abs(change) * 100:.2f}%")
-        pill.change.setStyleSheet(f"color: {t.up if change >= 0 else t.down};")
+        mark, figure = change_parts(change)
+        pill.change.setText(f"{mark} {figure.lstrip('+-')}".strip())
+        pill.change.setStyleSheet(f"color: {change_colour(change, t)};")
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

@@ -42,6 +42,7 @@ import io.github.damarxrider.tradebot.data.createMarketData
 import io.github.damarxrider.tradebot.symbols.Watchlists
 import io.github.damarxrider.tradebot.theme.GraphiteColors
 import io.github.damarxrider.tradebot.theme.PaperColors
+import io.github.damarxrider.tradebot.ui.Direction
 import io.github.damarxrider.tradebot.ui.formatChange
 import io.github.damarxrider.tradebot.ui.formatPrice
 import kotlinx.serialization.json.Json
@@ -145,8 +146,12 @@ class WatchlistWidget : GlanceAppWidget() {
                             else {
                                 // colour always pairs with a triangle
                                 val f = formatChange(c)
-                                val isUp = f.direction == io.github.damarxrider.tradebot.ui.Direction.Up
-                                Text((if (isUp) "▲ " else "▼ ") + f.text, style = TextStyle(color = if (isUp) up else down, fontSize = 13.sp))
+                                val (mark, colour) = when (f.direction) {
+                                    Direction.Up -> "▲ " to up
+                                    Direction.Down -> "▼ " to down
+                                    Direction.Flat, Direction.None -> "" to muted
+                                }
+                                Text(mark + f.text, style = TextStyle(color = colour, fontSize = 13.sp))
                             }
                         }
                     }

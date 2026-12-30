@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
 from tradebot.core.models import canonical_symbol, display_symbol, split_pair
 from tradebot.gui.symbol_cell import ROW_HEIGHT, SymbolDelegate
 from tradebot.names import NAMES
-from tradebot.gui.common import last_and_change, run_async
+from tradebot.gui.common import change_colour, change_parts, last_and_change, run_async
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.watchlists import fmt_price
 from tradebot.symbols import (
@@ -378,16 +378,14 @@ class SymbolTableModel(QAbstractTableModel):
             if col == DAY:
                 if quote[1] is None:
                     return "–"
-                change = quote[1]
-                mark = "▲ " if change > 0 else "▼ " if change < 0 else ""  # colour is never the only cue
-                return f"{mark}{change * 100:+.2f}%"
+                return " ".join(p for p in change_parts(quote[1]) if p)  # colour is never the only cue
         elif role == Qt.ItemDataRole.TextAlignmentRole:
             if col in (LAST, DAY):
                 return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
             return Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         elif role == Qt.ItemDataRole.ForegroundRole and theme is not None:
-            if col == DAY and quote and quote[1]:
-                return QColor(theme.up if quote[1] > 0 else theme.down)
+            if col == DAY and quote and quote[1] is not None:
+                return QColor(change_colour(quote[1], theme))
             if col in (NAME, EXCHANGE) or (col in (LAST, DAY) and not quote):
                 return QColor(theme.muted)
         elif role == Qt.ItemDataRole.FontRole and col == SYMBOL:
