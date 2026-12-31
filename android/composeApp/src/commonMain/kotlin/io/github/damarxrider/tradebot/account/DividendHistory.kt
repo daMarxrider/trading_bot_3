@@ -258,7 +258,8 @@ internal fun HistoryView(state: PortfolioState) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Text(moneyIn(paid, currency), color = colors.text, style = type.title)
         val whenText = if (year == null) "in all years" else if (year == today.year) "so far in $year" else "in $year"
-        Text("${if (shownKind == 2) "entitled" else "paid"} $whenText, ${if (gross) "before" else "after"} tax", color = colors.muted, style = type.secondary)
+        val average = if (year == null) "" else " · ${money(paid / if (year == today.year) today.month else 12)} a month"
+        Text("${if (shownKind == 2) "entitled" else "paid"} $whenText, ${if (gross) "before" else "after"} tax$average", color = colors.muted, style = type.secondary)
         val was = if (year == null) 0.0 else paidBefore(ps, year, today, gross)
         if (was > 0) Row(verticalAlignment = Alignment.CenterVertically) {
             ChangeText((paid / was - 1) * 100, decimals = 1, style = type.figure)
