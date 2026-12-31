@@ -7,14 +7,21 @@ import io.github.damarxrider.tradebot.data.MarketDataException
 import io.github.damarxrider.tradebot.data.getJson
 import io.github.damarxrider.tradebot.news.yahooSymbol
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.URLBuilder
 import io.ktor.http.appendPathSegments
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -72,6 +79,9 @@ class CompanyClient(
     private val companies = mutableMapOf<String, Kept<Company>>()
     private val more = mutableMapOf<String, Kept<Company>>()
     private val chain = OnChain(http)
+    private var tickers: List<SecTicker> = emptyList()
+    private val reports = mutableMapOf<Pair<Int, String>, Map<String, List<Fact>>>()
+    private val older = mutableMapOf<String, Kept<List<Year>>>()
 
     /** Never throws: [Company.error] says why there is nothing, or why an older one could not be renewed. Main-safe. */
     suspend fun load(symbol: String, refresh: Boolean = false): Company {
@@ -91,8 +101,13 @@ class CompanyClient(
         }
     }
 
-    /** [c] with what takes longer: a coin's network, and for a fund too the prices to compare with. Never throws. */
+    /** [c] with what takes longer: a coin's network, for a fund too the prices to compare with, a company's older years. Never throws. */
     suspend fun loadMore(c: Company): Company {
+        if (c.kind == Kind.Company) {
+            val kept = older[c.symbol]?.takeIf { now() - it.at < LONG }?.value
+            val years = kept ?: withContext(Dispatchers.Default) { quietly { olderYears(c) } }?.also { older[c.symbol] = Kept(it, now()) }
+            return c.withOlder(years ?: older[c.symbol]?.value.orEmpty())
+        }
         if (c.kind != Kind.Fund && c.kind != Kind.Coin) return c
         val kept = more[c.symbol]?.takeIf { now() - it.at < LONG }?.value
         val found = kept ?: withContext(Dispatchers.Default) {
@@ -106,6 +121,65 @@ class CompanyClient(
         }
         if (kept == null && (found.others.isNotEmpty() || found.network.isNotEmpty())) more[c.symbol] = Kept(found, now())
         return c.copy(others = found.others, network = found.network, owners = found.owners)
+    }
+
+    /** The business years before Yahoo's, each with the price at its end; empty when the SEC doesn't have the company. */
+    private suspend fun olderYears(c: Company): List<Year> {
+        if (c.years.isEmpty()) return emptyList()
+        if (tickers.isEmpty()) tickers = secTickers(sec(SEC_TICKERS) ?: return emptyList())
+        val numbers = secNumbers(c.symbol, c.text("longName").ifEmpty { c.text("shortName") }, tickers)
+        if (numbers.isEmpty()) return emptyList()
+        val known = c.years.associate { y ->
+            y.end to listOf(
+                "sales" to y.sales, "cost" to y.cost, "gross" to y.gross, "research" to y.research, "selling" to y.selling, "operating" to y.operating, "tax" to y.tax,
+                "minority" to y.minority, "profit" to y.profit, "dividends" to y.dividends?.let { -it }, "buybacks" to y.buybacks?.let { -it }, "shares" to y.shares,
+            ).mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
+        }
+        val (closes, splits) = months(c.symbol)
+        for (number in numbers) {
+            val found = olderYears(known, (listOf(number) + EARLIER[number].orEmpty()).map { n ->
+                reports.getOrPut(n to c.books) { secYearly(sec(secFacts(n)) ?: JsonObject(emptyMap()), c.books) }
+            }, splits)
+            if (found.isEmpty()) continue
+            return parseYears(found.entries.associate { (end, row) ->
+                val price = closes[end.year to end.month]
+                end.toString() to JsonObject((if (price == null) row else row + ("price" to price)).mapValues { JsonPrimitive(it.value) })
+            })
+        }
+        return emptyList()
+    }
+
+    /** The SEC's answer; null for a company it doesn't have. */
+    private suspend fun sec(url: String): JsonElement? {
+        val answer = http.get(url) { header(HttpHeaders.UserAgent, SEC_AGENT) }
+        if (answer.status == HttpStatusCode.NotFound) return null
+        if (!answer.status.isSuccess()) throw MarketDataException("$SEC: HTTP ${answer.status.value}")
+        return Json.parseToJsonElement(answer.bodyAsText())
+    }
+
+    /** Every month's last close, by year and month, and the splits: day and ratio. */
+    private suspend fun months(ticker: String): Pair<Map<Pair<Int, Int>, Double>, List<Pair<Day, Double>>> {
+        val url = URLBuilder("https://query1.finance.yahoo.com").apply {
+            appendPathSegments("v8", "finance", "chart", ticker)
+            parameters.append("interval", "1mo")
+            parameters.append("range", "max")
+            parameters.append("events", "split")
+        }.build()
+        val r = http.getJson(SOURCE, url).obj?.get("chart").obj?.get("result").arr.firstOrNull().obj
+        val offset = r?.get("meta").obj?.get("gmtoffset").num ?: 0.0
+        fun day(stamp: Double) = Day.ofMillis(((stamp + offset) * 1000).toLong())
+        val close = r?.get("indicators").obj?.get("quote").arr.firstOrNull().obj?.get("close").arr
+        val closes = r?.get("timestamp").arr.mapIndexedNotNull { i, t ->
+            // a month begins at midnight there; summer time can put that an hour into the month before
+            val d = day((t.num ?: return@mapIndexedNotNull null) + 7200)
+            close.getOrNull(i).num?.let { (d.year to d.month) to it }
+        }.toMap()
+        val splits = r?.get("events").obj?.get("splits").obj.orEmpty().values.mapNotNull { s ->
+            val o = s.obj
+            val down = o?.get("denominator").num?.takeIf { it > 0 } ?: return@mapNotNull null
+            day(o?.get("date").num ?: return@mapNotNull null) to (o?.get("numerator").num ?: return@mapNotNull null) / down
+        }
+        return closes to splits
     }
 
     private suspend fun fetch(symbol: String): Company = coroutineScope {

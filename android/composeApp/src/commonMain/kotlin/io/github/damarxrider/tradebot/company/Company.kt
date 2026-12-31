@@ -38,6 +38,8 @@ data class Company(
     val network: Map<String, List<Point>> = emptyMap(),
     val owners: Owners? = null,
     val others: Map<String, List<Point>> = emptyMap(),
+    /** The years before this one are from the SEC (#445), "": none are. */
+    val older: String = "",
     val error: String = "",
 ) {
     fun num(key: String): Double? = info[key]?.toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -79,6 +81,8 @@ data class Year(
     val end: Day, val sales: Double? = null, val cost: Double? = null, val gross: Double? = null, val research: Double? = null,
     val selling: Double? = null, val operating: Double? = null, val tax: Double? = null, val minority: Double? = null, val profit: Double? = null,
     val dividends: Double? = null, val buybacks: Double? = null, val shares: Double? = null,
+    /** The year's last close, for a year the daily prices don't reach. */
+    val price: Double? = null,
 ) {
     val label: String get() = end.year.toString()
 }
@@ -92,6 +96,9 @@ data class Owners(val coins: Double?, val count: Int, val companies: List<Owner>
 data class Owner(val name: String, val country: String, val coins: Double, val share: Double)
 
 internal const val SLIVER = 0.003
+
+/** Sales this many times cost and gross profit together are those before rebates (Novo Nordisk's at Yahoo). */
+private const val INFLATED = 1.5
 internal const val RATE = "US interest rate"
 
 /** A stock, a fund or a crypto pair, going by the symbol; not a ratio, an index, a future or a currency. */
@@ -110,18 +117,7 @@ private fun points(rows: JsonElement?, value: Int = 1): List<Point> =
 
 /** The raw form of the desktop's `fetch_raw` as a [Company]; years without sales and profit are left out. */
 fun parseCompany(symbol: String, raw: JsonObject): Company {
-    val years = raw["years"].obj.orEmpty().entries.sortedBy { it.key }.mapNotNull { (end, row) ->
-        val f = row.obj ?: return@mapNotNull null
-        fun spent(key: String) = f[key].num?.let { if (it == 0.0) 0.0 else -it } // money spent is negative there
-        val cost = f["cost"].num
-        val gross = f["gross"].num
-        val y = Year(
-            Day.parse(end) ?: return@mapNotNull null, f["sales"].num ?: if (cost != null && gross != null) cost + gross else null, cost, gross,
-            f["research"].num, f["selling"].num, f["operating"].num, f["tax"].num, f["minority"].num, f["profit"].num,
-            spent("dividends"), spent("buybacks"), f["shares"].num,
-        )
-        y.takeIf { it.sales != null || it.profit != null }
-    }
+    val years = parseYears(raw["years"].obj.orEmpty())
     val fund = raw["fund"].obj
     fun shares(part: String) = fund?.get(part).obj.orEmpty().mapNotNull { (k, v) -> v.num?.takeIf { it > 0 }?.let { k to it } }.toMap()
     return Company(
@@ -135,6 +131,30 @@ fun parseCompany(symbol: String, raw: JsonObject): Company {
         },
         shares("classes"), shares("sectors"), shares("ratings"), shares("averages"),
     )
+}
+
+/** [raw]: the year's end -> its figures, money spent negative. */
+internal fun parseYears(raw: Map<String, JsonElement>): List<Year> =
+    raw.entries.sortedBy { it.key }.mapNotNull { (end, row) ->
+        val f = row.obj ?: return@mapNotNull null
+        fun spent(key: String) = f[key].num?.let { if (it == 0.0) 0.0 else -it } // money spent is negative there
+        val cost = f["cost"].num
+        val gross = f["gross"].num
+        val sales = f["sales"].num
+        val whole = if (cost != null && gross != null) cost + gross else null
+        val y = Year(
+            Day.parse(end) ?: return@mapNotNull null, if (whole != null && (sales == null || (whole > 0 && whole * INFLATED < sales))) whole else sales, cost, gross,
+            f["research"].num, f["selling"].num, f["operating"].num, f["tax"].num, f["minority"].num, f["profit"].num,
+            spent("dividends"), spent("buybacks"), f["shares"].num, f["price"].num,
+        )
+        y.takeIf { it.sales != null || it.profit != null }
+    }
+
+/** With business years from before the known ones. */
+internal fun Company.withOlder(found: List<Year>): Company {
+    val first = years.firstOrNull() ?: return this
+    val before = found.filter { it.end < first.end }
+    return if (before.isEmpty()) this else copy(years = before + years, older = older.ifEmpty { first.label })
 }
 
 /** With the raw form of the desktop's `fetch_more`. */
