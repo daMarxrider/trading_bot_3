@@ -36,7 +36,7 @@ RESTATED = 0.10  #: and one year as two names have it, after a change of the acc
 NAMES = {
     "sales": ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "RevenuesNetOfInterestExpense",
               "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet", "SalesRevenueGoodsNet",
-              "SalesRevenueServicesNet", "Revenue", "RevenueFromContractsWithCustomers"),
+              "SalesRevenueServicesNet", "Revenue", "RevenueFromContractsWithCustomers", "RevenueFromSaleOfGoods"),
     "cost": ("CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold", "CostOfSales"),
     "gross": ("GrossProfit",),
     "research": ("ResearchAndDevelopmentExpense", "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),

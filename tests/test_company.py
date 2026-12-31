@@ -714,6 +714,13 @@ def test_the_older_years_are_asked_for_in_yahoos_form(monkeypatch):
     assert asked["years"]["2025-12-31"]["dividends"] == -8e9 and asked["years"]["2025-12-31"]["sales"] == 100e9
 
 
+@pytest.mark.parametrize("sales, cost, gross, shown", [(729e9, 59e9, 250e9, 309e9), (110e9, 40e9, 60e9, 110e9), (None, 40e9, 60e9, 100e9), (100e9, None, 60e9, 100e9)])
+def test_sales_before_rebates_give_way_to_cost_and_gross_profit(sales, cost, gross, shown):
+    raw = raw_company()
+    raw["years"]["2025-12-31"].update(sales=sales, cost=cost, gross=gross)
+    assert make(raw).years[-1].sales == shown
+
+
 def test_growth_over_a_few_years_says_that_no_more_are_known():
     raw = raw_company()
     assert "Earlier years are not known" in ask(make(raw), "growing").text

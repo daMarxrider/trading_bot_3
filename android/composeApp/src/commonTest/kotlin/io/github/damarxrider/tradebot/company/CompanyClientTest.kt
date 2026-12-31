@@ -75,6 +75,36 @@ class CompanyClientTest {
         assertEquals(listOf(1.25, 0.2, null), listOf("regularMarketChangePercent", "netExpenseRatio", "forwardPE").map { c.num(it) })
     }
 
+    private val years = """{"timeseries": {"result": [
+        {"annualTotalRevenue": [{"asOfDate": "2024-12-31", "reportedValue": {"raw": 80.0}}, {"asOfDate": "2025-12-31", "reportedValue": {"raw": 100.0}}]},
+        {"annualNetIncome": [{"asOfDate": "2024-12-31", "reportedValue": {"raw": 20.0}}, {"asOfDate": "2025-12-31", "reportedValue": {"raw": 24.0}}]}]}}"""
+    private fun fact(vararg values: Pair<Int, Int>) = values.joinToString(prefix = "{\"units\": {\"EUR\": [", postfix = "]}}") { (y, v) ->
+        """{"start": "$y-01-01", "end": "$y-12-31", "val": $v, "form": "20-F", "filed": "${y + 1}-02-20"}"""
+    }
+
+    @Test
+    fun aCompanysOlderYearsComeFromTheSecWithThePriceAtTheirEnd() = runTest {
+        val months = """{"chart": {"result": [{"meta": {"gmtoffset": 3600}, "timestamp": [${stamp(Day(2023, 12, 1)) - 3600}], "indicators": {"quote": [{"close": [33.0]}]}}]}}"""
+        val web = Web(
+            "quoteSummary" to summary(stock), "timeseries" to years, "interval=1mo" to months, "company_tickers" to """{"0": {"cik_str": 7, "ticker": "EXA", "title": "EXAMPLE AG"}}""",
+            "CIK0000000007" to """{"facts": {"ifrs-full": {"Revenue": ${fact(2022 to 50, 2023 to 64, 2024 to 80, 2025 to 100)}, "ProfitLoss": ${fact(2023 to 16, 2024 to 20, 2025 to 24)}}}}""",
+        )
+        val client = web.client()
+        val c = client.loadMore(client.load("EX.DE"))
+        assertEquals(listOf(50.0, 64.0, 80.0, 100.0), c.years.map { it.sales })
+        assertEquals("2024" to 33.0, c.older to c.years[1].price)
+        val asked = web.asked.size
+        assertEquals(c.years, client.loadMore(client.load("EX.DE")).years)
+        assertEquals(asked, web.asked.size)
+    }
+
+    @Test
+    fun withoutTheSecTheKnownYearsStay() = runTest {
+        val client = Web("quoteSummary" to summary(stock), "timeseries" to years).client()
+        val c = client.loadMore(client.load("EX.DE"))
+        assertEquals(listOf("2024", "2025") to "", c.years.map { it.label } to c.older)
+    }
+
     @Test
     fun withoutTheQuoteTheDaysChangeIsStillInPercent() = runTest {
         val c = Web("quoteSummary" to summary(stock)).client().load("EX.DE")

@@ -78,6 +78,7 @@ SAME_PRICE = onchain.SAME_PRICE
 OTHERS = {"US stocks": "^GSPC", "Gold": "GC=F", "Bitcoin": "BTC-USD", "US government bonds": "TLT"}
 RATE = "US interest rate"  #: the yield of ten-year US government bonds, in percent; among the ``others``, but not compared as they are
 RATE_TICKER = "^TNX"
+INFLATED = 1.5  #: sales this many times cost and gross profit together are those before rebates (Novo Nordisk's at Yahoo: 729 bn for 309)
 FEW = 5  #: with no more business years than this, the answer says that it doesn't know more
 SLIVER = 0.003  #: a remainder below this share of sales isn't worth a bar
 KINDS = {"EQUITY": "company", "ETF": "fund", "MUTUALFUND": "fund", "CRYPTOCURRENCY": "coin"}
@@ -1216,7 +1217,7 @@ def parse_years(raw: dict) -> list[Year]:
             if figures.get(k) is not None:
                 figures[k] = -figures[k] or 0.0
         y = Year(date.fromisoformat(end), **figures)
-        if y.sales is None and y.cost is not None and y.gross is not None:
+        if y.cost is not None and y.gross is not None and (y.sales is None or 0 < (y.cost + y.gross) * INFLATED < y.sales):
             y.sales = y.cost + y.gross
         if y.sales is not None or y.profit is not None:
             years.append(y)

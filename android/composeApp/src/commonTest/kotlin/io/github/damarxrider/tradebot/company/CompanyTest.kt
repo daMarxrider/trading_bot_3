@@ -37,6 +37,31 @@ class CompanyTest {
         assertTrue(abs(expected - actual) <= max(abs(expected), 1.0) * 1e-6, "$what: expected $expected, got $actual")
 
     @Test
+    fun theOlderYearsAreTheDesktops() {
+        val sec = golden.getValue("sec").jsonObject
+        fun figures(key: String) = sec.getValue(key).jsonObject.entries.associate { (end, row) -> Day.parse(end)!! to row.jsonObject.mapValues { it.value.jsonPrimitive.double } }
+        val splits = sec.list("splits").map { Day.parse(it.jsonArray[0].jsonPrimitive.content)!! to it.jsonArray[1].jsonPrimitive.double }
+        val found = olderYears(figures("years"), sec.list("facts").map { secYearly(it, "USD") }, splits)
+        val wanted = figures("older")
+        assertEquals(wanted.keys, found.keys)
+        wanted.forEach { (end, row) ->
+            assertEquals(row.keys, found.getValue(end).keys, "$end")
+            row.forEach { (key, v) -> assertClose(v, found.getValue(end).getValue(key), "$end $key") }
+        }
+        val tickers = secTickers(sec.getValue("tickers"))
+        sec.list("numbers").map { it.jsonArray }.forEach { (symbol, name, numbers) ->
+            assertEquals(numbers.jsonArray.map { it.jsonPrimitive.int }, secNumbers(symbol.jsonPrimitive.content, name.jsonPrimitive.content, tickers), "$symbol")
+        }
+    }
+
+    @Test
+    fun narrowBarsLeaveOutTheSameWordsAsTheDesktops() = golden.list("spoken").map { it.jsonArray }.forEach { (texts, labels, step, wanted) ->
+        fun widths(a: kotlinx.serialization.json.JsonElement) = a.jsonArray.map { it.jsonPrimitive.double.toFloat() }
+        val found = spokenBars(widths(texts), widths(labels), step.jsonPrimitive.double.toFloat(), 6f)
+        assertEquals(wanted.jsonArray.map { r -> r.jsonArray.map { it.jsonPrimitive.int } }, found.map { (i, near) -> listOf(i, near.first, near.last) })
+    }
+
+    @Test
     fun theFlowIsTheDesktops() = cases.forEach { case ->
         val c = load(case)
         val e = case.getValue("expected").jsonObject

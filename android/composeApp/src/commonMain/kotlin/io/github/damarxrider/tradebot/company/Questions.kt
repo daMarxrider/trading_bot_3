@@ -55,12 +55,15 @@ private fun one(v: Double?) = v?.let { formatFixed(it, 1) }
 
 // -- companies ------------------------------------------------------------------------------------
 
+/** With no more business years than this, the answer says that it doesn't know more. */
+private const val FEW = 5
+
 /** The price/earnings ratio at the end of each profitable business year, for accounts in the price's currency only. */
 fun priceEarnings(c: Company): List<Pair<String, Double>> {
     val (unit, divisor) = unitOf(c.currency)
     if (unit != c.books) return emptyList()
     return c.years.mapNotNull { y ->
-        val price = c.prices.lastOrNull { it.first <= y.end && y.end.epochDay - it.first.epochDay <= 10 }?.second ?: return@mapNotNull null
+        val price = c.prices.lastOrNull { it.first <= y.end && y.end.epochDay - it.first.epochDay <= 10 }?.second ?: y.price ?: return@mapNotNull null
         val profit = y.profit?.takeIf { it > 0 } ?: return@mapNotNull null
         val shares = y.shares?.takeIf { it != 0.0 } ?: return@mapNotNull null
         y.label to price / divisor * shares / profit
@@ -105,6 +108,7 @@ private fun growing(c: Company): Question {
     val rate = (known.last().sales!! / known.first().sales!!).pow(1.0 / span) - 1
     val flat = abs(rate) < 0.005
     var text = "Average change of ${if (c.financial) "income" else "sales"} since ${known.first().label}."
+    if (known.size <= FEW) text += " Earlier years are not known."
     if (latest != null) text += " The latest quarter ${if (latest >= 0) "grew" else "shrank"} ${formatFixed(abs(latest) * 100, 0)}% on a year earlier."
     val shown = c.years.filter { it.sales != null && it.sales != 0.0 }
     return Question(
