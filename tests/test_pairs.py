@@ -53,7 +53,8 @@ def engine(**frames):
             df = frames[symbol]
             return df[(df.index >= start) & (df.index < end)]
 
-    return MarketDataEngine([P("p")], disk=False)
+    # every leg is in USD unless a test says otherwise: the default lookup would ask Yahoo
+    return MarketDataEngine([P("p")], disk=False, currency_lookup=lambda symbol: "USD")
 
 
 def test_spread_symbol_is_the_ratio_on_common_candles():
@@ -86,7 +87,7 @@ def test_spread_without_common_candles_raises():
     a = make_ohlc(10, seed=1)
     b = a.copy()
     b.index = b.index + pd.Timedelta(hours=7)
-    with pytest.raises(DataUnavailable):
+    with pytest.raises(DataUnavailable, match="common"):
         engine(KO=a, PEP=b).get_ohlc("KO:PEP", start=a.index[0], end=a.index[-1] + pd.Timedelta(days=2))
 
 
