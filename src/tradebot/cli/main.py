@@ -2082,6 +2082,8 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
               by: Annotated[str, typer.Option(help="Group the dividends received by year, month or holding",
                                               autocompletion=complete.choices(("year", ""), ("month", ""),
                                                                               ("holding", "")))] = "year",
+              split: Annotated[bool, typer.Option("--split", help="With --by month or year: also what each stock and "
+                                                  "ETF paid in it")] = False,
               days: Annotated[int, typer.Option(help="Upcoming dividends within this many days")] = 90,
               history: Annotated[bool, typer.Option("--history", help="Per year: the dividends the shares held on "
                                                     "each ex-date were entitled to, sold securities included, "
@@ -2152,6 +2154,8 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
             r.add_row(row.key, str(row.count), f"{row.gross:,.2f} {row.currency}", f"{row.tax:,.2f}",
                       f"[bold]{row.net:,.2f}[/]")
         console.print(r)
+        if split and by != "holding":
+            _dividend_split(received, by)
     else:
         console.print("[dim]dividends received: set transactions_csv under [brokers.scalable] to Scalable's "
                       "transaction export[/]")
@@ -2178,6 +2182,23 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
             _dividend_growth(growths, {h.symbol: h.annual_income for h in stocks})
         if project:
             _dividend_projection({h.symbol: h.annual_income for h in stocks}, growths, period, project)
+
+
+def _dividend_split(received: list, by: str) -> None:
+    """What each holding paid in every month or year, net."""
+    from tradebot import dividends as dv
+
+    t = Table(title=f"who paid, by {by} (net)")
+    for c in (by, "holding", "net", "share"):
+        t.add_column(c, justify="right" if c in ("net", "share") else "left")
+    cut = 7 if by == "month" else 4
+    for total in dv.received_by(received, by):
+        mine = [d for d in received if d.day.isoformat()[:cut] == total.key and d.currency == total.currency]
+        for i, r in enumerate(dv.received_by(mine, "holding")):
+            t.add_row("" if i else total.key, escape(r.key), f"{r.net:,.2f} {r.currency}",
+                      f"{r.net / total.net * 100:.0f}%" if total.net else "–")
+        t.add_section()
+    console.print(t)
 
 
 def _dividend_history(brokers: list[str], engine, received: list, rules) -> None:

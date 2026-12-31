@@ -253,6 +253,9 @@ def test_the_dividends_command_shows_income_received_and_upcoming(config, tmp_pa
     assert out.output.count(f"{soon:%Y-%m-%d}") == 2, "in full in the income table and upcoming"
     assert "3.00" in out.output, "expected: 10 x 0.3"
     assert CliRunner().invoke(app, ["dividends", "--by", "week"]).exit_code != 0
+    out = CliRunner().invoke(app, ["dividends", "--by", "month", "--split"], terminal_width=200).output
+    part = out[out.index("who paid, by month"):]
+    assert "2024-11" in part and "Fund" in part and "1,234.50 EUR" in part and "100%" in part
 
 
 def test_calendar_dividends_lists_the_watchlist_stocks_dates(config, monkeypatch):
@@ -591,3 +594,63 @@ def test_dividends_are_converted_into_the_portfolio_currency_at_their_own_dates(
     [sale] = realisations_in(rules, [sold])
     assert (sale.proceeds, sale.cost) == (80.0, 60.0)
     assert realisations_in(rules, None) is None
+
+
+# -- single payments: by month and holding (#462) ----------------------------------------------------
+def _dist(day, net, tax=0.0, isin="I1", name="Acme Corp", currency="USD"):
+    return dv.Distribution(date.fromisoformat(day), isin, name, net, tax, 0.0, currency)
+
+
+def _snap(rows, **kw):
+    return snap([(date.fromisoformat(d), v) for d, v in rows], **kw)
+
+
+def _ent(day, shares, per, isin="I1", symbol="ACME", currency="USD"):
+    return dv.Entitlement(date.fromisoformat(day), isin, symbol, "Acme Corp", shares, per, currency)
+
+
+def test_a_booking_gets_the_shares_of_the_ex_date_whose_amount_it_fits():
+    ents = [_ent("2025-02-10", 10, 1.0), _ent("2025-05-10", 20, 1.0), _ent("2024-05-10", 20, 1.0)]
+    booked = [_dist("2025-05-20", 17.0, 3.0), _dist("2025-06-01", 50.0), _dist("2025-05-20", 5.0, isin="I2", name="Fund")]
+    acme, odd, fund = dv.received_payments(booked, {"I1": "ACME"}, ents)
+    assert (acme.key, acme.shares, acme.per_share, acme.gross, acme.net, acme.tax) == ("ACME", 20, 1.0, 20.0, 17.0, 3.0)
+    assert odd.shares is None, "no ex-date's amount is near it"
+    assert fund.key == "Fund", "without a ticker the broker's name stands"
+
+
+def test_what_is_still_expected_this_year_runs_on_at_the_usual_gap_and_ends_with_the_year():
+    s = _snap([("2025-01-10", 0.5), ("2025-04-10", 0.5), ("2025-07-10", 0.5)])
+    paid = [dv.Payment(date(2025, 7, 20), "ACME", "", 10.0, 8.0, "USD")]
+    due = dv.expected_payments([("ACME", 10), ("ACME", 10)], {"ACME": s}, paid, date(2025, 8, 1))
+    assert [p.day.month for p in due] == [10] and due[0].expected
+    assert due[0].gross == pytest.approx(10.0) and due[0].net == pytest.approx(8.0), "both lots, taxed as the last payment"
+    monthly = _snap([(f"2025-{m:02d}-05", 0.1) for m in range(1, 8)])
+    assert [p.day.month for p in dv.expected_payments([("ACME", 1)], {"ACME": monthly}, (), date(2025, 7, 20))] == [8, 9, 10, 11, 12]
+
+
+def test_a_dividend_past_its_ex_date_but_not_yet_paid_is_expected_on_its_payment_date():
+    s = _snap([("2025-01-10", 0.5), ("2025-04-10", 0.5), ("2025-07-10", 0.5)], pay=date(2025, 8, 14))
+    days = [p.day for p in dv.expected_payments([("ACME", 1)], {"ACME": s}, (), date(2025, 8, 1))]
+    assert days[0] == date(2025, 8, 14) and len(days) == 2
+    assert date(2025, 8, 14) not in [p.day for p in dv.expected_payments([("ACME", 1)], {"ACME": s}, (), date(2025, 8, 1), True)]
+
+
+def test_payers_compare_the_running_year_with_the_same_days_and_a_past_year_with_the_whole_one():
+    ps = dv.received_payments([_dist("2024-03-01", 10), _dist("2024-11-01", 10), _dist("2025-03-01", 15, 5),
+                               _dist("2023-03-01", 5), _dist("2024-06-01", 99, isin="I2", name="Sold")], {"I1": "ACME"})
+    ps += [dv.Payment(date(2025, 11, 1), "ACME", "", 20, 15, "USD", expected=True)]
+    today = date(2025, 6, 15)
+    acme, sold = dv.payers(ps, 2024, today)
+    assert (acme.key, sold.key) == ("Sold", "ACME") and sold.before == 5
+    (now,) = dv.payers(ps, 2025, today)
+    assert (now.count, now.net, now.expected, now.before) == (1, 15, 15, 10), "November 2024 is still to come"
+    assert dv.payers(ps, 2025, today, gross=True)[0].expected == 20
+    assert {p.key: p.count for p in dv.payers(ps, None, today)} == {"Sold": 1, "ACME": 4}
+
+
+def test_the_bars_are_the_months_of_a_year_or_every_year_without_a_hole():
+    ps = dv.received_payments([_dist("2022-03-01", 10), _dist("2024-03-01", 7), _dist("2024-03-20", 3)], {"I1": "ACME"})
+    months = dv.bar_parts(ps, 2024)
+    assert [m for m, _ in months] == list(range(1, 13)) and months[2][1] == {"ACME": (10, 0)} and months[3][1] == {}
+    assert [(y, sum(a for a, _ in b.values())) for y, b in dv.bar_parts(ps, None)] == [(2022, 10), (2023, 0), (2024, 10)]
+    assert dv.bar_parts([], None) == []

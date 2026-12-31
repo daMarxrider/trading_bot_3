@@ -103,10 +103,7 @@ def received_so_far(dists: Iterable[Distribution],
     """Net received from 1 January to ``today``, and in the same days of the year before
     (29 February counts as the 28th then)."""
     today = today or date.today()
-    try:
-        then = today.replace(year=today.year - 1)
-    except ValueError:  # 29 February
-        then = today.replace(year=today.year - 1, day=28)
+    then = _year_before(today)
     dists = list(dists)
     now_net = sum(d.net for d in dists if date(today.year, 1, 1) <= d.day <= today)
     before = sum(d.net for d in dists if date(then.year, 1, 1) <= d.day <= then)
@@ -356,6 +353,163 @@ def history(ents: Iterable[Entitlement], dists: Iterable[Distribution]) -> list[
     return [YearRow(y, *v) for y, v in sorted(years.items())]
 
 
+# -- single payments: by month and holding (#462) ---------------------------------------------------
+
+#: how long after its ex-date a dividend is looked for among the broker's bookings
+PAID_WITHIN = 120
+#: how far the shares times Yahoo's dividend may be from what was booked for the two to belong together
+SAME_AMOUNT = 0.1
+
+
+@dataclass(frozen=True)
+class Payment:
+    """One dividend of one holding: booked by the broker, entitled to by the shares held, or still ``expected``."""
+
+    day: date
+    key: str  #: the ticker; the broker's name of a security without one
+    name: str
+    gross: float
+    net: float
+    currency: str
+    shares: float | None = None
+    per_share: float | None = None
+    expected: bool = False
+
+    @property
+    def tax(self) -> float:
+        return self.gross - self.net
+
+    def amount(self, gross: bool = False) -> float:
+        return self.gross if gross else self.net
+
+
+def received_payments(dists: Iterable[Distribution], tickers: dict[str, str],
+                      ents: Iterable[Entitlement] = ()) -> list[Payment]:
+    """The broker's bookings, with the shares and the dividend per share of the entitlement each one fits: the closest
+    amount among the ex-dates of the last :data:`PAID_WITHIN` days, none when all are too far off."""
+    by_isin = defaultdict(list)
+    for e in ents:
+        by_isin[e.isin].append(e)
+    out = []
+    for d in dists:
+        fits = [(abs(e.amount - d.gross), -e.day.toordinal(), e) for e in by_isin[d.isin]
+                if 0 <= (d.day - e.day).days <= PAID_WITHIN and e.currency == d.currency
+                and abs(e.amount - d.gross) <= SAME_AMOUNT * d.gross]
+        e = min(fits, key=lambda f: f[:2])[2] if fits else None
+        out.append(Payment(d.day, tickers.get(d.isin) or d.name or d.isin, d.name, d.gross, d.net, d.currency,
+                           e.shares if e else None, e.per_share if e else None))
+    return out
+
+
+def entitled_payments(ents: Iterable[Entitlement]) -> list[Payment]:
+    """What the shares held on each ex-date were entitled to, before tax, on the ex-date."""
+    return [Payment(e.day, e.symbol, e.name, e.amount, e.amount, e.currency, e.shares, e.per_share) for e in ents]
+
+
+def expected_payments(holdings: Iterable[tuple[str, float]], snaps: dict[str, Snapshot], paid: Iterable[Payment] = (),
+                      today: date | None = None, by_ex_date: bool = False) -> list[Payment]:
+    """What the ``(symbol, shares)`` held still pay this year: the next dividend, then one each usual gap. On the payment
+    date where it is known, else (and with ``by_ex_date``) on the ex-date. Net of the tax rate of the holding's last
+    payment in ``paid``; without one nothing is taken off."""
+    today = today or date.today()
+    end = date(today.year, 12, 31)
+    shares: dict[str, float] = defaultdict(float)
+    for symbol, n in holdings:
+        shares[symbol] += n
+    last: dict[str, Payment] = {}
+    for p in paid:
+        if p.gross > 0 and (p.key not in last or p.day >= last[p.key].day):
+            last[p.key] = p
+    out = []
+    for symbol, n in shares.items():
+        snap = snaps.get(symbol)
+        if snap is None or n <= 0:
+            continue
+        due = []
+        past = [x for x in _paid(snap) if x[0] < today]
+        pay = snap.dividend_pay
+        if not by_ex_date and past and pay and today < pay <= end and 0 <= (pay - past[-1][0]).days <= PAID_WITHIN \
+                and (snap.next_event("dividend", today) is None or pay < snap.next_event("dividend", today).day):
+            due.append((pay, past[-1][1]))  # past its ex-date, the money is on its way
+        if nxt := next_dividend(snap, today):
+            due.append((nxt.pay_day if nxt.pay_day and not by_ex_date else nxt.ex_day, nxt.per_share))
+            if gap := _gap(past):
+                step = timedelta(days=round(gap))
+                day = nxt.ex_day + step
+                while step.days > 0 and day <= end:
+                    due.append((day, nxt.per_share))
+                    day += step
+        rate = last[symbol].tax / last[symbol].gross if symbol in last and not by_ex_date else 0.0
+        for day, per in due:
+            if per and day <= end:
+                out.append(Payment(day, symbol, snap.fundamentals.name, n * per, n * per * (1 - rate),
+                                   snap.fundamentals.currency, n, per, True))
+    return sorted(out, key=lambda p: (p.day, p.key))
+
+
+@dataclass(frozen=True)
+class Payer:
+    """What one holding paid in a year (or in all of them)."""
+
+    key: str
+    name: str
+    count: int  #: payments made
+    gross: float
+    net: float
+    expected: float  #: still to come, net or gross as asked for
+    before: float  #: the year before, up to the same day in the running year
+
+
+def _year_before(today: date) -> date:
+    try:
+        return today.replace(year=today.year - 1)
+    except ValueError:  # 29 February
+        return today.replace(year=today.year - 1, day=28)
+
+
+def paid_before(payments: Iterable[Payment], year: int, today: date, gross: bool = False) -> float:
+    """What the year before ``year`` paid, in the running year only up to the same day."""
+    end = _year_before(today) if year == today.year else date(year - 1, 12, 31)
+    return sum(p.amount(gross) for p in payments if not p.expected and p.day.year == year - 1 and p.day <= end)
+
+
+def payers(payments: Iterable[Payment], year: int | None, today: date, gross: bool = False) -> list[Payer]:
+    """The holdings that paid (or will pay) in ``year``, None for all years; the largest first."""
+    by: dict[str, list[Payment]] = defaultdict(list)
+    for p in payments:
+        by[p.key].append(p)
+    out = []
+    for key, ps in by.items():
+        mine = [p for p in ps if year is None or p.day.year == year]
+        if not mine:
+            continue
+        paid = [p for p in mine if not p.expected]
+        out.append(Payer(key, mine[-1].name, len(paid), sum(p.gross for p in paid), sum(p.net for p in paid),
+                         sum(p.amount(gross) for p in mine if p.expected),
+                         0.0 if year is None else paid_before(ps, year, today, gross)))
+    return sorted(out, key=lambda h: (-((h.gross if gross else h.net) + h.expected), h.key))
+
+
+def bar_parts(payments: Iterable[Payment], year: int | None, gross: bool = False
+              ) -> list[tuple[int, dict[str, tuple[float, float]]]]:
+    """The bars: ``(month, {holding: (paid, expected)})`` for the twelve months of ``year``, or one for every year from
+    the first to the last when it is None."""
+    payments = list(payments)
+    if year is None:
+        years = [p.day.year for p in payments]
+        slots = range(min(years), max(years) + 1) if years else ()
+    else:
+        slots = range(1, 13)
+    out: dict[int, dict[str, tuple[float, float]]] = {s: {} for s in slots}
+    for p in payments:
+        if year is not None and p.day.year != year:
+            continue
+        slot = out[p.day.year if year is None else p.day.month]
+        paid, due = slot.get(p.key, (0.0, 0.0))
+        slot[p.key] = (paid, due + p.amount(gross)) if p.expected else (paid + p.amount(gross), due)
+    return list(out.items())
+
+
 # -- growth: dividend per share by year, and its average rate --------------------------------------
 
 #: the periods (years) the average growth is given for
@@ -473,6 +627,10 @@ def in_currency(items: Iterable, rules, today: date | None = None) -> list:
         elif isinstance(x, Entitlement):
             per = rules.amount(x.per_share, x.currency, x.day)
             out.append(x if per is None else replace(x, per_share=per, currency=rules.base))
+        elif isinstance(x, Payment):
+            day = min(x.day, today)
+            gross, net, per = (rules.amount(v, x.currency, day) for v in (x.gross, x.net, x.per_share))
+            out.append(x if gross is None or net is None else replace(x, gross=gross, net=net, per_share=per, currency=rules.base))
         elif isinstance(x, Upcoming):
             per = rules.amount(x.next.per_share, x.currency, today)
             out.append(x if per is None and x.next.per_share else
