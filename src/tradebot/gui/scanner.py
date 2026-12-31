@@ -102,7 +102,8 @@ def fund_colors(themes: ThemeManager):
     """Growth in the up / down colour; the model adds the triangle so colour is never the only cue (#191)."""
     def color(col, value):
         if col in SIGNED_FUND and isinstance(value, (int, float, np.number)) and not np.isnan(value):
-            return qcolor(themes.current.up if value >= 0 else themes.current.down)
+            t = themes.current
+            return qcolor(t.up if value > 0 else t.down if value < 0 else t.muted)
         return None
 
     color.marked = SIGNED_FUND

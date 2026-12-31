@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
 from tradebot.config import Settings, delete_watchlist, save_watchlist, watchlists
 from tradebot.core.models import canonical_symbol
 from tradebot.gui import dialogs
-from tradebot.gui.common import SymbolCompleter, last_and_change, run_async
+from tradebot.gui.common import SymbolCompleter, change_colour, change_parts, last_and_change, run_async
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.theme import ThemeManager
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
@@ -451,8 +451,8 @@ class WatchlistPanel(QWidget):
             last, change, _ = quote
             text = f"<b>{fmt_price(last)}</b>"
             if change is not None:
-                mark = "▲" if change > 0 else "▼" if change < 0 else ""
-                text += f"<br><span style='color:{t.up if change >= 0 else t.down}'>{mark} {change * 100:+.2f}%</span>"
+                mark, figure = change_parts(change)
+                text += f"<br><span style='color:{change_colour(change, t)}'>{mark} {figure}</span>"
             row.quote.setText(text)
         item.setSizeHint(row.sizeHint())
 
