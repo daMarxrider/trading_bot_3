@@ -8,6 +8,7 @@ import time
 import types
 from datetime import date, timedelta
 
+import pandas as pd
 import pytest
 
 from tradebot import company as co
@@ -670,8 +671,64 @@ def test_an_unreadable_file_leaves_the_page_without_more(cache, content):
     assert not co.load_more(c, offline) and c.network == {}
 
 
-def test_a_company_has_nothing_that_takes_longer():
-    assert not co.load_more(make(), lambda *a: pytest.fail("asked for"))
+OLDER = {"years": {"2023-12-31": {"sales": 64e9, "profit": 4e9, "shares": 1e9, "dividends": -1e9, "price": 90.0},
+                   "2022-12-31": {"sales": 51.2e9, "profit": 2e9}, "2024-12-31": {"sales": 1.0, "profit": 1.0}}}
+
+
+def test_a_companys_older_years_come_before_the_known_ones(cache):
+    c = make()
+    assert co.load_more(c, lambda *a: OLDER)
+    assert [(y.label, y.sales) for y in c.years] == [("2022", 51.2e9), ("2023", 64e9), ("2024", 80e9), ("2025", 100e9)]
+    assert c.older == "2024" and c.years[1].dividends == 1e9
+    q = ask(c, "growing")
+    assert q.answer == "25% a year" and "since 2022" in q.text and q.chart.labels == ["2022", "2023", "2024", "2025"]
+    assert dict(co.price_earnings(c))["2023"] == pytest.approx(22.5)  # the price from the year, before the daily ones begin
+    assert not co.load_more(c, offline) and len(c.years) == 4  # a second time adds nothing twice
+
+
+def test_a_company_the_sec_does_not_have_stays_as_it_is(monkeypatch):
+    monkeypatch.setattr(co, "fetch_older", lambda c: {"years": {}})
+    c = make()
+    assert not co.load_more(c) and len(c.years) == 2 and c.older == ""
+
+
+def test_the_older_years_are_asked_for_in_yahoos_form(monkeypatch):
+    class Ticker:
+        def __init__(self, symbol):
+            pass
+
+        def history(self, **_):
+            days = pd.to_datetime(["2023-12-01", "2024-06-01", "2024-07-01"]).tz_localize("Europe/Berlin")
+            return pd.DataFrame({"Close": [90.0, 91.0, float("nan")], "Stock Splits": [0.0, 2.0, 0.0]}, index=days)
+
+    asked = {}
+
+    def fetch(symbol, name, currency, years, splits):
+        asked.update(symbol=symbol, name=name, currency=currency, years=years, splits=splits)
+        return {"2023-12-31": {"sales": 1.0}, "2022-12-31": {"sales": 1.0}}
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=Ticker))
+    monkeypatch.setattr(co.sec, "fetch", fetch)
+    assert co.fetch_older(make())["years"] == {"2023-12-31": {"sales": 1.0, "price": 90.0}, "2022-12-31": {"sales": 1.0}}
+    assert (asked["name"], asked["currency"], asked["splits"]) == ("Example AG", "EUR", [(date(2024, 6, 1), 2.0)])
+    assert asked["years"]["2025-12-31"]["dividends"] == -8e9 and asked["years"]["2025-12-31"]["sales"] == 100e9
+
+
+def test_growth_over_a_few_years_says_that_no_more_are_known():
+    raw = raw_company()
+    assert "Earlier years are not known" in ask(make(raw), "growing").text
+    raw["years"].update({f"{y}-12-31": {"sales": 1e9} for y in range(2018, 2024)})
+    assert "not known" not in ask(make(raw), "growing").text
+
+
+@pytest.mark.parametrize("texts, step, shown", [
+    ([30.0] * 4, 60.0, {0: range(0, 1), 1: range(1, 2), 2: range(2, 3), 3: range(3, 4)}),
+    ([50.0] * 5, 30.0, {0: range(0, 2), 2: range(1, 4), 4: range(3, 5)}),  # wider than a bar: over its neighbours too
+    ([50.0], 10.0, {0: range(0, 1)}),
+    ([500.0] * 3, 10.0, {2: range(0, 3)}),
+])
+def test_bars_too_narrow_for_their_words_leave_some_out_but_never_the_newest(texts, step, shown):
+    assert co.spoken_bars(texts, [20.0] * len(texts), step) == shown
 
 
 def test_fewer_wallets_point_down():

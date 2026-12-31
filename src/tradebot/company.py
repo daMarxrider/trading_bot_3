@@ -5,7 +5,7 @@ went, what is inside a fund, how many coins there are) and plain questions with 
 (:func:`questions`), six for a company, more for a fund and a coin.
 
 The accounts come from Yahoo Finance, four or five years of them, cached for an
-hour. They are incomplete and don't always add up (a gross profit that isn't
+hour; the years before come from the SEC where it has the company (:mod:`tradebot.sec`, #445). They are incomplete and don't always add up (a gross profit that isn't
 sales minus cost, a bank without an operating profit), so every step of the flow is worked out from
 sales, cost, operating profit and profit, and whatever is left is shown as its own part (unless it is
 too small to see). A figure the
@@ -15,7 +15,7 @@ Yahoo knows some coins by another name: its ``TON-USD`` is a worthless namesake 
 coin is therefore only taken when its price fits the one the exchanges give (:func:`fetch_raw`).
 
 What takes longer comes second (:func:`load_more`): a coin's network (:mod:`tradebot.onchain`) and
-the prices a fund or coin is compared with, cached for half a day.
+the prices a fund or coin is compared with, and a company's older years, cached for half a day.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from tradebot.config import os_cache_dir
 from tradebot.data.currency import split_subunit
 from tradebot.data.market import base_asset, is_crypto
-from tradebot import fundamentals, onchain
+from tradebot import fundamentals, onchain, sec
 from tradebot.xray import short_name
 
 log = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ ACCOUNTS = {
     "cash_flow": ("Free Cash Flow",),
     "shares": ("Ordinary Shares Number",),  # adjusted for later splits, like the prices
 }
+SPENT = ("dividends", "buybacks")  #: money spent is negative at Yahoo, positive in a :class:`Year`
 INFO = ("name", "longName", "shortName", "sector", "industry", "country", "fullTimeEmployees", "quoteType", "currency",
         "financialCurrency", "regularMarketPrice", "previousClose", "marketCap", "trailingPE", "forwardPE",
         "priceToBook", "priceToSalesTrailing12Months", "enterpriseToEbitda", "returnOnEquity", "grossMargins",
@@ -77,6 +78,7 @@ SAME_PRICE = onchain.SAME_PRICE
 OTHERS = {"US stocks": "^GSPC", "Gold": "GC=F", "Bitcoin": "BTC-USD", "US government bonds": "TLT"}
 RATE = "US interest rate"  #: the yield of ten-year US government bonds, in percent; among the ``others``, but not compared as they are
 RATE_TICKER = "^TNX"
+FEW = 5  #: with no more business years than this, the answer says that it doesn't know more
 SLIVER = 0.003  #: a remainder below this share of sales isn't worth a bar
 KINDS = {"EQUITY": "company", "ETF": "fund", "MUTUALFUND": "fund", "CRYPTOCURRENCY": "coin"}
 NOT_HERE = "This page shows companies, funds and coins. Ratios, indices, futures and currencies have no such figures."
@@ -101,6 +103,7 @@ class Year:
     buybacks: float | None = None  #: spent, positive
     cash_flow: float | None = None
     shares: float | None = None
+    price: float | None = None  #: the year's last close, for a year the daily prices don't reach
 
     @property
     def label(self) -> str:
@@ -121,6 +124,7 @@ class Company:
     symbol: str
     info: dict = field(default_factory=dict)
     years: list[Year] = field(default_factory=list)  #: oldest first
+    older: str = ""  #: the years before this one are from the SEC, "": none are
     prices: list[tuple[date, float]] = field(default_factory=list)  #: daily closes, split-adjusted
     total: list[tuple[date, float]] = field(default_factory=list)  #: the same with dividends reinvested
     dividends: list[tuple[date, float]] = field(default_factory=list)  #: per share, in the price's unit
@@ -416,7 +420,7 @@ def price_earnings(c: Company) -> list[tuple[str, float]]:
         return []
     out = []
     for y in c.years:
-        price = next((p for d, p in reversed(c.prices) if d <= y.end and (y.end - d).days <= 10), None)
+        price = next((p for d, p in reversed(c.prices) if d <= y.end and (y.end - d).days <= 10), y.price)
         if price and y.profit and y.profit > 0 and y.shares:
             out.append((y.label, price * factor * y.shares / y.profit))
     return out
@@ -429,6 +433,18 @@ def growth(c: Company) -> tuple[float, str] | None:
         return None
     span = known[-1].end.year - known[0].end.year
     return ((known[-1].sales / known[0].sales) ** (1 / span) - 1, known[0].label) if span else None
+
+
+def spoken_bars(texts: list[float], labels: list[float], step: float) -> dict[int, range]:
+    """Which bars of a chart have room for their words, given how wide those are, and the bars each one's
+    figure reaches over: all of them, else every second, third, ... back from the newest."""
+    n = len(texts)
+    every = next((k for k in range(1, n) if max(*texts, *labels) + 6 <= k * step), n) if n > 1 else 1
+    out = {}
+    for i in range((n - 1) % every, n, every):
+        reach = max(math.ceil((texts[i] - step) / 2 / step), 0)
+        out[i] = range(max(i - reach, 0), min(i + reach, n - 1) + 1)
+    return out
 
 
 def _details(*rows: tuple[str, str | None]) -> list[tuple[str, str]]:
@@ -480,6 +496,8 @@ def _growing(c: Company) -> Question:
     known = [y for y in c.years if y.sales]
     flat = abs(rate) < 0.005
     text = f"Average change of {'income' if c.financial else 'sales'} since {since}."
+    if len(known) <= FEW:
+        text += " Earlier years are not known."
     if latest is not None:
         word = "grew" if latest >= 0 else "shrank"
         text += f" The latest quarter {word} {abs(latest) * 100:.0f}% on a year earlier."
@@ -1190,12 +1208,11 @@ def fetch_raw(symbol: str, price: float | None = None) -> dict:
     return raw
 
 
-def parse(symbol: str, raw: dict, fetched: float = 0.0) -> Company:
-    """:func:`fetch_raw`'s answer as a :class:`Company`; years without sales and profit are left out."""
-    years, fund = [], raw.get("fund") or {}
-    for end, row in sorted((raw.get("years") or {}).items()):
-        figures = {k: _num(v) for k, v in row.items() if k in ACCOUNTS}
-        for k in ("dividends", "buybacks"):  # money spent is negative there
+def parse_years(raw: dict) -> list[Year]:
+    years = []
+    for end, row in sorted(raw.items()):
+        figures = {k: _num(v) for k, v in row.items() if k in ACCOUNTS or k == "price"}
+        for k in SPENT:
             if figures.get(k) is not None:
                 figures[k] = -figures[k] or 0.0
         y = Year(date.fromisoformat(end), **figures)
@@ -1203,8 +1220,14 @@ def parse(symbol: str, raw: dict, fetched: float = 0.0) -> Company:
             y.sales = y.cost + y.gross
         if y.sales is not None or y.profit is not None:
             years.append(y)
+    return years
+
+
+def parse(symbol: str, raw: dict, fetched: float = 0.0) -> Company:
+    """:func:`fetch_raw`'s answer as a :class:`Company`; years without sales and profit are left out."""
+    years, fund = parse_years(raw.get("years") or {}), raw.get("fund") or {}
     return Company(
-        symbol, dict(raw.get("info") or {}), years,
+        symbol, dict(raw.get("info") or {}), years, "",
         [(date.fromisoformat(d), float(p)) for d, p, _ in raw.get("prices") or []],
         [(date.fromisoformat(d), float(a)) for d, _, a in raw.get("prices") or []],
         [(date.fromisoformat(d), float(v)) for d, v in raw.get("dividends") or []],
@@ -1303,9 +1326,26 @@ def fetch_more(symbol: str, price: float | None) -> dict:
         return {"others": compare.result(), "network": network.result(), "owners": owners.result()}
 
 
+def fetch_older(c: Company) -> dict:
+    """The business years before Yahoo's, each with the price at its end, as plain JSON; {} when the SEC doesn't have the company."""
+    import yfinance as yf
+
+    if not c.years:
+        return {}
+    known = {str(y.end): {k: -v if k in SPENT else v for k in ACCOUNTS if (v := getattr(y, k)) is not None} for y in c.years}
+    months = yf.Ticker(c.symbol).history(period="max", interval="1mo", auto_adjust=False).dropna(subset=["Close"])
+    splits = [(day.date(), float(v)) for day, v in months["Stock Splits"].items() if v] if "Stock Splits" in months else []
+    closes = {(day.year, day.month): float(v) for day, v in months["Close"].items()}
+    years = sec.fetch(c.symbol, str(c.info.get("longName") or c.info.get("shortName") or ""), c.books, known, splits)
+    for end, row in years.items():
+        if (price := closes.get((int(end[:4]), int(end[5:7])))) is not None:
+            row["price"] = price
+    return {"years": years}
+
+
 def load_more(c: Company, fetch: Callable[..., dict] | None = None, max_age: float = MORE_SECONDS) -> bool:
-    """Add what takes longer to a fund or coin, from the cache while fresh. Never raises; whether there was anything."""
-    if c.kind not in ("fund", "coin"):
+    """Add what takes longer, from the cache while fresh. Never raises; whether there was anything."""
+    if not c.kind:
         return False
     path = _path(c.symbol).with_suffix(".more.json")
     known, fetched = {}, 0.0
@@ -1318,12 +1358,13 @@ def load_more(c: Company, fetch: Callable[..., dict] | None = None, max_age: flo
     raw = known
     if not known or time.time() - fetched >= max_age:
         try:
-            got = (fetch or fetch_more)(c.symbol, c.num("regularMarketPrice"))
+            got = fetch(c.symbol, c.num("regularMarketPrice")) if fetch else fetch_older(c) if c.kind == "company" else \
+                fetch_more(c.symbol, c.num("regularMarketPrice"))
         except Exception as exc:
             log.warning("no more about %s: %s", c.symbol, exc)
             got = {}
         # a source that failed this time keeps what it had, series by series
-        raw = {part: {**(known.get(part) or {}), **(got.get(part) or {})} for part in ("others", "network", "owners")}
+        raw = {part: {**(known.get(part) or {}), **(got.get(part) or {})} for part in ("others", "network", "owners", "years")}
         if any(got.values()):
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1335,8 +1376,12 @@ def load_more(c: Company, fetch: Callable[..., dict] | None = None, max_age: flo
         return {k: [(date.fromisoformat(d), float(v)) for d, v in rows] for k, rows in series.items()}
 
     try:
+        have = {y.end for y in c.years}
+        if older := [y for y in parse_years(raw.get("years") or {}) if have and y.end < min(have)]:
+            c.older = c.older or c.years[0].label
+            c.years = older + c.years
         c.others, c.network, c.owners = points(raw.get("others") or {}), points(raw.get("network") or {}), dict(raw.get("owners") or {})
     except (ValueError, TypeError, AttributeError) as exc:
         log.warning("more about %s is unreadable: %s", c.symbol, exc)
         return False
-    return bool(c.others or c.network or c.owners)
+    return bool(c.others or c.network or c.owners or older)

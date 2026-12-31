@@ -225,6 +225,7 @@ class MiniChart(QWidget):
         scale = room / ((top - low) or 1)
         base = line + 1 + top * scale
         step = self.width() / len(c.values)
+        spoken = co.spoken_bars([fm.horizontalAdvance(w) for w in c.texts], [fm.horizontalAdvance(w) for w in c.labels], step)
         for i, v in enumerate(c.values):
             x, h, last = i * step, max(abs(v) * scale, 1.0), not c.stress or i == len(c.values) - 1
             fill = qcolor(t.accent)
@@ -232,10 +233,14 @@ class MiniChart(QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(fill)
             p.drawRect(QRectF(x + step * 0.14, base - h if v >= 0 else base, step * 0.72, h))
-            p.setPen(qcolor(t.text))
-            p.drawText(QRectF(x, base - h - line - 1 if v >= 0 else base + h + 1, step, line), CENTRE, c.texts[i])
-            p.setPen(qcolor(t.muted))
-            p.drawText(QRectF(x, self.height() - line, step, line), CENTRE, c.labels[i])
+        for i, near in spoken.items():
+            v = c.values[i]
+            # clear of the bars its words reach over, on its own side of the line
+            h = max(max(c.values[j] * (1 if v >= 0 else -1) * scale, 1.0) for j in near)
+            for word, y, ink in ((c.texts[i], base - h - line - 1 if v >= 0 else base + h + 1, t.text), (c.labels[i], self.height() - line, t.muted)):
+                wide = max(fm.horizontalAdvance(word) + 2.0, step)
+                p.setPen(qcolor(ink))
+                p.drawText(QRectF(min(max((i + 0.5) * step - wide / 2, 0), self.width() - wide), y, wide, line), CENTRE, word)
 
     def _pair(self, p: QPainter, fm: QFontMetrics):
         t, c = self.themes.current, self.chart
@@ -612,10 +617,10 @@ class CompanyPage(QWidget):
         fl = QVBoxLayout(flow_card)
         fl.setContentsMargins(16, 12, 16, 14)
         fl.setSpacing(12)
-        top = QHBoxLayout()
-        top.addWidget(self.flow_title, 1)
-        top.addWidget(self.years)
-        fl.addLayout(top)
+        self.flow_head = QHBoxLayout()
+        self.flow_head.addWidget(self.flow_title, 1)
+        self.flow_head.addWidget(self.years)
+        fl.addLayout(self.flow_head)
         fl.addWidget(self.flow)
         fl.addWidget(self.no_flow)
         self.question_groups = QVBoxLayout()  # a card for each heading
@@ -738,8 +743,10 @@ class CompanyPage(QWidget):
         self.facts.setText("<table cellspacing='0'>" + "".join(
             f"<tr><td style='color:{t.muted}; padding-right:8px'>{a}</td><td>{html.escape(b)}</td></tr>" for a, b in facts) + "</table>" if facts else "")
 
-    def _years(self):
+    def _years(self, keep: bool = False):
+        """``keep``: older ones came in, and the year that is shown stays."""
         c = self.company
+        shown = self._flows[self.year_group.checkedId()][0] if keep and self._flows else None
         while self.year_row.count():
             w = self.year_row.takeAt(0).widget()
             w.hide()
@@ -752,11 +759,15 @@ class CompanyPage(QWidget):
         self.year_group = QButtonGroup(self.years)
         self._flows = [(y.label, f) for y in c.years if (f := co.flow_of(c, y))] if c.kind == "company" else \
             [("", f)] if (f := co.flow_of(c)) else []
+        at = next((i for i, (label, _) in enumerate(self._flows) if label == shown), len(self._flows) - 1)
         for i, (label, _) in enumerate(self._flows):
-            b = QToolButton(text=label, checkable=True, checked=i == len(self._flows) - 1)
+            b = QToolButton(text=label, checkable=True, checked=i == at)
             b.setAccessibleName(f"Business year {label}")
             self.year_group.addButton(b, i)
             self.year_row.addWidget(b)
+        many = len(self._flows) > 6  # too many beside the title in the smallest window: they go below it
+        self.flow_head.setDirection(QHBoxLayout.Direction.TopToBottom if many else QHBoxLayout.Direction.LeftToRight)
+        self.flow_head.setAlignment(self.years, Qt.AlignmentFlag.AlignLeft if many else Qt.AlignmentFlag(0))
         self.years.setVisible(len(self._flows) > 1)
         if len(self._flows) > 1:
             SegmentKnob(self.years, self.year_group)
@@ -764,7 +775,7 @@ class CompanyPage(QWidget):
         self.flow.setVisible(bool(self._flows))
         self.no_flow.setVisible(not self._flows)
         if self._flows:
-            self.show_year(len(self._flows) - 1)
+            self.show_year(at)
         else:
             self.flow_title.setText(f"<b>{TITLES[c.kind]}</b>")
             self.no_flow.setText({"company": "The source has no accounts for this company.",
@@ -826,18 +837,20 @@ class CompanyPage(QWidget):
             self.question_groups.addWidget(card)
 
     def _more(self, c: co.Company):
-        """A coin's network and the prices to compare with take longer: the page is shown without them first."""
+        """A coin's network, the prices to compare with and a company's older years take longer: the page is shown without them first."""
         def done(found: bool):
             if self.company is not c:
                 return
             self.loading = False
             if found:
+                if c.older:
+                    self._years(keep=True)
                 at = self.scroll.verticalScrollBar().value()
                 self._questions()
                 self.scroll.verticalScrollBar().setValue(at)
             self._source()
 
-        self.loading = c.kind in ("fund", "coin")
+        self.loading = bool(c.kind)
         if self.loading:
             run_async(lambda: co.load_more(c), done, lambda _error: done(False))
 
@@ -846,6 +859,8 @@ class CompanyPage(QWidget):
         note = "Yahoo Finance"
         if c.network:
             note += ", Coin Metrics, DefiLlama, blockchain.info, Binance, alternative.me and CoinGecko"
+        if c.older:
+            note += f", the SEC for the years before {c.older}"
         if c.years:
             note += f", business year {c.years[-1].label} and the latest quarter"
         if c.fetched:
@@ -853,7 +868,7 @@ class CompanyPage(QWidget):
         if c.error:
             note += f". Not up to date: {c.error}"
         if self.loading:
-            note = ("Loading its network …  " if c.kind == "coin" else "Loading what it moves with …  ") + note
+            note = {"coin": "Loading its network …  ", "company": "Loading its older years …  "}.get(c.kind, "Loading what it moves with …  ") + note
         self.source.setText(note + ". Not investment advice.")
 
     # -- alert -------------------------------------------------------------------------------------

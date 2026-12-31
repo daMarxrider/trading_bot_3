@@ -54,6 +54,7 @@ def page(app, tmp_path, monkeypatch):
         waiting.append(lambda: done(work())) if p.slow else done(work())
 
     monkeypatch.setattr(co, "load", load)
+    monkeypatch.setattr(co, "fetch_older", lambda c: {})
     monkeypatch.setattr(gui, "run_async", run)
     monkeypatch.setattr(alerts, "alerts_path", lambda: tmp_path / "alerts.json")
     p = gui.CompanyPage(None, ThemeManager(user_dir=tmp_path / "themes"), None, lambda: p.charted_symbol)
@@ -81,6 +82,28 @@ def test_another_year_changes_the_flow(page):
     page.load("EX.DE")
     page.year_group.button(0).click()
     assert "in 2024" in page.flow_title.text() and page.flow.flow.nodes[0].value == 80e9
+
+
+def test_older_years_join_the_open_page_and_the_chosen_year_stays(page, monkeypatch):
+    def more(c):
+        c.years = [co.Year(date(y, 12, 31), sales=y * 1e7, profit=1e9) for y in range(2015, 2024)] + c.years
+        c.older = "2024"
+        return True
+
+    monkeypatch.setattr(co, "load_more", more)
+    page.slow = True
+    page.load("EX.DE")
+    page.waiting.pop(0)()
+    page.year_group.button(0).click()
+    assert "in 2024" in page.flow_title.text() and "Loading its older years" in page.source.text()
+    page.waiting.pop(0)()
+    assert "in 2024" in page.flow_title.text() and page.year_group.checkedButton().text() == "2024"
+    assert "the SEC for the years before 2024" in page.source.text()
+    page.resize(832, 616)
+    QApplication.processEvents()
+    assert page.years.width() <= page.scroll.viewport().width() and page.scroll.horizontalScrollBar().maximum() == 0
+    for button in page.year_group.buttons():
+        assert_usable(button)
 
 
 def test_no_two_labels_of_the_flow_overlap_at_the_smallest_window(page):

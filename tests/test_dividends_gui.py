@@ -386,3 +386,63 @@ def test_prewarming_the_hidden_page_draws_it_without_loading(app, tmp_path, monk
         assert loads == []
     finally:
         v.deleteLater()
+
+
+def _page(tmp_path, monkeypatch, config_text):
+    """A page nothing was kept for, with ``config_text`` as the config, and the loads it starts."""
+    config = tmp_path / "config.toml"
+    config.write_text(config_text, encoding="utf-8")
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(config))
+    monkeypatch.setattr("tradebot.gui.views.run_async", lambda work, done, err=None: None)
+    v = PortfolioView(object(), ThemeManager(user_dir=tmp_path / "themes"))
+    loads = []
+    monkeypatch.setattr(v, "load", lambda: loads.append([n for n, cb in v.checks.items() if cb.isChecked()]))
+    return v, loads
+
+
+def test_the_first_start_loads_the_brokers_that_are_set_up_without_a_click(app, tmp_path, monkeypatch):
+    v, loads = _page(tmp_path, monkeypatch, '[brokers.kraken_or_other]\nx = "y"\n[brokers.scalable]\ntransactions_csv = "a.csv"\n')
+    try:
+        app.processEvents()
+        assert loads == []  # not before the page is opened
+        for _ in range(2):  # opening it again does not load it again
+            v.show()
+            app.processEvents()
+            v.hide()
+        assert loads == [["scalable"]]
+    finally:
+        v.deleteLater()
+
+
+def test_a_page_without_a_broker_waits_and_says_what_to_do(app, tmp_path, monkeypatch):
+    v, loads = _page(tmp_path, monkeypatch, "[brokers.scalable]\n")
+    try:
+        v.show()
+        app.processEvents()
+        assert loads == []
+    finally:
+        v.deleteLater()
+
+
+def test_a_failed_load_is_tried_again_when_the_page_is_next_opened(app, tmp_path, monkeypatch):
+    v, loads = _page(tmp_path, monkeypatch, '[brokers.scalable]\ntransactions_csv = "a.csv"\n')
+    monkeypatch.setattr("tradebot.gui.views.run_async", lambda work, done, err=None: err("offline"))
+    try:
+        PortfolioView.load(v)
+        v.show()
+        app.processEvents()
+        assert loads == [["scalable"]]
+    finally:
+        v.deleteLater()
+
+
+def test_the_analytics_tab_fills_itself_once_for_each_load(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    try:
+        monkeypatch.setattr("tradebot.gui.views.run_async", lambda work, done, err=None: runs.append(1))
+        runs = []
+        for page in (v.analytics_page, v.dividends, v.analytics_page):
+            v.pages.setCurrentWidget(page)
+        assert runs == [1]
+    finally:
+        v.deleteLater()
