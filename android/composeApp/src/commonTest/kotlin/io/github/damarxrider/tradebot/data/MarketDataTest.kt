@@ -368,6 +368,31 @@ class PublicMarketDataTest {
     }
 
     @Test
+    fun theWellKnownNameATypoIsMeantFor() {
+        val typed = listOf(
+            "ntflix" to "netflix", "tsela" to "tesla", "seimens" to "siemens", "allainz" to "allianz", "plantir" to "palantir",
+            "rehinmetall" to "rheinmetall", "porshe" to "porsche", "nestel" to "nestle", "deutsche bnak" to "deutsche bank",
+            "gogle" to "google", "faceboko" to "facebook",
+            "tesla" to "", "sieme" to "", "bank" to "", "qwertzu" to "", "tsl" to "", "865985" to "",
+        )
+        for ((query, name) in typed) assertEquals(name, meant(query), query)
+    }
+
+    @Test
+    fun aTypoInTheFirstLettersFindsTheCompanyAheadOfFundsOnItsTicker() = runTest {
+        val api = FakeApi(noPairs, answer("tsela", quote("TSLL", "Direxion Daily TSLA Bull 2X")), answer("tesla", quote("TSLA", "Tesla, Inc.")))
+        assertEquals(listOf("TSLA", "TSLL"), market(api).search("tsela").map { it.symbol })
+    }
+
+    @Test
+    fun aBrandFindsTheCompanyBehindItFirst() = runTest {
+        for (query in listOf("google", "Gogle")) {
+            val api = FakeApi(noPairs, answer(query, quote("AVA", "AVA GOOGLE TRACKER")), answer("alphabet", quote("GOOGL", "Alphabet Inc.")))
+            assertEquals(listOf("GOOGL" to "Google", "AVA" to ""), market(api).search(query).map { it.symbol to it.via })
+        }
+    }
+
+    @Test
     fun aPairWithASimilarTickerDoesNotStandInForTheCompany() = runTest {
         val pairs = "ticker/price" to (HttpStatusCode.OK to """[{"symbol":"XIAOMIBUSDT"}]""")
         val api = FakeApi(pairs, answer("xiami", warrant), answer("xia", quote("1810.HK", "XIAOMI-W")))

@@ -85,14 +85,26 @@ class PublicMarketData(
             val (searched, yahooError) = other.await()
             val exact = q.uppercase().takeIf { t -> LISTING.matches(t) && searched.orEmpty().none { it.symbol == t } }?.let { yahoo.listing(it) }
             val listed = if (exact == null) searched else listOf(exact) + searched.orEmpty()
-            // nothing close: Yahoo's fuzzy search misses "xiami", but "xia" has Xiaomi
-            val hopeless = canBeMisspelled(q) && listed != null && (pairList.orEmpty() + listed).none { m -> near(q, m) || (rank(q, m) ?: 9) <= NAME_PREFIX }
-            val yahooList = if (!hopeless) listed else listed.orEmpty() + attempt { yahoo.search(q.take(3)) }.first.orEmpty().filter { near(q, it) }
+            val typed = q.lowercase()
+            val asTyped = (pairList.orEmpty() + listed.orEmpty()).any { m -> (rank(q, m) ?: 9) <= NAME_PREFIX }
+            val name = if (listed == null) "" else if (typed in BRANDS) typed else if (!asTyped) meant(q) else ""
+            suspend fun ask(text: String) = attempt { yahoo.search(text) }.first.orEmpty()
+            val company = BRANDS[name]
+            val brands = if (company == null) emptyList() else {
+                ask(company).filter { it.name.lowercase().startsWith(company) }.map { it.copy(via = name.replaceFirstChar(Char::uppercase)) }
+            }
+            var yahooList = listed
+            if (listed != null && company == null && canBeMisspelled(q)) {
+                // ahead of what only has a similar ticker: "tsela" is Tesla, then the funds on TSLA
+                if (name.isNotEmpty() && listed.none { " $name" in " ${it.name.lowercase()}" }) yahooList = ask(name).filter { near(q, it) } + listed
+                // still nothing close: Yahoo's fuzzy search misses "xiami", but "xia" has Xiaomi
+                if (!asTyped && yahooList.orEmpty().none { near(q, it) }) yahooList = yahooList.orEmpty() + ask(q.take(3)).filter { near(q, it) }
+            }
             val (idList, _) = ids.await()
             if (pairList == null && yahooList == null && idList.isNullOrEmpty()) {
                 throw MarketDataException("Search failed. ${pairError?.message}; ${yahooError?.message}")
             }
-            val merged = mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty(), idList.orEmpty())
+            val merged = mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty(), idList.orEmpty() + brands)
             withPayouts(merged, q)
         }
     }
@@ -303,6 +315,39 @@ fun near(query: String, match: SymbolInfo): Boolean {
     val words = match.name.lowercase().split(' ').filter { it.isNotEmpty() }
     val allowed = if (q.length < 8) 1 else 2
     return words.indices.any { i -> typos(q, words.drop(i).joinToString(" ").take(q.length + allowed)) <= allowed }
+}
+
+/** What people call a company its listing's name doesn't say. */
+private val BRANDS = linkedMapOf(
+    "google" to "alphabet", "youtube" to "alphabet", "facebook" to "meta platforms", "instagram" to "meta platforms",
+    "whatsapp" to "meta platforms", "aramco" to "saudi arabian oil", "tsmc" to "taiwan semiconductor",
+)
+
+/**
+ * The well-known name [near] a misspelled [query]: "ntflix" -> "netflix", "gogle" -> "google"; "" when there is none or
+ * [query] begins one as it is. The fewest typos count, then the larger company.
+ */
+fun meant(query: String): String {
+    if (!canBeMisspelled(query)) return ""
+    val q = query.lowercase().split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+    val allowed = if (q.length < 8) 1 else 2
+    var best = allowed + 1
+    var found = ""
+    for (name in BRANDS.keys + COMPANY_NAMES) {
+        val words = name.split(' ')
+        for (i in words.indices) {
+            val rest = words.drop(i)
+            val text = rest.joinToString(" ")
+            if (text.startsWith(q)) return ""
+            val typos = typos(q, text.take(q.length + allowed))
+            if (typos < best) {
+                best = typos
+                val n = (1..rest.size).firstOrNull { rest.take(it).joinToString(" ").length >= q.length - allowed } ?: rest.size
+                found = rest.take(n).joinToString(" ")
+            }
+        }
+    }
+    return found
 }
 
 /** The fewest typos that turn [query] into a beginning of [text]. */

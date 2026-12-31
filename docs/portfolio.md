@@ -8,9 +8,11 @@ funds). The terminal twins are `tradebot portfolio`, `tradebot dividends` and
 
 ## Using the page
 
-1. Tick the **brokers** to include (one checkbox per registered broker). The page needs their credentials or holdings
+1. Tick the **brokers** to include (one checkbox per registered broker). Those that are set up are ticked already. The
+   page needs their credentials or holdings
    file, see [Brokers and live trading](live-trading.md#brokers) and [Settings](settings.md).
-2. **Load portfolio**.
+2. The portfolio loads by itself when the page is opened the first time; until then it shows what was loaded last.
+   **Load portfolio** reads it again.
 3. Read the key figures and the table. **Double-click a holding** to open it in the [Chart](chart.md), on the
    Holdings tab and in the Dividends tab's income table.
 
@@ -126,7 +128,8 @@ tradebot dividends --project 15 --period 10
 
 ## Analytics
 
-Below the table, **Analyze** (and `tradebot portfolio-analytics`) adds four views. Load the portfolio first.
+Below the table, **Analyze** (and `tradebot portfolio-analytics`) adds four views. On the page they are worked out
+by themselves when you open the tab with the portfolio loaded.
 
 | View | What it shows |
 |---|---|

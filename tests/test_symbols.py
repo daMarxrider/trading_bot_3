@@ -5,9 +5,11 @@
 import sys
 import types
 
+from dataclasses import replace
+
 import pytest
 
-from tradebot.symbols import CryptoPairs, SymbolMatch, SymbolSearch, near, rank, score, yahoo_search
+from tradebot.symbols import CryptoPairs, SymbolMatch, SymbolSearch, meant, near, rank, score, yahoo_search
 
 APPLE = SymbolMatch("AAPL", "Apple Inc.", "NASDAQ", "stock")
 HOSPITALITY = SymbolMatch("APLE", "Apple Hospitality REIT, Inc.", "NYSE", "stock")
@@ -445,7 +447,46 @@ def test_a_misspelled_name_yahoo_misses_is_found_by_its_first_letters():
         return {"xiami": [WARRANT], "xia": [XIAO_I, XIAOMI]}.get(query, [])
 
     assert SymbolSearch(remote=[yahoo]).search("xiami") == [XIAOMI, WARRANT]  # ahead of the warrant, without XIAO-I
-    assert asked == ["xiami", "xia"]
+    assert asked == ["xiami", "xiaomi", "xia"]
+
+
+@pytest.mark.parametrize("query, name", [
+    ("ntflix", "netflix"), ("tsela", "tesla"), ("seimens", "siemens"), ("allainz", "allianz"), ("plantir", "palantir"),
+    ("rehinmetall", "rheinmetall"), ("porshe", "porsche"), ("nestel", "nestle"), ("deutsche bnak", "deutsche bank"), ("gogle", "google"),
+    ("faceboko", "facebook"),
+    ("tesla", ""), ("sieme", ""), ("bank", ""), ("qwertzu", ""), ("tsl", ""), ("865985", ""),
+])
+def test_the_well_known_name_a_typo_is_meant_for(query, name):
+    assert meant(query) == name
+
+
+def test_a_typo_in_the_first_letters_finds_the_company_ahead_of_funds_on_its_ticker():
+    fund = SymbolMatch("TSLL", "Direxion Daily TSLA Bull 2X", "NASDAQ", "ETF")
+    tesla = SymbolMatch("TSLA", "Tesla, Inc.", "NASDAQ", "stock")
+    asked = []
+    s = SymbolSearch(remote=[lambda q: asked.append(q) or {"tsela": [fund], "tesla": [tesla]}.get(q, [])], payouts=lambda _: None)
+    assert s.search("tsela") == [tesla, fund]
+    assert asked[:2] == ["tsela", "tesla"]
+
+
+@pytest.mark.parametrize("query", ["google", "Gogle"])
+def test_a_brand_finds_the_company_behind_it_first(query):
+    tracker = SymbolMatch("AVA", "AVA GOOGLE TRACKER", "Stockholm", "stock")
+    alphabet, other = SymbolMatch("GOOGL", "Alphabet Inc.", "NASDAQ", "stock"), SymbolMatch("BET", "Bet on Alphabet", "NASDAQ", "stock")
+    found = SymbolSearch(remote=[lambda q: [other, alphabet] if q == "alphabet" else [tracker]]).search(query)
+    assert found == [replace(alphabet, via="Google"), tracker]
+    assert score(query, found[0]) < score(query, tracker)  # the symbol dialog sorts by it
+
+
+def test_a_pair_named_like_the_company_does_not_stand_in_for_it():
+    pair = SymbolMatch("XIAOMIB/USDT", "XIAOMIB / USDT", "Binance", "crypto")
+    assert SymbolSearch(remote=[lambda q: [pair] + ([XIAOMI] if q == "xiaomi" else [])]).search("xaomi") == [XIAOMI]
+
+
+def test_a_shell_completes_no_brands():
+    s = SymbolSearch(remote=[lambda q: [SymbolMatch("GOOGL", "Alphabet Inc.")]])
+    s.typos = False
+    assert s.search("google") == []
 
 
 def test_score_puts_a_near_name_between_a_name_and_a_mere_mention():  # the symbol dialog sorts by it
