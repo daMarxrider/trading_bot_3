@@ -2206,12 +2206,14 @@ def _dividend_history(brokers: list[str], engine, received: list, rules) -> None
     from tradebot import dividends as dv
     from tradebot import fundamentals, isin
 
-    changes, known = [], {}
+    changes, known, covered = [], {}, set()
     for name in brokers:
         b = create_broker(name, data=engine)
         if hasattr(b, "share_changes"):
             try:
-                changes += b.share_changes()
+                if own := b.share_changes():
+                    covered.add(name)
+                changes += own
                 known |= b.isin_tickers()
             except (OSError, ValueError) as exc:
                 console.print(f"[bold red]can't read the transactions of {name}:[/] {escape(str(exc))}")
@@ -2219,7 +2221,7 @@ def _dividend_history(brokers: list[str], engine, received: list, rules) -> None
 
     journal = Journal()  # the app's live fills are dated too (#277)
     try:
-        jc, jt = dv.journal_changes(journal.fills("live"))
+        jc, jt = dv.journal_changes(journal.fills("live"), covered)
     finally:
         journal.close()
     changes, known = changes + jc, known | jt

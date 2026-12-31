@@ -1228,9 +1228,9 @@ class PortfolioView(QWidget):
                   if h.asset_class.value == "stock" and fundamentals.supported(h.symbol)]
 
         def work():
-            dists, changes, sales, known, failed, dated = [], [], [], {}, [], False
+            dists, changes, sales, known, failed, dated, covered = [], [], [], {}, [], False, set()
             for name in brokers:
-                b = create_broker(name, data=self.engine)
+                b, before = create_broker(name, data=self.engine), len(changes)
                 if hasattr(b, "trade_changes"):  # a trades file dates the shares too (#277)
                     try:
                         changes += b.trade_changes()
@@ -1251,12 +1251,14 @@ class PortfolioView(QWidget):
                     dists += dv.distributions(rows)
                     changes += dv.share_changes(rows)
                     sales += Ledger(rows).realisations
+                if len(changes) > before:
+                    covered.add(name)
             # the journal's live fills are dated too (#277): stocks bought and sold through the app
             from tradebot.journal import Journal
 
             j = (self._journal_factory or Journal)()
             try:
-                jc, jt = dv.journal_changes(j.fills("live"))
+                jc, jt = dv.journal_changes(j.fills("live"), covered)
             finally:
                 j.close()
             changes, known = changes + jc, known | jt

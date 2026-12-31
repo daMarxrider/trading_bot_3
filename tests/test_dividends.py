@@ -474,6 +474,9 @@ def test_the_journals_live_stock_fills_are_a_dated_source():
     assert tickers == {"KO": "KO"}, "the symbol is its own ticker: no ISIN lookup"
     assert dv.shares_on(changes, "KO", date(2024, 5, 1)) == 15.0
     assert dv.shares_on(changes, "KO", date(2024, 7, 1)) == 11.0
+    imported = [f | {"broker": "scalable"} for f in fills]
+    assert dv.journal_changes(imported, {"scalable"}) == ([], {}), "its export has the same trades already"
+    assert len(dv.journal_changes(imported, {"traderepublic"})[0]) == 3
 
 
 def test_an_accumulating_etf_is_told_from_missing_data():

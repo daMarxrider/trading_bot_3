@@ -17,7 +17,7 @@ against goldens made from it (``android/tools/dividend_goldens.py``).
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from itertools import pairwise
@@ -285,14 +285,15 @@ class Entitlement:
         return self.shares * self.per_share
 
 
-def journal_changes(fills: Iterable[dict]) -> tuple[list[ShareChange], dict[str, str]]:
+def journal_changes(fills: Iterable[dict], covered: Collection[str] = ()) -> tuple[list[ShareChange], dict[str, str]]:
     """The journal as a dated source (#277): live fills of stocks as share changes, keyed by their
     symbol, and that key's ticker (the symbol itself). Paper and dry-run fills aren't shares anyone
-    owned, and crypto pairs pay no dividends, so both are left out."""
+    owned, and crypto pairs pay no dividends, so both are left out. The fills of the ``covered`` brokers are too:
+    their export or trades file has the same trades, which the phone's import also puts into the journal."""
     out = []
     for f in fills:
         sym = str(f.get("symbol", ""))
-        if f.get("mode") != "live" or not sym or "/" in sym:
+        if f.get("mode") != "live" or not sym or "/" in sym or f.get("broker") in covered:
             continue
         sign = 1 if f.get("side") == "buy" else -1
         out.append(ShareChange(_fill_day(f["time"]), sym, sym, sign * float(f["amount"])))

@@ -3,7 +3,7 @@
 """The Portfolio page's Dividends tab (#270), offline."""
 
 import os
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -208,6 +208,25 @@ def test_entitled_counts_the_shares_held_on_each_ex_date_and_names_unknown_secur
         assert h.model.df.set_index("holding").at["ACME", "entitled"] == pytest.approx(50.0)
         assert "tax" not in h.model.df.columns
         assert "Other Co" in h.note.text(), "a security without a ticker is named"
+    finally:
+        v.deleteLater()
+
+
+def test_trades_both_in_the_export_and_in_the_journal_count_once(app, tmp_path, monkeypatch):
+    from tradebot.journal import Journal
+
+    monkeypatch.setenv("TRADEBOT_JOURNAL", str(tmp_path / "j.sqlite"))
+    j = Journal()
+    for broker in ("scalable", "alpaca"):  # the phone's import records the export's trades here too
+        j.record("ACME", "buy", 100, 30.0, mode="live", broker=broker,
+                 time=datetime.combine(TODAY - timedelta(days=400), datetime.min.time(), UTC))
+    j.close()
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        h.kind.button(2).click()
+        pick(h.years, (TODAY - timedelta(days=80)).year)
+        assert h.model.df.set_index("holding").at["ACME", "entitled"] == pytest.approx(100.0), "100 of each broker"
     finally:
         v.deleteLater()
 

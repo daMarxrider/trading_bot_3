@@ -147,7 +147,8 @@ class PortfolioState(
             // built again only when an input changed: the dividend history reads it several times per frame (#359)
             val key = Triple(shareChanges, tradeFiles, journal.fills("live"))
             changesMemo?.let { (k, v) -> if (k.first === key.first && k.second === key.second && k.third == key.third) return v }
-            return (shareChanges + tradeFiles.values.flatten() + journalChanges(key.third)).sortedBy { it.day }.also { changesMemo = key to it }
+            val covered = tradeFiles.filterValues { it.isNotEmpty() }.keys.map { it.id }.toSet() + (if (shareChanges.isEmpty()) emptySet() else setOf("scalable"))
+            return (shareChanges + tradeFiles.values.flatten() + journalChanges(key.third, covered)).sortedBy { it.day }.also { changesMemo = key to it }
         }
     private var changesMemo: Pair<Triple<List<ShareChange>, Map<ManualBroker, List<ShareChange>>, List<Fill>>, List<ShareChange>>? = null
 

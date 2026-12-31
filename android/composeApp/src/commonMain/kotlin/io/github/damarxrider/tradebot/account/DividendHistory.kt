@@ -2,6 +2,21 @@
 package io.github.damarxrider.tradebot.account
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.key
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import io.github.damarxrider.tradebot.ui.SymbolName
+import io.github.damarxrider.tradebot.ui.formatFixed
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -91,51 +106,247 @@ private fun YearBars(
     }
 }
 
+private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+private const val OTHERS = "Others"
+
+/** The hatching of a payment still to come, in its holding's colour. */
+private fun DrawScope.hatched(color: Color, at: Offset, size: Size) {
+    val w = 1.dp.toPx()
+    clipRect(at.x, at.y, at.x + size.width, at.y + size.height) {
+        var x = at.x - size.height
+        while (x < at.x + size.width) {
+            drawLine(color, Offset(x, at.y + size.height), Offset(x + size.height, at.y), w)
+            x += 5.dp.toPx()
+        }
+    }
+    if (size.height > w && size.width > w) drawRect(color, Offset(at.x + w / 2, at.y + w / 2), Size(size.width - w, size.height - w), style = Stroke(w))
+}
+
 /**
- * History (#270): per year, what the shares held on each ex-date were entitled to (outlined) next to what the broker
- * paid (filled), sold securities included; the securities without dividend data are named.
+ * A bar per month (per year without [year]) stacked by holding: paid filled, expected hatched, a line at the same month of the year
+ * before. Holding a finger on it reads a bar out, a tap goes to [onPick].
+ */
+@Composable
+private fun PaymentBars(
+    parts: List<Pair<Int, Map<String, Pair<Double, Double>>>>,
+    before: List<Double>,
+    colours: Map<String, Color>,
+    year: Int?,
+    slot: Int?,
+    onPick: (Int) -> Unit,
+) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    if (parts.isEmpty()) return
+    val top = maxOf(parts.maxOf { (_, p) -> p.values.sumOf { it.first + it.second } }, before.maxOrNull() ?: 0.0).takeIf { it > 0 } ?: 1.0
+    val measurer = rememberTextMeasurer()
+    var picked by remember(parts) { mutableStateOf<Int?>(null) }
+    val name = { s: Int -> if (year != null) "${MONTHS[s - 1]} $year" else s.toString() }
+    // the bars in one order everywhere: the holdings with a colour of their own, then the rest together
+    fun stack(p: Map<String, Pair<Double, Double>>, due: Boolean): List<Pair<String, Double>> {
+        fun v(x: Pair<Double, Double>) = if (due) x.second else x.first
+        return (colours.keys.filter { it in p }.map { it to v(p.getValue(it)) } + (OTHERS to p.filterKeys { it !in colours }.values.sumOf(::v))).filter { it.second > 0 }
+    }
+    Canvas(
+        Modifier.fillMaxWidth().height(200.dp).padding(horizontal = 16.dp, vertical = 6.dp)
+            .semantics { contentDescription = parts.joinToString { (s, p) -> "${name(s)} ${money(p.values.sumOf { it.first + it.second })}" } }
+            .chartReadout(parts.size, slots = true) { picked = it }
+            // a tap picks a bar; holding or dragging only reads it out, and scrolling the page over it does neither
+            .pointerInput(parts) { detectTapGestures { at -> onPick(parts[(at.x / size.width * parts.size).toInt().coerceIn(0, parts.size - 1)].first) } },
+    ) {
+        val gw = size.width / parts.size
+        val bw = gw * 0.62f
+        fun h(v: Double) = (v / top * size.height * 0.96).toFloat()
+        drawLine(colors.grid, Offset(0f, size.height), Offset(size.width, size.height))
+        parts.forEachIndexed { i, (s, p) ->
+            if (s == slot) drawRect(colors.accent.copy(alpha = 0.14f), Offset(i * gw, 0f), Size(gw, size.height))
+            val x = i * gw + (gw - bw) / 2
+            var y = size.height
+            for (due in listOf(false, true)) for ((key, v) in stack(p, due)) {
+                val c = colours[key] ?: colors.muted
+                y -= h(v)
+                if (due) hatched(c, Offset(x, y), Size(bw, h(v)))
+                else drawRect(c, Offset(x, y), Size(bw, maxOf(h(v) - 1.dp.toPx(), 1f))) // a hairline between two holdings
+            }
+            before.getOrNull(i)?.takeIf { it > 0 }?.let { v ->
+                drawLine(colors.text, Offset(x - gw * 0.1f, size.height - h(v)), Offset(x + bw + gw * 0.1f, size.height - h(v)), 2.dp.toPx())
+            }
+        }
+        picked?.let { i ->
+            val (s, p) = parts[i]
+            val rows = (stack(p, false).map { (k, v) -> "$k: ${money(v)}" to (colours[k] ?: colors.muted) } +
+                stack(p, true).map { (k, v) -> "$k: ${money(v)} expected" to (colours[k] ?: colors.muted) })
+            val total = "${name(s)}: ${money(p.values.sumOf { it.first + it.second })}" to null
+            val last = before.getOrNull(i)?.takeIf { it > 0 }?.let { "${name(s).dropLast(4)}${year!! - 1}: ${money(it)}" to colors.text }
+            drawReadout((i + 0.5f) * gw, listOfNotNull(total, *rows.take(8).toTypedArray(), last), measurer, type.label, colors)
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val every = (parts.size + 11) / 12
+        parts.forEachIndexed { i, (s, _) ->
+            val label = if (year != null) MONTHS[s - 1].take(1) else if (parts.size > 6) "'" + s.toString().takeLast(2) else s.toString()
+            Text(if (i % every == 0) label else "", Modifier.weight(1f), color = if (s == slot) colors.text else colors.muted, style = type.label, textAlign = TextAlign.Center, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * History: the dividends by month and by holding (#462). The bars of a year, then what each holding brought; a tapped month or
+ * holding shows its single payments. Net and gross are what the broker booked, entitled what the shares held on each ex-date
+ * were due, sold securities included (#270).
  */
 @Composable
 internal fun HistoryView(state: PortfolioState) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
+    val today = state.today()
     val changes = state.historyChanges
-    if (changes.isEmpty()) {
+    val dists = state.shownDistributions
+    val held = state.summary?.holdings.orEmpty().filter { it.assetClass == AssetClass.Stock }.map { it.symbol to it.quantity }
+    // built again only when an input changed: every touch of the bars recomposes this page
+    val (received, entitled) = remember(changes, state.distributions, state.money, state.snapshots, state.historySnapshots, held, today) {
+        val ents = state.money.entitlements(state.historyEntitlements())
+        val paid = receivedPayments(dists, state.tickersOf(dists.map { it.isin }.distinct()), ents)
+        (paid + state.money.payments(expectedPayments(held, state.snapshots, paid, today), today)) to
+            (entitledPayments(ents) + state.money.payments(expectedPayments(held, state.snapshots, emptyList(), today, byExDate = true), today))
+    }
+    val booked = received.any { !it.expected }
+    val dated = entitled.any { !it.expected }
+    if (!booked && !dated) {
         Text(
             "The history rebuilds the shares you held on each ex-date from the dates of your transactions: share Scalable Capital's transaction export (web broker, Transactions, Export CSV) to tradebot, or import it or a trades file (date, symbol, quantity) next to the broker on the Holdings tab.",
             Modifier.padding(16.dp), color = colors.muted, style = type.secondary,
         )
         return
     }
-    val ents = state.money.entitlements(state.historyEntitlements())
-    val rows = history(ents, state.shownDistributions)
-    SubHeader(
-        "Dividends by year",
-        tip = "Outlined: what the shares you held on each ex-date were entitled to. Filled: what the broker paid after tax. A gap means tax, or a payment that never arrived. Touch a bar for the amounts.",
-    )
-    YearBars(
-        rows.takeLast(10).map { Triple(it.year.toString().takeLast(2).let { y -> "'$y" }, it.entitled, it.receivedNet) },
-        outlineName = "Entitled", filledName = "Received, net",
-    )
-    Legend(listOf("Entitled" to colors.accent.copy(alpha = 0.5f), "Received, net" to colors.accent))
-    rows.reversed().forEach { r ->
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(r.year.toString(), color = colors.text, style = type.body.copy(fontWeight = FontWeight.Medium))
-                Text("entitled ${money(r.entitled)}", color = colors.muted, style = type.secondary)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(money(r.receivedNet), color = colors.text, style = type.listPrice)
-                Text("received, tax ${money(r.receivedGross - r.receivedNet)}", color = colors.muted, style = type.label)
-            }
+    var kind by rememberSaveable { mutableIntStateOf(0) } // net, gross, entitled
+    var yearPicked by rememberSaveable { mutableStateOf(today.year.toString()) } // "" for all years
+    var slot by rememberSaveable { mutableStateOf<Int?>(null) }
+    var only by rememberSaveable { mutableStateOf<String?>(null) }
+    val kinds = listOfNotNull(0.takeIf { booked }, 1.takeIf { booked }, 2.takeIf { dated })
+    val shownKind = if (kind in kinds) kind else kinds.first()
+    val gross = shownKind != 0
+    val all = if (shownKind == 2) entitled else received
+    val base = state.currency
+    // the portfolio's currency, or the one most payments have when no rate is known at all
+    val currency = if (all.any { it.currency == base }) base else all.groupingBy { it.currency }.eachCount().maxBy { it.value }.key
+    val summed = all.filter { it.currency == currency }
+    val years = (summed.map { it.day.year } + today.year).distinct().sortedDescending()
+    val year = yearPicked.toIntOrNull()?.takeIf { it in years }
+    val ps = summed.filter { only == null || it.key == only }
+    // a holding keeps its colour in every year: by what it paid over all of them
+    val ranked = payers(summed, null, today, true).map { it.key }
+    val colours = ranked.zip(colors.series).toMap().let { m -> only?.takeIf { it !in m }?.let { m + (it to colors.accent) } ?: m }
+    val parts = barParts(ps, year, gross)
+    val before = if (year == null) emptyList() else barParts(ps, year - 1, gross).map { (_, p) -> p.values.sumOf { it.first } }
+    val inYear = ps.filter { year == null || it.day.year == year }
+    val paid = inYear.filter { !it.expected }.sumOf { it.amount(gross) }
+    val due = inYear.filter { it.expected }.sumOf { it.amount(gross) }
+
+    ChipRow(years.map { it.toString() } + "All", if (year == null) years.size else years.indexOf(year), tips = List(years.size) { null } + "Every year side by side.") {
+        yearPicked = years.getOrNull(it)?.toString().orEmpty(); slot = null
+    }
+    ChipRow(
+        kinds.map { listOf("Net", "Gross", "Entitled")[it] }, kinds.indexOf(shownKind),
+        tips = kinds.map {
+            listOf(
+                "What reached your account, after tax.", "The same payments before tax.",
+                "Before tax, by the shares you held on each ex-date, on that date: also what no broker's file has.",
+            )[it]
+        },
+    ) { kind = kinds[it] }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Text(moneyIn(paid, currency), color = colors.text, style = type.title)
+        val whenText = if (year == null) "in all years" else if (year == today.year) "so far in $year" else "in $year"
+        Text("${if (shownKind == 2) "entitled" else "paid"} $whenText, ${if (gross) "before" else "after"} tax", color = colors.muted, style = type.secondary)
+        val was = if (year == null) 0.0 else paidBefore(ps, year, today, gross)
+        if (was > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+            ChangeText((paid / was - 1) * 100, decimals = 1, style = type.figure)
+            Text(" against ${year!! - 1}" + if (year == today.year) " up to this day" else "", color = colors.muted, style = type.secondary)
         }
     }
-    val missing = state.historyUnresolved()
+    key(year, parts) { PaymentBars(parts, before, colours, year, slot) { slot = if (slot == it) null else it } }
+    Legend(
+        listOfNotNull(
+            ("Hatched: expected, ${money(due)}" to colors.muted).takeIf { due > 0 },
+            ("Line: ${(year ?: 0) - 1}" to colors.text).takeIf { before.any { it > 0 } },
+            (OTHERS to colors.muted).takeIf { parts.any { (_, p) -> p.keys.any { it !in colours } } },
+        ),
+    )
+    val scope = year?.toString() ?: "all years"
+    if (only != null || slot != null) {
+        val mine = inYear.filter { p -> slot == null || (if (year == null) p.day.year else p.day.month) == slot }.sortedByDescending { it.day }
+        val at = slot?.let { if (year != null) "${MONTHS[it - 1]} $year" else it.toString() } ?: scope
+        SubHeader(only?.let { "$it, $at" } ?: "Payments in $at") {
+            Tip("Back to what every holding paid.") { TextButton(onClick = { slot = null; only = null }) { Text("All holdings", color = colors.accent) } }
+        }
+        if (mine.isEmpty()) Text("No dividends in $at.", Modifier.padding(horizontal = 16.dp), color = colors.muted, style = type.secondary)
+        mine.forEach { p -> PaymentRow(p, gross, currency, colours[p.key] ?: colors.muted) }
+    } else {
+        SubHeader("Who paid in $scope", tip = "What each stock and ETF brought, and its share of the total. Tap one for its single payments.")
+        val rows = payers(ps, year, today, gross)
+        val whole = rows.sumOf { (if (gross) it.gross else it.net) + it.expected }.takeIf { it > 0 } ?: 1.0
+        rows.forEach { h -> PayerRow(h, gross, whole, currency, year != null, colours[h.key] ?: colors.muted) { only = h.key } }
+    }
+    val missing = if (shownKind == 2) state.historyUnresolved() else emptyList()
+    val other = all.filter { it.currency != currency }.map { "${it.key} (${it.currency})" }.distinct().sorted()
     Text(
-        "Entitled: Yahoo's dividend per share times the shares held the day before each ex-date, gross, in the listing's currency, sold securities included. Received: what the broker booked." +
-            if (missing.isEmpty()) "" else " No dividend data for ${missing.joinToString()}: counted by what was received only.",
+        listOfNotNull(
+            if (shownKind == 2) "Entitled: Yahoo's dividend per share times the shares held the day before each ex-date, before tax and on the ex-date, sold securities included."
+            else "What the broker booked, on the day it paid.",
+            "No dividend data for ${missing.joinToString()}: not counted here.".takeIf { missing.isNotEmpty() },
+            ("Expected: announced, or estimated from the usual gap" + if (gross) "." else ", after the tax rate of the holding's last payment.").takeIf { ps.any { it.expected } },
+            "Without an exchange rate, not added in: ${other.joinToString()}.".takeIf { other.isNotEmpty() },
+        ).joinToString(" "),
         Modifier.padding(16.dp), color = colors.muted, style = type.label,
     )
+}
+
+/** What a holding brought: its colour, how often it paid, its share as a bar, the amount and the change against the year before. */
+@Composable
+private fun PayerRow(h: Payer, gross: Boolean, whole: Double, currency: String, compare: Boolean, colour: Color, onClick: () -> Unit) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    val paid = if (gross) h.gross else h.net
+    val share = (paid + h.expected) / whole
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.padding(end = 12.dp).size(10.dp).background(colour))
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            SymbolName(h.key, name = h.name.takeIf { it != h.key })
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).height(4.dp).background(colors.grid)) { Box(Modifier.fillMaxWidth(share.toFloat().coerceIn(0f, 1f)).height(4.dp).background(colour)) }
+                Text("${formatFixed(share * 100, 0)} %", Modifier.padding(start = 8.dp), color = colors.muted, style = type.label)
+            }
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(moneyIn(paid, currency), color = colors.text, style = type.listPrice)
+            if (compare && h.before > 0 && h.count > 0) ChangeText((paid / h.before - 1) * 100, decimals = 0, style = type.label)
+            Text(
+                "${h.count} payment${if (h.count == 1) "" else "s"}" + if (h.expected > 0) "\n${money(h.expected)} expected" else "",
+                color = colors.muted, style = type.label, textAlign = TextAlign.End,
+            )
+        }
+    }
+}
+
+/** One payment: the day, the shares and the dividend per share, the amount and its tax. */
+@Composable
+private fun PaymentRow(p: Payment, gross: Boolean, currency: String, colour: Color) {
+    val colors = LocalTradebotColors.current
+    val type = LocalTradebotType.current
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.padding(end = 12.dp).size(10.dp).background(colour))
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            SymbolName(p.key, name = p.name.takeIf { it != p.key })
+            val per = if (p.shares != null && p.perShare != null) " · ${FundamentalsParser.formatG(p.shares)} × ${FundamentalsParser.formatG(p.perShare, 4)}" else ""
+            Text("${p.day.day} ${MONTHS[p.day.month - 1]} ${p.day.year}$per", color = colors.muted, style = type.label)
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(moneyIn(p.amount(gross), currency), color = colors.text, style = type.listPrice)
+            val tax = if (p.tax > 0.005) "tax ${money(p.tax)}" else ""
+            Text(listOf(if (p.expected) "expected" else "", tax).filter { it.isNotEmpty() }.joinToString(" · "), color = colors.muted, style = type.label)
+        }
+    }
 }
 
 /** A growth rate with its triangle and colour, or a dash. */
