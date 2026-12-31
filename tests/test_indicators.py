@@ -175,10 +175,11 @@ def test_alerts_are_hidden_zero_one_and_nan_in_warmup(ohlc):
         for alert in cls.alerts:
             assert alert in cls.outputs and alert in cls.hidden and not cls().is_line(f"{cls.name}_{alert}")
             a = cls()(ohlc)[f"{cls.name}_{alert}"]
-            assert set(a.dropna().unique()) <= {0.0, 1.0} and a.iloc[0] != a.iloc[0]
+            assert set(a.dropna().unique()) <= {0.0, 1.0}
+            assert np.isnan(a.iloc[0]) or cls.name == "ibs"  # one candle is all the IBS needs: no warm-up
     assert [c.name for c in INDICATORS if c.alerts] == [
-        "adx", "avwap", "bbands", "candles", "cci", "chart_patterns", "donchian", "ema", "ichimoku", "keltner", "ma_cross", "macd", "mfi",
-        "momentum", "obv", "pivots", "psar", "regime", "roc", "rsi", "sma", "stoch", "supertrend", "support_resistance", "volume",
+        "adx", "avwap", "bbands", "candles", "cci", "chart_patterns", "donchian", "ema", "ibs", "ichimoku", "keltner", "ma_cross", "macd", "mfi",
+        "momentum", "obv", "pivots", "psar", "regime", "roc", "rsi", "sma", "stoch", "supertrend", "support_resistance", "trend_tstat", "volume",
         "volume_levels", "volume_profile",
         "volume_ratio", "vwap", "williams_r"]
 
