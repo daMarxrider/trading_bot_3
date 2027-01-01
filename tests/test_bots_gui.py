@@ -177,6 +177,28 @@ def test_editor_adds_edits_and_deletes(view, tmp_path):
     assert "ada2" not in [b.name for b in load_bots(tmp_path / "bots.toml").bots]
 
 
+def test_renaming_takes_the_saved_state_along(view, tmp_path, monkeypatch):
+    view.start("eth")
+    m, said = view.manager, []
+    monkeypatch.setattr("tradebot.gui.dialogs.warning", lambda _w, _t, text: said.append(text))
+
+    def rename(name):
+        view._edit(view.bots.get("eth"))
+        view.f_name.setText(name)
+        return view.save_bot()
+
+    def full(*_a):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("tradebot.gui.bots.save_bots", full)
+        assert not rename("ether") and "disk full" in said[-1] and "eth was stopped" in said[-1]
+    assert m.state_path("eth").exists() and not m.state_path("ether").exists()
+    assert rename("ether")
+    assert m.state_path("ether").exists() and not m.state_path("eth").exists()
+    assert "ether" in [b.name for b in load_bots(tmp_path / "bots.toml").bots]
+
+
 def test_editing_a_running_bot_stops_it(view, tmp_path):
     view.start("eth")
     view._select("eth")

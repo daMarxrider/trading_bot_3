@@ -47,10 +47,11 @@ import threading
 import time
 import tomllib
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
 
 from tradebot import notify
 from tradebot.config import config_path, os_config_dir
@@ -59,7 +60,7 @@ from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.lock import FileLock, Locked
 from tradebot.live.orders import FEE_TOLERANCE, in_words
 from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
-from tradebot.live.state import write_json_atomic
+from tradebot.live.state import _replace, write_json_atomic
 
 log = logging.getLogger(__name__)
 
@@ -404,6 +405,11 @@ class AccountGuard:
             t = self._running.pop(id(bot), None)
             if t is not None:
                 self._left[name] = t.result()
+
+    def rename(self, old: str, new: str) -> None:
+        with self._lock:
+            if old in self._left:
+                self._left[new] = self._left.pop(old)
 
     def left(self, name: str) -> float:
         """What ``name`` made today in this group, when it doesn't run in it now."""
@@ -805,11 +811,13 @@ class BotManager:
                 raise ValueError(  # this start would overwrite it, and back in live mode the bot would buy again
                     f"{name} still has a live position saved ({held:g} {saved.get('symbol')} on "
                     f"{saved.get('broker') or 'an unknown broker'}{', an order is unchecked' if saved.get('pending') else ''}). "
-                    f"Run this bot under another name, or sell the position and say so with "
+                    f"Add a new bot with its own name for this, or sell the position and say so with "
                     f"`{self.check_command.format(name=name)} --position 0`")
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
+            if spec.mode == "live":
+                self._check_left_behind(spec, holds=same is not False and held > 0)
             broker = self._broker(spec.broker_name, spec.sandbox)
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
@@ -1142,6 +1150,114 @@ class BotManager:
         """Whether ``saved``, read from the file of ``name``, is its own state and not of a bot sharing that file (#482)."""
         return bool(saved) and (saved.get("name") == name or not self.bots.sharing(name))
 
+    def _check_left_behind(self, spec: BotSpec, holds: bool) -> None:
+        """Refuse a live start that could buy a second time what a saved state of no bot in the set still holds on the
+        same account and symbol, as after a rename by hand in ``bots.toml`` (#493). A bot that ``holds`` its own
+        position starts all the same: it has to be able to sell."""
+        for s in self._states():
+            if not _holds(s) or _same_account(s, spec) is False or any(_same_file(b.name, s["name"]) for b in self.bots.bots):
+                continue
+            old = s["name"]
+            what = f"{s.get('position') or 0} {s.get('symbol')}" + (", an order is unchecked" if s.get("pending") else "")
+            text = (f"a live bot named {old!r}, which is no longer in the set, still has a position saved on "
+                    f"{_place_name(s.get('broker') or 'an unknown broker', s.get('sandbox'))} ({what}). If {spec.name} is that "
+                    f'bot under a new name, run `tradebot bots rename "{old}" "{spec.name}"`. If the position is sold, or no '
+                    f'bot shall sell it, run `tradebot bots checked "{old}" --position 0`')
+            if not holds:
+                raise ValueError(f"{spec.name} could buy a second time: {text}")
+            log.warning("bot %s: %s", spec.name, text)
+            notify.notify("risk", f"A position without a bot: {s.get('symbol')}", text)
+
+    # -- renaming (#493) -----------------------------------------------------------------------------------
+    @contextmanager
+    def renaming(self, old: str, new: str) -> Iterator[None]:
+        """Move everything saved for the bot ``old`` to the name ``new`` while the block saves ``bots.toml``; if that
+        fails, move it back. Raises ValueError, with nothing changed, when it isn't safe. No process can start either
+        name meanwhile. After a crash in between, a live start finds the state of no bot and refuses."""
+        locks: list[FileLock | None] = []
+        undo: list[Callable[[], object]] = []
+        with self._lock:
+            if any(r.stepping and _same_file(r.started.name, old) for r in self._all()):
+                raise ValueError(f"{old} is working on a candle; rename it in a moment")
+            try:
+                for name in (old,) if _same_file(old, new) else (old, new):
+                    try:
+                        locks.append(self._take_lock(name, needed=(self._read_state(name) or {}).get("mode") == "live"))
+                    except ValueError as exc:
+                        raise ValueError(f"{exc}; stop it before you rename it") from None
+                try:
+                    self._move_state(old, new, undo)
+                    yield
+                except BaseException:
+                    for back in reversed(undo):
+                        try:
+                            back()
+                        except OSError as exc:
+                            log.critical("renaming %s to %s failed, and its state can't be moved back (%s)", old, new, exc)
+                    raise
+            finally:
+                for lock in locks:
+                    if lock is not None:
+                        lock.release()
+
+    def _move_state(self, old: str, new: str, undo: list[Callable[[], object]]) -> None:
+        """Each step of the move adds its way back to ``undo``."""
+        src, dst = self.state_path(old), self.state_path(new)
+        aside = sorted(src.parent.glob(f"{src.name}.damaged*"))
+        if (src.exists() or aside) and self.bots.sharing(old) and not self._owns(old, self._read_state(old)):
+            return  # the file is the one of the other bot (#482)
+        if not src.exists() and not aside:
+            return
+        moves = [] if src == dst else [(p, dst.with_name(dst.name + p.name[len(src.name):])) for p in (src, *aside) if p.exists()]
+        there = [p for p in (dst, *dst.parent.glob(f"{dst.name}.damaged*")) if p.exists()
+                 and not any(p.samefile(a) for a, _ in moves) and src != dst]
+        if there:
+            left = self._read_state(new) if there == [dst] else None
+            if left is None or _holds(left) or self._is_today(left) and (_day_pnl(left) or left.get("day_others")):
+                raise ValueError(f"{dst} still counts: a live position, an unchecked order, a result of today or a damaged "
+                                 f"file saved under the name {new!r}. Use another name; if it is only the result, it is free "
+                                 "after midnight UTC")
+            kept = dst.read_bytes()  # of a bot that is gone, and nothing anybody needs
+            undo.append(lambda: dst.write_bytes(kept))
+        if old in self._runners:
+            self.stop(old)  # saves its last state
+        if saved := self._read_state(old):
+            undo.append(lambda: write_json_atomic(src, saved))
+            write_json_atomic(src, {**saved, "name": new})  # before the move: until then the old bot can go on with it
+        for a, b in moves:
+            _replace(str(a), b)
+            undo.append(lambda a=a, b=b: _replace(str(b), a))
+        self._rename_results(old, new)
+        undo.append(lambda: self._rename_results(new, old))
+
+    def _rename_results(self, old: str, new: str) -> None:
+        for guard in self.guards.values():
+            guard.rename(old, new)
+        if old in self._contracts:
+            self._contracts[new] = self._contracts.pop(old)
+
+    def rename(self, old: str, new: str, save: Callable[[BotSet], object]) -> None:
+        """``tradebot bots rename``: rename a bot with its state; or, when the set was renamed by hand, give the state of
+        ``old`` to the bot ``new``. ``save`` writes the changed set."""
+        names = [b.name for b in self.bots.bots]
+        if old in names:
+            bots, spec = BotSet(list(self.bots.bots), self.bots.limits), replace(self.bots.get(old), name=new)
+            bots.put(spec, old_name=old)
+            with self.renaming(old, spec.name):
+                save(bots)
+            self.reload(bots)
+            return
+        if new not in names:
+            raise ValueError(f"no bot named {old!r} or {new!r}")
+        saved, spec = self._read_state(old), self.bots.get(new)
+        if not saved or not self._owns(old, saved):
+            raise ValueError(f"no saved state of {old!r}")
+        if _holds(saved) and _same_account(saved, spec) is False:
+            raise ValueError(f"the state of {old} is a live position in {saved.get('symbol')} on "
+                             f"{_place_name(saved.get('broker') or 'an unknown broker', saved.get('sandbox'))}, which {new} doesn't trade")
+        with self.renaming(old, new):
+            pass
+
     def _load_state(self, name: str, spec: BotSpec) -> dict | None:
         """The state ``name`` resumes, None without a file. A damaged one is no empty one (#467): a live bot doesn't
         start on it, as it may hold a position. A dry or paper bot starts over and keeps the damaged file aside, where
@@ -1234,8 +1350,10 @@ class BotManager:
         return s.get("day") == datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
 
     def _states(self) -> list[dict]:
-        """Every saved state, also of bots that are no longer in the set."""
-        return [s for p in self.state_dir.glob("*.json") if (s := self._read_state(p.stem)) and s.get("name")]
+        """Every saved state, also of bots that are no longer in the set. Each has a name that leads to its file, also
+        after a crash in the middle of :meth:`renaming`."""
+        found = [(p.stem, s) for p in self.state_dir.glob("*.json") if (s := self._read_state(p.stem)) and s.get("name")]
+        return [s if _same_file(str(s["name"]), stem) else {**s, "name": stem} for stem, s in found]
 
     def _restore(self, name: str, saved: dict) -> None:
         """What ``name`` made today, for the shared limits: each part to the mode it was made in (#471)."""
@@ -1397,6 +1515,16 @@ def _free_name(path: Path) -> Path:
     while (kept := path.with_name(f"{path.name}.damaged{f'-{n}' if n > 1 else ''}")).exists():
         n += 1
     return kept
+
+
+def _holds(saved: dict) -> bool:
+    """Whether a state stands for a live position, or may: an unchecked order, an amount nobody can read."""
+    if saved.get("mode") != "live":
+        return False
+    try:
+        return bool(saved.get("pending")) or float(saved.get("position") or 0) != 0
+    except (TypeError, ValueError):
+        return True
 
 
 def _in_contracts(saved: dict) -> bool:

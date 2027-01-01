@@ -636,6 +636,12 @@ Delete a bot from bots.toml (its saved state stays in the config folder's bots/ 
 
 Arguments: `NAME`
 
+## `tradebot bots rename`
+
+Rename a bot with its saved state (position, unchecked order, today's result). Also after you renamed it in bots.toml by hand: the bot NEW then gets the state of OLD.
+
+Arguments: `OLD`, `NEW`
+
 ## `tradebot bots enable`
 
 Start this bot with `bots run` again.

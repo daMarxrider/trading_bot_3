@@ -11,6 +11,7 @@ terminal do (#475); the scheduler's thread opens the streams, so nothing here wa
 from __future__ import annotations
 
 import html
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pandas as pd
@@ -357,17 +358,22 @@ class BotsView(QWidget):
             self._load_error = str(exc)
             return BotSet()
 
-    def _store(self, bots: BotSet) -> bool:
+    def _store(self, bots: BotSet, renamed: tuple[str, str] | None = None) -> bool:
         if self._load_error:  # never overwrite a file the user has to fix by hand
             dialogs.warning(self, "Bots", f"bots.toml could not be read, so it is not overwritten:\n\n"
                                               f"{self._load_error}")
             return False
+        was = set(self.manager.running())
         try:
-            save_bots(bots, self.path)
+            with self.manager.renaming(*renamed) if renamed else nullcontext():  # the saved state goes along (#493)
+                save_bots(bots, self.path)
         except (OSError, ValueError) as exc:
             self.status.emit(f"bots: not saved: {exc}")
+            if renamed:
+                stopped = was - set(self.manager.running())
+                dialogs.warning(self, "Bots", f"Not renamed: {exc}" + (f"\n\n{', '.join(stopped)} was stopped; start it again."
+                                                                      if stopped else ""))
             return False
-        was = set(self.manager.running())
         self.bots = bots
         self.manager.reload(bots)
         stopped = was - set(self.manager.running())
@@ -440,7 +446,7 @@ class BotsView(QWidget):
             self.status.emit(f"bots: {msg}")
             dialogs.warning(self, "Bots", str(msg))
             return False
-        if not self._store(bots):
+        if not self._store(bots, (self._editing, spec.name) if self._editing not in (None, spec.name) else None):
             return False
         self.status.emit(f"bots: {spec.name} saved")
         self._select(spec.name)

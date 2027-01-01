@@ -1746,6 +1746,22 @@ def bots_remove(name: BotName):
     _save_bots(bots)
 
 
+@bots_app.command("rename")
+def bots_rename(
+    old: Annotated[str, typer.Argument(help="Its name until now", autocompletion=complete.bot_names)],
+    new: Annotated[str, typer.Argument(help="Its new name")],
+):
+    """Rename a bot with its saved state (position, unchecked order, today's result). Also after you renamed it in bots.toml by hand: the bot NEW then gets the state of OLD."""
+    from tradebot.live.manager import BotManager
+
+    try:
+        BotManager(_load_bots()).rename(old, new, _save_bots)
+    except (OSError, ValueError) as e:
+        console.print(f"[red]not renamed: {escape(str(e))}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"{escape(old)} is now {escape(new)}")
+
+
 def _set_enabled(name: str, on: bool) -> None:
     bots = _load_bots()
     try:

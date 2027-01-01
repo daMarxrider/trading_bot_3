@@ -98,6 +98,7 @@ tradebot bots run eth-trend --once # one bot, one candle
 tradebot bots run --live           # also the bots with mode = "live" (asks for the risk notice once)
 tradebot bots stop eth-trend       # or --all: the process that runs it stops it within a second
 tradebot bots disable btc-swing    # leave it out of `bots run`; `enable` takes it back
+tradebot bots rename eth-trend eth-slow   # with its saved position
 tradebot bots remove btc-swing
 ```
 
@@ -178,7 +179,23 @@ The same command helps when you sold a bot's coins by hand or its futures positi
 there is nothing to sell, and doesn't buy again until you tell it what it holds. It never takes that from the account.
 
 While a live position is saved, the bot doesn't start in dry-run or paper mode, on another symbol or broker: that would
-overwrite it. Use another name for that bot, or close the position and run `checked` with `--position 0`.
+overwrite it. Add a new bot with its own name for that, or close the position and run `checked` with `--position 0`.
+
+### Renaming a bot
+
+Rename a bot in the app, or with `tradebot bots rename OLD NEW`: its saved state (position, unchecked order, today's result,
+a damaged file) moves to the new name. That is refused while the bot runs in another process or works on a candle, and when
+the new name has a saved state that still counts.
+
+If you change the name in `bots.toml` by hand, the state stays under the old one. A live bot then doesn't start while a live
+position or an unchecked order on the same account and symbol belongs to no bot of the set, as it could buy a second time:
+
+```bash
+tradebot bots rename eth-trend eth-slow        # the same bot under a new name: it gets its state back
+tradebot bots checked eth-trend --position 0   # the old bot is gone for good: its coins are sold, or yours to keep
+```
+
+A bot that holds a position of its own starts all the same, so that it can sell, and you get a notification.
 
 ## In the app: the Bots page
 
