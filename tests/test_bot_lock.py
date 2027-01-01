@@ -9,9 +9,12 @@ import sys
 import time
 
 import pytest
+from typer.testing import CliRunner
 
+from tradebot.cli.main import app
 from tradebot.live.lock import FileLock, Locked
 from tradebot.live.manager import BotManager, BotSet, BotSpec
+from tradebot.live.pairs import PairBot, PairStateError, pair_state_path
 
 from .test_bot_manager import FakeBroker, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -127,3 +130,63 @@ def test_one_process_may_take_its_lock_twice(tmp_path, other_process):
     with pytest.raises(Locked):
         FileLock(tmp_path / "a")
     assert held.poll() is None
+
+
+# -- the pair bot (#469) ------------------------------------------------------------------------------------------------
+LEGS = ("AAA/USDT:USDT", "BBB/USDT:USDT")
+OPEN = {"version": 1, "unit": "coins", "legs": list(LEGS), "side": 1.0, "amounts": [2.0, 3.0], "closing": False,
+        "opened": "2026-01-01", "pending": {"action": "close", "started": "2026-01-02", "orders": []}}
+
+
+def pair_file():
+    path = pair_state_path("fake", LEGS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(OPEN))
+    return path
+
+
+def pair_state(*options):
+    out = CliRunner().invoke(app, ["bot", "pair-state", *LEGS, "--broker", "fake", *options])
+    return out.exit_code, " ".join(out.output.split())
+
+
+def test_a_pair_another_process_trades_is_not_started(tmp_path, other_process):
+    path = tmp_path / "pair.json"
+    path.write_text("{not json")  # the lock comes first: the state of a running bot isn't even read
+    other_process(tmp_path / "pair.json.lock")
+    with pytest.raises(PairStateError, match="another process is using this pair"):
+        PairBot(Live(), LEGS, dry_run=False, state_path=path)
+    PairBot(Live(), LEGS)  # a dry run keeps no state
+
+
+def test_a_running_pair_bot_keeps_other_processes_out(tmp_path):
+    bot = PairBot(Live(), LEGS, dry_run=False, state_path=tmp_path / "pair.json")
+    bot._save()  # replacing the state file doesn't lose the lock
+    other = subprocess.run([sys.executable, "-c", HOLD, str(tmp_path / "pair.json.lock")], capture_output=True, text=True,
+                           timeout=60)
+    assert other.returncode != 0 and "Locked" in other.stderr
+
+
+def test_a_refused_start_of_a_pair_keeps_no_lock(tmp_path, other_process):
+    (tmp_path / "pair.json").write_text("{not json")
+    with pytest.raises(PairStateError, match="unreadable"):
+        PairBot(Live(), LEGS, dry_run=False, state_path=tmp_path / "pair.json")
+    other_process(tmp_path / "pair.json.lock")
+
+
+@pytest.mark.parametrize("option", ["--keep", "--forget"])
+def test_the_state_of_a_running_pair_bot_is_not_changed(other_process, option):
+    path = pair_file()
+    bot = other_process(path.with_name(path.name + ".lock"))
+    code, text = pair_state(option, "-y")
+    assert code == 1 and "another process is using this pair" in text and json.loads(path.read_text()) == OPEN
+    code, text = pair_state()
+    assert code == 0 and "unfinished trade" in text, "looking is always allowed"
+    bot.kill()
+    bot.wait()
+    for _ in range(100):  # Windows may take a moment to release it
+        if pair_state(option, "-y")[0] == 0:
+            break
+        time.sleep(0.1)
+    assert json.loads(path.read_text())["pending"] is None
+    other_process(path.with_name(path.name + ".lock"))  # and the command keeps no lock

@@ -9,7 +9,7 @@ import pytest
 
 import tradebot.live.pairs as lp
 from tradebot.brokers.base import BaseBroker
-from tradebot.core.models import Order, OrderStatus, OrderType, Ticker
+from tradebot.core.models import Balance, Order, OrderStatus, OrderType, Ticker
 from tradebot.live import PairBot, PairStateError
 
 from .test_pairs import StubData, synthetic_pair
@@ -404,3 +404,303 @@ def test_a_failure_of_unknown_kind_halts_the_pair_too(tmp_path, broker, signal):
     with pytest.raises(PairStateError, match="may have gone through"):
         bot.step()
     assert saved(path)["pending"]["orders"][0]["filled"] is None and broker.orders == []
+
+
+# -- the account is checked before a close (#479) -------------------------------------------------------------------------
+@pytest.fixture
+def alerts(monkeypatch):
+    sent = []
+    monkeypatch.setattr(lp.notify, "notify", lambda kind, title, text: sent.append((kind, text)))
+    return sent
+
+
+def opened(broker, path, signal, side=1.0):
+    """An open pair, and the signal to close it."""
+    bot = make(broker, path)
+    signal["side"] = side
+    bot.step()
+    broker.orders.clear()
+    signal["side"] = 0.0
+    return bot
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+@pytest.mark.parametrize("now", [0.0, -0.5], ids=["gone", "reversed"])
+def test_a_pair_closed_outside_the_bot_gets_no_orders(tmp_path, broker, signal, alerts, side, now):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal, side)
+    broker.pos = {leg: amount * now for leg, amount in broker.pos.items()}
+    before = dict(broker.pos)
+    ev = bot.step()
+    assert broker.orders == [] and broker.pos == before
+    assert ev.action == "close" and (ev.amount_a, ev.amount_b) == (0, 0) and "outside the bot" in ev.note
+    assert bot.side == 0 and saved(path)["side"] == 0 and saved(path)["pending"] is None
+    assert [k for k, _ in alerts] == ["error"] and all(leg in alerts[0][1] for leg in LEGS)
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+@pytest.mark.parametrize("lost", [0, 1])
+def test_the_leg_left_over_from_a_liquidation_is_closed_alone(tmp_path, broker, signal, alerts, side, lost):
+    bot = opened(broker, tmp_path / "pair.json", signal, side)
+    broker.pos[LEGS[lost]] = 0.0
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[1 - lost]] and bot.side == 0
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and len(alerts) == 1
+
+
+def test_a_leg_left_alone_is_closed_later_whatever_the_signal_says(tmp_path, broker, signal, alerts):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal)
+    broker.pos[LEGS[1]] = 0.0
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert saved(path)["closing"] and saved(path)["amounts"] == [pytest.approx(bot.amounts[0]), 0.0]
+    signal["side"] = 1.0
+    restarted = make(broker, path)
+    assert restarted.reconcile() == []
+    restarted.step()
+    assert broker.pos[LEGS[0]] == pytest.approx(0) and restarted.side == 0 and len(alerts) == 1, "said once"
+
+
+def test_a_leg_that_shrank_is_closed_as_far_as_it_is_there(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.pos[LEGS[1]] /= 2
+    bot.step()
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0 and len(alerts) == 1
+
+
+def test_a_contract_order_is_never_larger_than_the_position(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    amounts = bot.amounts
+    broker.pos[LEGS[1]] *= 0.995  # too little for an alarm
+    broker.fail[(LEGS[1], "buy")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert bot.amounts == amounts and not bot.closing, "nothing was closed"
+    bot.step()
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0 and alerts == []
+
+
+def test_more_on_the_account_than_the_pair_stays_there(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.pos[LEGS[0]] += 5
+    bot.step()
+    assert broker.pos == {LEGS[0]: pytest.approx(5), LEGS[1]: pytest.approx(0)} and alerts == []
+
+
+def test_the_rest_of_a_close_that_is_gone_meanwhile_gets_no_order(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    broker.pos[LEGS[0]] = 0.0
+    broker.orders.clear()
+    bot.step()
+    assert broker.orders == [] and bot.side == 0 and not bot.closing
+
+
+def test_an_account_that_cant_be_read_gets_no_order_and_is_asked_again(tmp_path, broker, signal, alerts):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal)
+    before, look = path.read_text(), broker.leg_position
+    broker.leg_position = lambda s: look(s) if s == LEGS[0] else (_ for _ in ()).throw(ccxt.NetworkError("down"))
+    bot.reconcile = lambda: []  # it started before the exchange went down
+    bot.run(max_steps=1)
+    assert broker.orders == [] and bot.side == 1 and not bot.halted and path.read_text() == before
+    assert [k for k, _ in alerts] == ["error"]
+    broker.leg_position = look
+    bot.run(max_steps=1)
+    assert len(broker.orders) == 2 and bot.side == 0
+
+
+def test_a_broker_without_positions_closes_the_saved_pair(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.leg_position = lambda s: None
+    bot.step()
+    assert len(broker.orders) == 2 and bot.side == 0 and alerts == []
+
+
+def test_closing_orders_and_the_undo_only_reduce(tmp_path, broker, signal):
+    reduced, place = [], broker.place_order
+    broker.reduce_order = lambda s, side, amount: (reduced.append((s, side.value)), place(s, side, amount))[1]
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    assert reduced == []
+    bot.step()
+    assert reduced == [(LEGS[1], "buy"), (LEGS[0], "sell")]
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    signal["side"] = 1.0
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert reduced[2:] == [(LEGS[0], "sell")] and broker.pos[LEGS[0]] == pytest.approx(0)
+
+
+# -- a spot leg whose fee was taken in the coin (#478) --------------------------------------------------------------------
+MIXED = ("AAA/USDT", "BBB/USDT:USDT")
+
+
+class SpotAndFutures(Futures):
+    """Leg A on the spot market, where a purchase costs 0.1 % of the coins and amounts are cut to ``step``; B a perpetual."""
+
+    name = "fake-spot-and-futures"
+
+    def __init__(self, data, step=1e-9, fee=0.001):
+        super().__init__(data)
+        self.pos, self.step, self.fee, self.locked = {s: 0.0 for s in MIXED}, step, fee, 0.0
+
+    def place_order(self, symbol, side, amount, *a, **k):
+        if symbol == MIXED[0]:
+            amount = int(amount / self.step + 1e-6) * self.step
+            if side.value == "sell" and amount > self.pos[symbol] - self.locked + 1e-12:
+                raise ccxt.InsufficientFunds("insufficient balance")
+        order = super().place_order(symbol, side, amount, *a, **k)
+        if symbol == MIXED[0] and side.value == "buy":
+            self.pos[symbol] -= order.filled * self.fee
+        return order
+
+    def get_balance(self):
+        return {"USDT": Balance("USDT", 1000.0), "AAA": Balance("AAA", self.pos[MIXED[0]] - self.locked, self.locked)}
+
+
+def spot_pair(path, signal, **kw):
+    a, b = synthetic_pair(n=120, seed=11)
+    broker = SpotAndFutures(StubData(a, b), **kw)
+    bot = PairBot(broker, MIXED, "1d", stake=1000.0, window=20, dry_run=False, state_path=path, poll_seconds=0, fill_timeout=0)
+    signal["side"] = 1.0
+    bot.step()
+    broker.orders.clear()
+    signal["side"] = 0.0
+    return bot, broker
+
+
+@pytest.mark.parametrize("step", [1e-9, 0.01])
+def test_a_spot_leg_is_sold_up_to_the_free_balance(tmp_path, signal, alerts, step):
+    bot, broker = spot_pair(tmp_path / "pair.json", signal, step=step)
+    assert 0 < broker.pos[MIXED[0]] < bot.amounts[0]
+    bot.step()
+    assert [o[:2] for o in broker.orders] == [(MIXED[1], "buy"), (MIXED[0], "sell")]
+    assert bot.side == 0 and not bot.closing and alerts == []
+    assert 0 <= broker.pos[MIXED[0]] < step and broker.pos[MIXED[1]] == pytest.approx(0)
+
+
+@pytest.mark.parametrize("why", ["locked", "sold"])
+def test_a_bigger_shortfall_closes_nothing_and_says_so(tmp_path, signal, alerts, why):
+    path = tmp_path / "pair.json"
+    bot, broker = spot_pair(path, signal)
+    if why == "locked":
+        broker.locked = broker.pos[MIXED[0]] / 2
+    else:
+        broker.pos[MIXED[0]] /= 2
+    amounts = bot.amounts
+    bot.reconcile = lambda: []  # it happened after the start
+    bot.run(max_steps=1)
+    assert broker.orders == [] and bot.side == 1 and bot.amounts == amounts and saved(path)["pending"] is None
+    assert len(alerts) == 1 and "locked in another order" in alerts[0][1] and "--forget" in alerts[0][1]
+    broker.locked, broker.pos[MIXED[0]] = 0.0, amounts[0]
+    bot.run(max_steps=1)
+    assert len(broker.orders) == 2 and bot.side == 0
+
+
+def test_a_rest_below_the_step_is_not_dropped_silently(tmp_path, signal, alerts):
+    bot, broker = spot_pair(tmp_path / "pair.json", signal)
+    broker.step = bot.amounts[0] / 2.5  # two steps can be sold, a fifth of the coins stays
+    bot.step()
+    assert bot.side == 0 and not bot.closing and broker.pos[MIXED[0]] > 0
+    assert len(alerts) == 1 and "stay on the account" in alerts[0][1]
+
+
+def test_a_partly_filled_sale_of_a_spot_leg_is_finished_later(tmp_path, signal, alerts):
+    bot, broker = spot_pair(tmp_path / "pair.json", signal)
+    broker.fill_ratio[(MIXED[0], "sell")] = 0.5
+    bot.step()
+    assert bot.side == 1 and bot.closing and bot.amounts[0] == pytest.approx(broker.pos[MIXED[0]])
+    bot.step()
+    assert bot.side == 0 and broker.pos[MIXED[0]] == pytest.approx(0, abs=1e-8) and alerts == []
+
+
+def test_a_spot_leg_sold_by_hand_gets_no_order(tmp_path, signal, alerts):
+    bot, broker = spot_pair(tmp_path / "pair.json", signal)
+    broker.pos[MIXED[0]] *= 0.005  # a little dust stayed
+    bot.step()
+    assert [o[:2] for o in broker.orders] == [(MIXED[1], "buy")] and bot.side == 0 and len(alerts) == 1
+
+
+@pytest.mark.parametrize("fee, step, undone", [(0.001, 1e-9, True), (0.001, 0.01, True), (0.05, 1e-9, False)])
+def test_the_undo_of_a_spot_leg_sells_what_the_fee_left(tmp_path, signal, alerts, fee, step, undone):
+    path = tmp_path / "pair.json"
+    bot, broker = spot_pair(path, signal, fee=fee, step=step)
+    bot.side, bot.amounts = 0.0, (0.0, 0.0)
+    broker.pos = {s: 0.0 for s in MIXED}
+    broker.fail[(MIXED[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    signal["side"] = 1.0
+    with pytest.raises(ccxt.InsufficientFunds if undone else PairStateError, match="short"):
+        bot.step()
+    assert bool(bot.halted) is not undone and bool(saved(path)["pending"]) is not undone
+    assert (broker.pos[MIXED[0]] < step) is undone
+
+
+def test_the_undo_is_tried_when_the_balance_cant_be_read(tmp_path, signal, alerts):
+    bot, broker = spot_pair(tmp_path / "pair.json", signal, fee=0.0)
+    bot.side, bot.amounts = 0.0, (0.0, 0.0)
+    broker.fail[(MIXED[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    broker.pos = {s: 0.0 for s in MIXED}
+    broker.get_balance = lambda: (_ for _ in ()).throw(ccxt.NetworkError("down"))
+    signal["side"] = 1.0
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert broker.pos[MIXED[0]] == pytest.approx(0) and not bot.halted
+
+
+def test_a_short_spot_leg_is_bought_back_as_saved(tmp_path, signal, alerts):
+    """Sold from coins the user had: the balance can't show that the pair is short."""
+    bot, broker = spot_pair(tmp_path / "pair.json", signal, fee=0.0)
+    bot.side, bot.amounts, broker.pos = -1.0, (2.0, 3.0), {MIXED[0]: 1.0, MIXED[1]: 3.0}
+    bot.step()
+    assert broker.pos == {MIXED[0]: pytest.approx(3.0), MIXED[1]: pytest.approx(0)} and bot.side == 0 and alerts == []
+
+
+# -- a failing step (#477) ------------------------------------------------------------------------------------------------
+def test_every_failed_step_with_an_open_pair_is_notified(tmp_path, broker, signal, alerts, monkeypatch):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    monkeypatch.setattr(lp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bot, "closed_closes", lambda: (_ for _ in ()).throw(ccxt.NetworkError("GET https://x/?signature=abc")))
+    bot.run(max_steps=5)
+    assert [k for k, _ in alerts] == ["error"] * 5 and broker.orders == [] and bot.side == 1
+    assert not any("signature" in text for _, text in alerts), "the address of a request stays in the log"
+
+
+# -- a lost leg is remembered when the other can't be closed yet (#479) ---------------------------------------------------
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_lost_leg_is_remembered_while_the_other_is_locked(tmp_path, signal, alerts, restart):
+    path = tmp_path / "pair.json"
+    bot, broker = spot_pair(path, signal)
+    coins = bot.amounts[0]
+    broker.pos[MIXED[1]], broker.locked = 0.0, broker.pos[MIXED[0]]  # the short was liquidated, the coins are in an order
+    with pytest.raises(lp.CloseRefused, match="next candle"):
+        bot.step()
+    s = saved(path)
+    assert broker.orders == [] and s["closing"] and s["amounts"] == [coins, 0.0] and s["side"] == 1 and s["pending"] is None
+    signal["side"] = 1.0  # the signal wants the pair open again
+    if restart:
+        bot = PairBot(broker, MIXED, "1d", stake=1000.0, window=20, dry_run=False, state_path=path, poll_seconds=0)
+        assert bot.reconcile() == []
+    with pytest.raises(lp.CloseRefused):
+        bot.step()
+    assert broker.orders == [] and len(alerts) == 1, "the loss is said once"
+    broker.locked = 0.0
+    bot.step()
+    assert [o[:2] for o in broker.orders] == [(MIXED[0], "sell")] and bot.side == 0 and saved(path)["side"] == 0
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+def test_a_lost_leg_is_remembered_when_the_other_cant_be_read(tmp_path, broker, signal, alerts, lost):
+    path = tmp_path / "pair.json"
+    bot, look = opened(broker, path, signal), broker.leg_position
+    broker.pos[LEGS[lost]] = 0.0
+    broker.leg_position = lambda s: look(s) if s == LEGS[lost] else (_ for _ in ()).throw(ccxt.NetworkError("down"))
+    with pytest.raises(ccxt.NetworkError):
+        bot.step()
+    assert broker.orders == [] and saved(path)["closing"] and saved(path)["amounts"][lost] == 0 and len(alerts) == 1
+    broker.leg_position, signal["side"] = look, 1.0
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[1 - lost]] and bot.side == 0 and len(alerts) == 1

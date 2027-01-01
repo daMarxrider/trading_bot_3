@@ -482,7 +482,7 @@ Turn the kill switch off. A bot that already halted needs a restart.
 
 ## `tradebot bot pair-run`
 
-Trade the gap of two assets live: long one and short the other (dry run unless --live). The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart; a trade that didn't finish makes the next start refuse until the account has been checked.
+Trade the gap of two assets live: long one and short the other (dry run unless --live). The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart; a trade that didn't finish makes the next start refuse until the account has been checked. A second --live process on the same pair is refused.
 
 Arguments: `LEG_A`, `LEG_B`
 
@@ -505,7 +505,7 @@ Arguments: `LEG_A`, `LEG_B`
 
 ## `tradebot bot pair-state`
 
-Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122).
+Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122). Both are refused while a pair bot runs on the pair: stop it first.
 
 Arguments: `LEG_A`, `LEG_B`
 

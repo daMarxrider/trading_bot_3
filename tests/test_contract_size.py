@@ -274,3 +274,66 @@ def test_an_old_pair_of_uncertain_size_stops_the_start(tmp_path):
     (tmp_path / "p.json").write_text(json.dumps({"version": 1, "legs": legs, "side": 1.0, "amounts": [250, 5]}))
     with pytest.raises(PairStateError, match="older version saved the pair in contracts"):
         pair_bot(Kucoin([market(BTC, 0.001), market("ETH/USD:ETH", 1.0)]), tmp_path / "p.json", tuple(legs))
+
+
+# -- reduce-only orders (#479): the requests ccxt builds --------------------------------------------------------------------
+def test_kucoin_futures_get_reduce_only_closes(tmp_path, kucoin):
+    requests, post = [], kucoin.futuresPrivatePostOrders
+    kucoin.futuresPrivatePostOrders = lambda request: (requests.append(request), post(request))[1]
+    bot = pair_bot(kucoin, tmp_path / "p.json")
+    bot._open(1.0, (0.25, 500.0), event())
+    bot._close(event())
+    assert [r.get("reduceOnly") for r in requests] == [None, None, True, True]
+    assert [(r["symbol"], r["side"], r["size"]) for r in requests[2:]] == [(DOGE, "buy", 5), (BTC, "sell", 250)]
+
+
+def test_a_pair_closed_by_hand_is_not_turned_around(tmp_path, kucoin):
+    bot = pair_bot(kucoin, tmp_path / "p.json")
+    bot._open(1.0, (0.25, 500.0), event())
+    kucoin.held = {BTC: 0, DOGE: -2}  # one leg closed, most of the other as well
+    bot._close(event())
+    assert kucoin.sent[2:] == [(DOGE, "buy", 2)] and set(kucoin.held.values()) == {0} and bot.side == 0
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_kucoin_spot_orders_never_get_reduce_only(unified):
+    spot = {**market(BTC, None), "symbol": "BTC/USDT", "type": "spot", "spot": True, "swap": False, "contract": False,
+            "settle": None, "linear": None, "precision": {"amount": 0.001, "price": 0.01}}
+    ex, requests = Kucoin([spot, market(DOGE, 100.0)]), []
+    ex.options["uta"] = unified
+
+    def post(request):
+        requests.append(request)
+        return {"code": "200000", "data": {"orderId": "1"}}
+
+    ex.privatePostHfOrders = ex.privatePostOrders = ex.utaPrivatePostAccountModeOrderPlace = post
+    ex.futuresPrivatePostOrders = post
+    broker = KucoinBroker(exchange=ex)
+    broker.reduce_order("BTC/USDT", "sell", 0.5)
+    broker.reduce_order(DOGE, "sell", 200.0)
+    assert ["reduceOnly" in r for r in requests] == [False, True] and requests[1]["reduceOnly"] is True
+
+
+def test_binance_gets_reduce_only_on_futures_and_not_on_spot():
+    raw = {"symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT",
+           "orderTypes": ["MARKET"],
+           "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "1000", "stepSize": "0.001"}]}
+    future = {**raw, "pair": "BTCUSDT", "contractType": "PERPETUAL", "deliveryDate": 4133404800000, "marginAsset": "USDT"}
+    ex = ccxt.binance({"apiKey": "x", "secret": "x"})
+    ex.options.update(crossMarginPairsData=[], isolatedMarginPairsData=[])  # ccxt downloads these with the markets
+    ex.set_markets([ex.parse_market(raw), ex.parse_market(future)])
+    ex.load_markets = lambda *a, **k: ex.markets
+    sent = []
+
+    def fetch(url, method="GET", headers=None, body=None):  # the last step before the network: the signed request
+        sent.append((url, method, body))
+        return {"orderId": 1, "symbol": "BTCUSDT", "status": "FILLED", "origQty": "1", "executedQty": "1"}
+
+    ex.fetch = fetch
+    broker = BinanceBroker(exchange=ex)
+    broker.reduce_order("BTC/USDT", "sell", 1.0)
+    broker.reduce_order(BTC, "sell", 1.0)
+    broker.place_order(BTC, "sell", 1.0)
+    (spot, _, a), (futures, method, b), (_, _, c) = sent
+    assert "/api/v3/order" in spot and "/fapi/v1/order" in futures and method == "POST"
+    assert ["reduceOnly=true" in x for x in (a, b, c)] == [False, True, False] and "reduceOnly" not in a + c
