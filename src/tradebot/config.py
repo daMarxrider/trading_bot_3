@@ -35,6 +35,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -91,14 +92,28 @@ def save_config_value(key: str, value: str | bool | int | float | list[str] | No
         log.warning("not saving %s to %s: the result would be invalid TOML (%s)", key, path, exc)
         return False
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(new, encoding="utf-8")
-        tmp.replace(path)
+        _write_private(path, new)
     except OSError as exc:
         log.warning("could not save %s to %s: %s", key, path, exc)
         return False
     return True
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Replace ``path`` atomically. The file can hold API keys, so only its owner may read it; an even stricter
+    mode (0400) is kept."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o600 if path.exists() else 0o600
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")  # created as 0600
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        tmp.chmod(mode)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _toml_key(key: str) -> str:

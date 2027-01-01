@@ -42,7 +42,8 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.candles import check_candles
+from tradebot.live.orders import FEE_TOLERANCE, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -89,7 +90,8 @@ class TradingBot:
     last_price: float = 0.0  #: the last closed candle's close
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
     pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
-    before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it
+    pending_target: float = 0.0  #: the :attr:`fraction` the bot has once the pending order has filled
+    before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it, or raise and it isn't sent
     fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
     poll_seconds: float = 1.0
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
@@ -117,6 +119,7 @@ class TradingBot:
         step = to_timedelta(self.timeframe)
         if len(df) and df.index[-1] + step > pd.Timestamp.now(tz="UTC"):
             df = df.iloc[:-1]  # the last candle is still forming
+        check_candles(df, self.symbol, self.timeframe)
         return df
 
     @property
@@ -154,14 +157,19 @@ class TradingBot:
     def _live_order(self, event: BotEvent, side: Side) -> bool:
         what = f"{side.value} {event.amount:.8g} {self.symbol}"
         self.pending = f"{what} was sent at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC and may have gone through"
+        self.pending_target = event.target
         if self.before_order:
-            self.before_order()
+            try:
+                self.before_order()
+            except Exception:  # not written down, so not sent (#481)
+                self.pending = ""
+                raise
         try:
             order = self.broker.place_order(self.symbol, side, event.amount)
         except Exception as exc:
-            if ambiguous(exc):
+            if not refused(exc, self.broker):
                 return self._unknown(event, exc)
-            self.pending = ""  # refused: nothing was placed
+            self.pending = ""  # nothing was placed
             raise
         try:
             event.order, filled = settle(self.broker, order, event.amount, self.fill_timeout, self.poll_seconds)
@@ -176,7 +184,7 @@ class TradingBot:
             event.note = f"{event.note}, " if event.note else ""
             event.note += f"{filled:.6g} of {event.order.amount:.6g} filled"
             event.amount = filled
-        elif side is Side.BUY:
+        else:  # also a sale: on futures it is rounded to whole contracts (#465)
             event.amount = filled
         return True
 
@@ -187,20 +195,49 @@ class TradingBot:
         event.action, event.amount, event.note = "hold", 0.0, f"halted: {self.pending}; check the account"
         return False
 
+    @property
+    def is_contract(self) -> bool:
+        """A future or perpetual, as ccxt writes them: ``BTC/USDT:USDT``."""
+        return ":" in self.symbol
+
+    def _sellable(self) -> float | None:
+        """How much of the symbol the account can sell, None when it doesn't say."""
+        if self.is_contract:  # a position, not coins on the account
+            held = self.broker.leg_position(self.symbol)
+            return None if held is None else max(held, 0.0)
+        balance = self.broker.get_balance()
+        held = balance.get(self.base_asset)
+        if held is None and balance and self.mode == "live":
+            return 0.0  # brokers leave out what the account doesn't have
+        return held.free if held else None
+
     def _sell(self, event: BotEvent, target: float = 0.0) -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
-        available = self.broker.get_balance().get(self.base_asset) if not self.dry_run else None
+        free = self._sellable() if not self.dry_run else None
         fraction = self.fraction if self.fraction > 0 else 1.0
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
-        event.amount = min(share, available.free) if available else share
+        event.amount = share if free is None else min(share, free)
+        bought = self.holding / fraction  # about the whole purchase: its fee is missing from the last slice
+        if target <= 1e-9 and share <= FEE_TOLERANCE * bought and not self.dry_run and free is not None and free <= 0:
+            self.holding, self.fraction = 0.0, 0.0
+            event.action, event.amount = "hold", 0.0
+            event.note = f"nothing left to sell: the last {share:.6g} went into fees"
+            return
+        if event.amount <= 0:  # an order would be refused, or open a short
+            event.action, event.amount = "hold", 0.0
+            event.note = f"nothing sold: the account has no long position in {self.symbol}" if self.is_contract else \
+                f"nothing sold: the account has no free {self.base_asset} (locked in other orders, or sold by hand)"
+            return
+        limited = event.amount < share - FEE_TOLERANCE * bought  # part of the coins is locked in other orders
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):
             return
         fill = (event.order.price if event.order else None) or event.price
-        if event.order and event.amount < event.order.amount * (1 - 1e-6):
-            left = self.holding - event.amount  # partly filled: the next step sells the rest
+        unfilled = event.order and event.amount < event.order.amount * (1 - 1e-6)
+        if unfilled or limited:
+            left = self.holding - event.amount  # partly filled, or partly locked (#473): the next step sells the rest
             self.holding, self.fraction = left, fraction * left / self.holding
         elif target <= 1e-9:
             self.holding, self.fraction = 0.0, 0.0
@@ -210,6 +247,15 @@ class TradingBot:
         if self.guard:
             self.guard.record_trade((fill - self.entry_price) * event.amount)
             self.guard.check()  # a loss that breaks a limit halts right away
+
+    def _exit_while_halted(self, event: BotEvent, target: float) -> None:
+        """Follow the strategy out of the position, never further in (#470)."""
+        fraction = self.fraction if self.fraction > 0 else 1.0
+        if self.holding > 0 and target < fraction - 1e-9:
+            reason = event.note
+            self._sell(event, target)
+            if event.action == "sell" and not event.note.startswith(reason):
+                event.note = f"{reason}; {event.note}"
 
     def step(self) -> BotEvent:
         self.ordering = False
@@ -231,12 +277,16 @@ class TradingBot:
             event.note = f"halted: {halted.message}"
             if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
                 self._sell(event)
+            elif halted.allows_exits:
+                self._exit_while_halted(event, target)
         elif self.account is not None and (shared := self.account.check(self)):
             event.note = f"halted: {shared}"
             # only the daily loss is a lasting halt (``halted``); bad price data never sells
-            if getattr(self.account, "close_on_halt", False) and self.holding > 0 \
-                    and getattr(self.account, "halted", shared) == shared:
-                self._sell(event)
+            if getattr(self.account, "halted", shared) == shared:
+                if getattr(self.account, "close_on_halt", False) and self.holding > 0:
+                    self._sell(event)
+                else:
+                    self._exit_while_halted(event, target)
         elif target > 0.5 and self.holding <= 0:
             event.action, event.amount = "buy", self.stake * size / price
             if size < 1:
@@ -282,7 +332,7 @@ class TradingBot:
         event = BotEvent(datetime.now(timezone.utc), self.symbol, self.fraction, "hold", price, dry_run=self.dry_run)
         if self.guard:
             halted = self.guard.check(self.holding * (price - self.entry_price))
-            if halted:
+            if halted and not (halted.allows_exits and not self.risk.close_on_halt):
                 if not self.risk.close_on_halt or halted.kind == "bad_data":
                     return None
                 event.target = 0.0
@@ -306,25 +356,30 @@ class TradingBot:
         self._sell(event, target)
         return self._sold(event, f"take-profit {max(level for level, _ in hit):.6g} reached inside the candle")
 
-    def _sold(self, event: BotEvent, reason: str) -> BotEvent:
+    def _sold(self, event: BotEvent, reason: str) -> BotEvent | None:
         """The end of a sale inside the candle; with coins left (part or nothing filled) the exits stay on."""
         if event.action != "sell":
             event.note = f"{event.note} ({reason})"
+            if self.events and self.events[-1].note == event.note:  # said already; a stream asks many times a minute
+                return None
         else:
             event.note = f"{reason}, {event.note}" if event.note else reason
         if self.holding <= 0:
             self.levels = None
         return self._finish(event)
 
-    def _on_tick(self, tick) -> None:
+    def _on_tick(self, tick) -> BotEvent | None:
+        """Handle one price of the stream; returns the event when something was done about it."""
         current = self._levels_for is not None and tick.candle[0] == self._levels_for
         low, high = (tick.candle[3], tick.candle[2]) if current else (None, None)  # a later candle: its price only
         try:
             ev = self.on_price(tick.price, low, high)
             if ev is not None:
                 notify.bot_event(ev)
+            return ev
         except Exception:
             log.exception("intrabar check failed for %s", self.symbol)
+            return None
 
     def _wait(self, until: float, ticks: "queue.Queue | None") -> None:
         """Sleep until ``until`` (epoch seconds), handling the stream's prices meanwhile."""

@@ -15,6 +15,12 @@ a target of 0 sells everything.
 One difference from the backtest: the bot acts at the close. A combo's intrabar stop, which the backtest fills inside a
 candle, is sold by the bot at that candle's close.
 
+The bot only acts on candles that are up to date, in every mode. When the data source doesn't answer, or the newest closed
+candle is older than it can be, the step fails with an `error` notification and nothing is bought or sold, until fresh
+candles arrive. A new candle may come up to 15 minutes late (one candle on shorter timeframes), so on `1m` a coin that
+hardly trades can fail often. Stock markets close for nights, weekends and holidays, which no source announces: for stocks
+a source that fails is noticed at once, but one that keeps answering with old prices only after five days.
+
 ## Brokers
 
 Every broker has the same `get_ticker`, `get_klines`, `place_order`, `cancel_order` and `get_balance` methods plus an
@@ -28,7 +34,8 @@ execution mode:
 
 `tradebot list brokers` shows what your installation has. Credentials go under `[brokers.<name>]` in `config.toml` (or
 [Settings](settings.md), stored in plain text), or in the environment as `TRADEBOT_<BROKER>_<KEY>`, for example
-`TRADEBOT_BINANCE_SECRET`; the environment wins. Use API keys **without withdrawal rights**.
+`TRADEBOT_BINANCE_SECRET`; the environment wins. When the app saves `config.toml`,
+it keeps the file readable by your user only. Use API keys **without withdrawal rights**.
 
 ```toml
 [brokers.binance]
@@ -59,9 +66,23 @@ tradebot bot run ETH/USDT sma_cross --once                                      
 
 The first `--live` run shows the risk notice and asks you to accept it; your answer is saved as
 `live_risk_accepted = "<date>"` in `config.toml`, so it asks only once. Parameters, `--members`, `--entry`/`--exit` and
-`--fills` work as in `backtest`. A single-symbol `bot run` doesn't remember an open position across a restart: check the broker's positions
-before starting again. To run several bots at once, with shared limits and a set that starts again after a reboot, see
+`--fills` work as in `backtest`. To run several bots at once, with shared limits and a set that starts again after a reboot, see
 [Bots: several at once](bots.md).
+
+With `--live` the bot remembers its position. After every step, and before every order, it saves what it holds to the
+`bot_run` folder next to the other [app files](reference.md), one file per broker and symbol, and the next `bot run --live`
+on that symbol picks it up, also with another strategy. So a restart after the kill switch or a crash doesn't buy again,
+and only one `bot run --live` can trade a symbol at a time. Coins it finds on its first start are left alone, with a
+warning. If nobody knows whether an order went through, the bot halts and doesn't start again until you have looked at the
+account and told it what it holds:
+
+```sh
+tradebot bot checked ETH/USDT --position 0.02 --entry 3150   # 0: it holds nothing; with --broker and --sandbox as in the run
+```
+
+Use the same command after you sold the bot's coins by hand or its futures position was liquidated.
+
+`bot run --live` and a live bot of a [bot set](bots.md) don't know of each other: don't let both trade the same coin.
 
 Between two closes the bot watches the price over a websocket (polling when there is none; `--no-stream` turns it
 off). With a combo that fills intrabar (`--fills intrabar`) it sells as soon as the candle reaches a stop or a
@@ -89,6 +110,21 @@ fee = 0.001
 
 The app's [Bots page](bots.md#in-the-app-the-bots-page) runs dry-run and paper bots and shows their positions and P&L.
 
+## Futures and perpetuals
+
+Amounts are coins everywhere: in the stake, the limits, the saved position and the journal. Exchanges count futures in
+contracts, for example 0.001 BTC each, and the bot converts. It rounds down to whole contracts, so a stake below one
+contract is refused, and a scale-out sells a little less than asked or, below one contract, nothing.
+
+The bots trade linear contracts only (settled in the quote currency, `BTC/USDT:USDT`), on Binance and KuCoin. On other
+exchanges a contract must be exactly one coin, as it isn't verified how they count. Inverse contracts
+(`BTC/USD:BTC`) and options are refused.
+
+A single bot on a contract goes long only. Before it sells, it looks up the position on the account and never sells more
+than that, so it doesn't open a short after you closed the position by hand or it was liquidated.
+
+Older versions counted contracts as coins. A position they saved is converted when the bot starts.
+
 ## Risk guards and the kill switch
 
 All limits are optional and off at 0. Money is in the quote currency; drawdown is measured in percent of the stake on
@@ -96,13 +132,22 @@ realised plus open profit, from its peak since the start.
 
 | Option | Effect |
 |---|---|
-| `--max-daily-loss` | Halt for the rest of the UTC day after losing this much |
-| `--max-drawdown` | Halt when equity falls this many % of the stake below its peak (until `bot resume` or a restart) |
+| `--max-daily-loss` | Halt entries for the rest of the UTC day after losing this much |
+| `--max-drawdown` | Halt entries when equity falls this many % of the stake below its peak (until `bot resume` or a restart) |
 | `--max-exposure` | Reject entries that would push the position above this value |
 | `--max-order` | Reject orders above this value |
 | `--price-band` | Reject entries when the exchange price is this many % off the last close |
 | `--cooldown-losses`, `--cooldown-minutes` | Pause entries (60 minutes by default) after this many losing trades in a row |
 | `--close-on-halt` | Sell the open position when a limit halts the bot |
+
+A loss halt (daily loss, drawdown) stops new entries. A position that is open then stays under the strategy: its exit
+signal, stop and take-profits still sell, or all of it is sold at once with `--close-on-halt`.
+
+**Nothing at all is sent**, also no exit and no stop, in three cases:
+
+* the outcome of an earlier order is unknown: a second order could sell or buy twice, so you check the account first;
+* the kill switch is on (with `--close-on-halt` the position is sold first): you decide what happens to it;
+* the prices are broken (not a number), until they are valid again.
 
 **Kill switch**: `tradebot bot kill` (or the **Kill switch** button in the app's status bar) stops every running `bot run` at its
 next check; `tradebot bot resume` turns it off again, but a bot that already halted needs a restart. It is a file named

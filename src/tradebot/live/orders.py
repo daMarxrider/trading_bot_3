@@ -6,28 +6,59 @@ placed, and an accepted order isn't a filled one."""
 from __future__ import annotations
 
 import logging
+import re
 import time
 
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import BaseBroker, OrderNotSent, ReadOnlyBrokerError
 from tradebot.core.models import Order, OrderStatus
 
 log = logging.getLogger(__name__)
+FEE_TOLERANCE = 0.01  #: the account may hold this share less than was bought (fees taken in the asset)
+
+
+#: what a rejection never says: the exchange gave up waiting, or it already has an order with this id. ccxt files such
+#: answers under ordinary errors (KuCoin 408000, a network timeout, is a BadRequest)
+_OPEN = re.compile(r"time[ds]? ?-?out|try again later|unknown error|status unknown|internal error|duplicat|"
+                   r"already exist", re.I)
+#: BadRequest is ccxt's box for anything odd, so it counts only with a code documented as a check of the order itself:
+#: Binance's filters and parameter checks, KuCoin's parameter error
+_CHECKED = re.compile(r'"code"\s*:\s*"?(-1013|-11\d\d|-4\d{3}|400100)\b|Filter failure')
 
 
 class OrderUnknown(RuntimeError):
     """Nobody can tell how much of an order filled: no guessing with real money."""
 
 
+def refused(exc: BaseException, broker: BaseBroker | None = None) -> bool:
+    """Whether a failure to place an order means for certain that nothing was placed: the exchange said why it
+    refused it, or the broker never sends any. Every other failure leaves the outcome open (#464), also one nobody
+    has seen before, such as an answer that can't be read."""
+    if isinstance(exc, (OrderNotSent, ReadOnlyBrokerError)) or getattr(broker, "simulated", False):
+        return True
+    try:
+        import ccxt
+    except ImportError:
+        return False
+    if isinstance(exc, (ccxt.DuplicateOrderId, ccxt.OrderNotFound, ccxt.OrderNotCached)):  # there is an order
+        return False
+    if _OPEN.search(str(exc)):
+        return False
+    if isinstance(exc, ccxt.BadRequest) and not isinstance(exc, ccxt.BadSymbol):
+        return bool(_CHECKED.search(str(exc)))
+    # not their parent ExchangeError: ccxt also raises that for answers it doesn't know
+    return isinstance(exc, (ccxt.InsufficientFunds, ccxt.InvalidOrder, ccxt.BadSymbol, ccxt.ArgumentsRequired,
+                            ccxt.AuthenticationError, ccxt.OperationRejected, ccxt.NotSupported))
+
+
 def ambiguous(exc: BaseException) -> bool:
-    """A failure after which the order may still have reached the exchange (timeouts, lost connections)."""
+    """A failure that may pass (a timeout, a lost connection, an exchange in trouble): a lookup is asked again."""
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
     try:
         import ccxt
     except ImportError:
         return False
-    # BadResponse: also Binance's -1006 and -1007, "execution status unknown"
-    return isinstance(exc, (ccxt.NetworkError, ccxt.BadResponse))
+    return isinstance(exc, ccxt.OperationFailed)  # NetworkError, BadResponse and Binance's -1001 and -1006
 
 
 def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 30.0, poll: float = 1.0

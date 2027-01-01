@@ -60,7 +60,8 @@ The per-bot limits still apply; the `[limits]` table adds limits for the whole s
 * **max_total_exposure** rejects an entry when the value of all bots' open positions plus the new one would exceed it.
 * **max_open_positions** rejects an entry while that many bots already hold a position.
 * **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
-  midnight, realised plus open; with `close_on_halt` each bot sells its position at its next check. Only today counts:
+  midnight, realised plus open. Open positions still follow their strategy's exits; with `close_on_halt` each bot sells its
+  position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
@@ -119,16 +120,31 @@ A bot resumes where it stopped: after every step it saves its position, entry pr
 coins it didn't buy there. A **live** bot whose saved position comes from a version that didn't record the account does
 not start: the message says which two fields to add to the file (the bot bought it there) or to delete the file.
 
+Two processes never run the same bot: the one that runs it holds a lock (`bots/<name>.lock`), which the system releases
+when the process ends, also after a crash. The file itself stays; you can ignore it. Don't share the config folder between
+two computers, as not every network drive passes locks on.
+
 Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
 order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 
-A live bot waits until its order has filled and books what was really filled. When the connection breaks while an order is
-on its way, nobody knows whether it was placed. The bot then halts instead of ordering again, and after a crash in that
-moment it refuses to start. Look at the account, stop the bot and tell it what it holds, then start it again:
+Each live order is written to that file before it is sent. If the file can't be written (a full disk), the order isn't
+sent, a sale included, and the bot reports an error. If the file is damaged, a live bot refuses to start: check the
+account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots start over instead.
+
+A live bot waits until its order has filled and books what was really filled. Unless the exchange clearly refused an
+order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of
+ordering again, and after a crash in that moment it refuses to start. Look at the account, stop the bot and tell it what
+it holds, then start it again:
 
 ```bash
 tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds nothing
 ```
+
+The same command helps when you sold a bot's coins by hand or its futures position was liquidated: the bot only says that
+there is nothing to sell, and doesn't buy again until you tell it what it holds. It never takes that from the account.
+
+While a live position is saved, the bot doesn't start in dry-run or paper mode, on another symbol or broker: that would
+overwrite it. Use another name for that bot, or close the position and run `checked` with `--position 0`.
 
 ## In the app: the Bots page
 

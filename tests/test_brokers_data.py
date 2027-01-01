@@ -32,6 +32,9 @@ class FakeExchange:
     def load_markets(self):
         pass
 
+    def market(self, symbol):
+        return {"symbol": symbol, "spot": True, "contract": False}
+
     def amount_to_precision(self, symbol, amount):
         return f"{amount:.3f}"
 
