@@ -44,7 +44,7 @@ from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
 from tradebot.live.candles import check_candles, drop_forming
-from tradebot.live.orders import FEE_TOLERANCE, refused, settle
+from tradebot.live.orders import FEE_TOLERANCE, in_words, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -214,16 +214,15 @@ class TradingBot:
             return 0.0  # brokers leave out what the account doesn't have
         return held.free if held else None
 
-    def _unsold(self, event: BotEvent, reason: str = "") -> bool:
+    def _unsold(self, event: BotEvent, reason: str = "") -> None:
         """The position should be sold and can't be: tell the user, once per cause until a sale works again (#477)."""
         cause = re.sub(r"\S*\d\S*", "#", event.note)  # the same with another order id, amount or time is not news
         if cause in self._told:
-            return False
+            return
         self._told.add(cause)
         notify.notify("error", f"Not sold: {self.symbol}",
                       f"The bot still holds {self.holding:.8g} {self.base_asset} that it should sell"
                       f"{f' ({reason})' if reason else ''}. {event.note}. It keeps trying.")
-        return True
 
     def _sell(self, event: BotEvent, target: float = 0.0, reason: str = "") -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
@@ -394,7 +393,7 @@ class TradingBot:
             self._sell(event, target, reason)
         except Exception as exc:
             log.warning("%s: %s, but selling failed", self.symbol, reason, exc_info=True)
-            event.action, event.amount, event.note = "hold", 0.0, f"not sold: {type(exc).__name__}: {exc}"
+            event.action, event.amount, event.note = "hold", 0.0, f"not sold: {in_words(exc)}"
             self._unsold(event, reason)
         if event.action == "sell" or self.holding <= 0 or self.pending or self.stopped:
             return self._sold(event, reason)

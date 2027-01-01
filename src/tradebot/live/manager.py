@@ -57,7 +57,7 @@ from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.lock import FileLock, Locked
-from tradebot.live.orders import FEE_TOLERANCE
+from tradebot.live.orders import FEE_TOLERANCE, in_words
 from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
 from tradebot.live.state import write_json_atomic
 
@@ -849,7 +849,7 @@ class BotManager:
                 r.error = ""
             except Exception as exc:
                 log.exception("bot %s step failed; retrying next candle", name)
-                r.error = f"{type(exc).__name__}: {exc}"
+                r.error = in_words(exc)  # saved and shown; the log has the whole text
                 notify.notify("error", f"Bot step failed: {name}", "See the log; retrying next candle.")
                 return None
             del bot.events[:-EVENTS_KEPT]  # the runner keeps the history

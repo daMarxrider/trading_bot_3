@@ -265,7 +265,7 @@ def test_a_failing_step_is_kept_as_error(tmp_path, algos):
     m.start("eth")
     assert m.tick() == []
     row = m.snapshot()[0]
-    assert row.state == "error" and "offline" in row.error
+    assert row.state == "error" and row.error == "ConnectionError (details are in the log)"
 
 
 def test_reload_stops_removed_and_changed_bots(tmp_path, algos):
