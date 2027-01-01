@@ -143,6 +143,47 @@ def history_goldens(dists):
     }
 
 
+def payment_goldens():
+    """The single payments (#462): bookings matched to ex-dates, what is still expected, and the sums by holding and month."""
+    today = date(2025, 8, 1)
+    ev = lambda d, v: Event(date.fromisoformat(d), "dividend", "", v)  # noqa: E731
+    snaps = {
+        "ACME": Snapshot("ACME", Fundamentals(currency="EUR", name="Acme Corp"),
+                         [ev(d, 0.5) for d in ("2024-07-10", "2024-10-10", "2025-01-10", "2025-04-10", "2025-07-10")],
+                         dividend_pay=date(2025, 8, 14)),
+        "MON": Snapshot("MON", Fundamentals(currency="EUR", name="Monthly"), [ev(f"2025-{m:02d}-05", 0.1) for m in range(1, 8)]),
+        "ANNOUNCED": Snapshot("ANNOUNCED", Fundamentals(currency="EUR", name="Known"),
+                              [ev("2025-02-07", 0.25), ev("2025-05-09", 0.25), ev("2025-08-08", 0.3)], dividend_pay=date(2025, 8, 20)),
+        "NOTHING": Snapshot("NOTHING", Fundamentals(currency="EUR"), []),
+    }
+    dist = lambda d, isin, name, net, tax, cur="EUR": dv.Distribution(date.fromisoformat(d), isin, name, net, tax, 0.0, cur)  # noqa: E731
+    dists = [dist("2024-07-24", "I1", "Acme Corp", 8.0, 2.0), dist("2024-10-24", "I1", "Acme Corp", 8.0, 2.0),
+             dist("2025-01-24", "I1", "Acme Corp", 15.0, 5.0), dist("2025-04-24", "I1", "Acme Corp", 14.0, 6.0),
+             dist("2024-05-02", "I9", "Sold Co", 30.0, 0.0), dist("2025-05-20", "I2", "Monthly", 77.0, 0.0),
+             dist("2025-06-20", "I3", "Known", 4.0, 1.0)]
+    ents = [dv.Entitlement(e.day, "I1", "ACME", "Acme Corp", 20 if e.day.year == 2024 else 40, 0.5, "EUR") for e in snaps["ACME"].events]
+    tickers = {"I1": "ACME", "I2": "MON", "I3": "ANNOUNCED"}
+    held = [("ACME", 30), ("ACME", 10), ("MON", 100), ("ANNOUNCED", 10), ("NOTHING", 5), ("UNKNOWN", 5)]
+    paid = dv.received_payments(dists, tickers, ents)
+    due = dv.expected_payments(held, snaps, paid, today)
+    row = lambda p: [p.day.isoformat(), p.key, p.name, p.gross, p.net, p.currency, p.shares, p.per_share, p.expected]  # noqa: E731
+    every = paid + due
+    return {
+        "today": today.isoformat(),
+        "snapshots": {s: [x.fundamentals.name, [[e.day.isoformat(), e.value] for e in x.events], x.dividend_pay and x.dividend_pay.isoformat()]
+                      for s, x in snaps.items()},
+        "dists": [[d.day.isoformat(), d.isin, d.name, d.paid, d.tax, d.fee, d.currency] for d in dists],
+        "ents": [[e.day.isoformat(), e.isin, e.symbol, e.name, e.shares, e.per_share, e.currency] for e in ents],
+        "tickers": tickers, "held": held,
+        "received": [row(p) for p in paid], "expected": [row(p) for p in due],
+        "expected_ex": [row(p) for p in dv.expected_payments(held, snaps, (), today, by_ex_date=True)],
+        "payers": [[y, g, [[h.key, h.name, h.count, h.gross, h.net, h.expected, h.before] for h in dv.payers(every, y, today, g)]]
+                   for y in (None, 2024, 2025) for g in (False, True)],
+        "bars": [[y, [[s, {k: list(v) for k, v in p.items()}] for s, p in dv.bar_parts(every, y, False)]] for y in (None, 2024, 2025)],
+        "before": [[y, dv.paid_before(every, y, today, False)] for y in (2024, 2025, 2026)],
+    }
+
+
 def nxt(n):
     return None if n is None else [n.ex_day.isoformat(), n.pay_day and n.pay_day.isoformat(),
                                    n.per_share, n.estimated]
@@ -174,6 +215,7 @@ def main():
                                                kinds=("dividends", "earnings"))],
     }
     out |= history_goldens(dists)
+    out["payments"] = payment_goldens()
     OUT.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
     print(f"wrote {OUT}: {len(dists)} distributions, {len(out['calendar'])} calendar rows")
 

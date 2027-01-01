@@ -3,7 +3,7 @@
 """The Portfolio page's Dividends tab (#270), offline."""
 
 import os
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -11,8 +11,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 pytest.importorskip("pyqtgraph")
 
+import pyqtgraph as pg
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
+from tradebot import dividends as dv
 from tradebot import fundamentals as fund
 from tradebot import isin as isin_mod
 from tradebot.core.models import AssetClass
@@ -134,21 +138,122 @@ def test_the_dividends_tab_fits_in_both_themes(app, tmp_path, monkeypatch, theme
         v.deleteLater()
 
 
-def test_history_counts_the_shares_held_on_each_ex_date_and_names_unknown_securities(
-        app, tmp_path, monkeypatch):
+def history_page(v):
+    v.dividends.views.button(1).click()
+    return v.dividends.history
+
+
+def pick(combo, data):
+    combo.setCurrentIndex(combo.findData(data))
+
+
+def test_the_history_shows_what_each_holding_paid_in_a_year_and_in_all(app, tmp_path, monkeypatch):
     v = make_view(tmp_path, monkeypatch)
-    h = v.dividends.history
+    h = history_page(v)
     try:
-        v.dividends.views.button(1).click()
         assert v.dividends.stack.currentIndex() == 1 and h.currentIndex() == 1
-        df = h.model.df.set_index("year")
-        assert list(df.index) == sorted(df.index, reverse=True), "newest year first"
+        assert h.years.currentData() == TODAY.year, "opens on the running year"
+        pick(h.years, 2024)
+        df = h.model.df.set_index("holding")
+        assert list(df.index) == ["ACME", "Fund"], "the largest payer first, by its ticker where it has one"
+        assert df.at["ACME", "net"] == pytest.approx(40 + 40 + 1234.5) and df.at["ACME", "payments"] == 3
+        assert df.at["ACME", "gross"] == pytest.approx(46 + 46 + 1234.5 + 185.18)
+        assert df["share"].sum() == pytest.approx(1.0) and df.at["ACME", "year before"] == pytest.approx(35)
+        assert h.total.text() == "1,324.50" and "▲" in h.headline.text()
+        h.kind.button(1).click()
+        assert h.total.text() == "1,521.68"
+        pick(h.years, None)
+        assert [y for y, _ in h.plot.parts][:2] == [2023, 2024], "a bar for every year"
+        assert "year before" not in h.model.df.columns
+    finally:
+        v.deleteLater()
+
+
+def test_a_line_marks_the_same_month_of_the_year_before(app, tmp_path, monkeypatch):
+    """Ends with the line on screen: the tooltip check looks at what a test leaves there."""
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        pick(h.years, 2024)
+        assert h.plot.before[11] == pytest.approx(35) and not any(h.plot.before[:11])
+        assert "Same month of 2023: 35.00" in h.plot.tip(pg.Point(11, 1))
+        assert [i.name() for i in h.plot.plotItem.listDataItems() if isinstance(i, pg.PlotDataItem)] \
+            == ["Same month of 2023"]
+    finally:
+        v.deleteLater()
+
+
+def test_a_clicked_month_and_a_chosen_holding_list_the_single_payments(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        pick(h.years, 2024)
+        h.plot._pick(12)
+        assert h.model.df["day"].tolist() == ["2024-12-16"] and "December 2024: 1,234.50" in h.title.text()
+        assert not h.back.isHidden()
+        h.back.click()
+        assert h.plot.slot is None and h.back.isHidden()
+        h.table.doubleClicked.emit(h.model.index(1, 0))
+        assert h.holding.currentData() == "Fund" and h.total.text() == "10.00"
+        assert h.model.df["day"].tolist() == ["2024-11-20"]
+        assert "Fund paid: 10.00" in h.plot.tip(pg.Point(10, 1)), "the hover names who paid"
+    finally:
+        v.deleteLater()
+
+
+def test_the_arrow_keys_walk_the_months(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        for key, slot in ((Qt.Key.Key_Right, 1), (Qt.Key.Key_Right, 2), (Qt.Key.Key_Left, 1), (Qt.Key.Key_Escape, None)):
+            QTest.keyClick(h.plot, key)
+            assert h.plot.slot == slot
+    finally:
+        v.deleteLater()
+
+
+def test_entitled_counts_the_shares_held_on_each_ex_date_and_names_unknown_securities(app, tmp_path, monkeypatch):
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        h.kind.button(2).click()
+        pick(h.years, (TODAY - timedelta(days=80)).year)
         # the trades leave 100 ACME shares (50 + 50 + 100 - 100); the ex-date 80 days ago pays 0.5
-        assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(50.0)
-        assert df.at["2024", "received gross"] == pytest.approx(40 + 40 + 10 + 1234.5 + 6 + 6 + 185.18)
+        assert h.model.df.set_index("holding").at["ACME", "entitled"] == pytest.approx(50.0)
+        assert "tax" not in h.model.df.columns
         assert "Other Co" in h.note.text(), "a security without a ticker is named"
     finally:
         v.deleteLater()
+
+
+def test_trades_both_in_the_export_and_in_the_journal_count_once(app, tmp_path, monkeypatch):
+    from tradebot.journal import Journal
+
+    monkeypatch.setenv("TRADEBOT_JOURNAL", str(tmp_path / "j.sqlite"))
+    j = Journal()
+    for broker in ("scalable", "alpaca"):  # the phone's import records the export's trades here too
+        j.record("ACME", "buy", 100, 30.0, mode="live", broker=broker,
+                 time=datetime.combine(TODAY - timedelta(days=400), datetime.min.time(), UTC))
+    j.close()
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        h.kind.button(2).click()
+        pick(h.years, (TODAY - timedelta(days=80)).year)
+        assert h.model.df.set_index("holding").at["ACME", "entitled"] == pytest.approx(100.0), "100 of each broker"
+    finally:
+        v.deleteLater()
+
+
+def test_a_payment_without_a_rate_is_named_and_not_added_in(app):
+    from tradebot.gui.dividend_history import HistoryPage
+
+    h = HistoryPage(ThemeManager())
+    ps = [dv.Payment(date(2024, 5, 1), "A", "", 10, 8, "EUR"), dv.Payment(date(2024, 5, 2), "B", "", 900, 900, "XYZ")]
+    h.set_data(ps, [], [], date(2024, 6, 1), "EUR")
+    assert h.total.text() == "8.00" and "B (XYZ)" in h.note.text()
+    assert not h.kind.button(2).isEnabled(), "nothing entitled is known"
+    h.deleteLater()
 
 
 def test_growth_and_projection(app, tmp_path, monkeypatch):
@@ -197,7 +302,7 @@ def test_the_history_and_growth_pages_fit(app, tmp_path, monkeypatch, theme, siz
             d.views.button(i).click()
             app.processEvents()
             assert v.minimumSizeHint().width() <= size[0] - 192
-            for b in d.views.buttons() + d.growth.period.buttons():
+            for b in d.views.buttons() + d.growth.period.buttons() + d.history.kind.buttons():
                 if b.isVisible():
                     assert_usable(b)
     finally:
@@ -274,8 +379,9 @@ def test_a_trades_file_dates_the_history_of_a_broker_without_an_export(app, tmp_
         v._load_dividends(PF, ["traderepublic"])
         h = v.dividends.history
         assert h.currentIndex() == 1, "dated: the history shows"
-        df = h.model.df.set_index("year")
-        assert df.at[str((TODAY - timedelta(days=80)).year), "entitled"] == pytest.approx(5.0)
+        assert h.kind.checkedId() == 2 and not h.kind.button(0).isEnabled(), "no bookings: by the shares held"
+        pick(h.years, (TODAY - timedelta(days=80)).year)
+        assert h.model.df.set_index("holding").at["ACME", "entitled"] == pytest.approx(5.0)
     finally:
         v.deleteLater()
 

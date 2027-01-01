@@ -250,10 +250,11 @@ data class ShareChange(val day: Day, val isin: String, val name: String, val sha
 
 /**
  * The journal as a dated source (desktop `journal_changes`, #277): live fills of stocks as share changes keyed by
- * their symbol, which is its own ticker. Paper and dry-run fills aren't owned shares, and crypto pairs pay nothing.
+ * their symbol, which is its own ticker. Paper and dry-run fills aren't owned shares, and crypto pairs pay nothing. The fills of
+ * the [covered] brokers are left out: their export or trades file has the same trades, and the import puts them into the journal too.
  */
-fun journalChanges(fills: List<Fill>): List<ShareChange> = fills
-    .filter { it.mode == "live" && it.symbol.isNotBlank() && '/' !in it.symbol }
+fun journalChanges(fills: List<Fill>, covered: Set<String> = emptySet()): List<ShareChange> = fills
+    .filter { it.mode == "live" && it.symbol.isNotBlank() && '/' !in it.symbol && it.broker !in covered }
     .map { f -> ShareChange(Day.ofMillis(f.time), f.symbol, f.symbol, if (f.side == "buy") f.amount else -f.amount) }
     .sortedBy { it.day }
 
@@ -306,6 +307,123 @@ fun history(ents: List<Entitlement>, dists: List<Distribution>): List<YearRow> {
     ents.forEach { years.getOrPut(it.day.year) { DoubleArray(3) }[0] += it.amount }
     dists.forEach { d -> years.getOrPut(d.day.year) { DoubleArray(3) }.let { it[1] += d.gross; it[2] += d.net } }
     return years.map { (y, v) -> YearRow(y, v[0], v[1], v[2]) }
+}
+
+// -- single payments: by month and holding (desktop dividends.py, #462) ---------------------------------------------
+
+/** How long after its ex-date a dividend is looked for among the broker's bookings. */
+const val PAID_WITHIN = 120
+
+/** How far the shares times Yahoo's dividend may be from what was booked for the two to belong together. */
+const val SAME_AMOUNT = 0.1
+
+/** One dividend of one holding: booked by the broker, entitled to by the shares held, or still [expected]. [key]: the ticker, or the broker's name. */
+data class Payment(
+    val day: Day,
+    val key: String,
+    val name: String,
+    val gross: Double,
+    val net: Double,
+    val currency: String,
+    val shares: Double? = null,
+    val perShare: Double? = null,
+    val expected: Boolean = false,
+) {
+    val tax: Double get() = gross - net
+    fun amount(gross: Boolean = false): Double = if (gross) this.gross else net
+}
+
+private fun daysFrom(a: Day, b: Day): Int = (b.epochDay - a.epochDay).toInt()
+
+/**
+ * The broker's bookings, with the shares and the dividend per share of the entitlement each one fits: the closest amount among
+ * the ex-dates of the last [PAID_WITHIN] days, none when all are too far off.
+ */
+fun receivedPayments(dists: List<Distribution>, tickers: Map<String, String>, ents: List<Entitlement> = emptyList()): List<Payment> {
+    val byIsin = ents.groupBy { it.isin }
+    return dists.map { d ->
+        val e = byIsin[d.isin].orEmpty()
+            .filter { daysFrom(it.day, d.day) in 0..PAID_WITHIN && it.currency == d.currency && abs(it.amount - d.gross) <= SAME_AMOUNT * d.gross }
+            .minWithOrNull(compareBy({ abs(it.amount - d.gross) }, { -it.day.epochDay }))
+        Payment(d.day, tickers[d.isin].orEmpty().ifEmpty { d.name }.ifEmpty { d.isin }, d.name, d.gross, d.net, d.currency, e?.shares, e?.perShare)
+    }
+}
+
+/** What the shares held on each ex-date were entitled to, before tax, on the ex-date. */
+fun entitledPayments(ents: List<Entitlement>): List<Payment> = ents.map { Payment(it.day, it.symbol, it.name, it.amount, it.amount, it.currency, it.shares, it.perShare) }
+
+/**
+ * What the (symbol, shares) held still pay this year: the next dividend, then one each usual gap. On the payment date where it is
+ * known, else (and [byExDate]) on the ex-date. Net of the tax rate of the holding's last payment in [paidBefore].
+ */
+fun expectedPayments(holdings: List<Pair<String, Double>>, snaps: Map<String, Snapshot>, paidBefore: List<Payment>, today: Day, byExDate: Boolean = false): List<Payment> {
+    val end = Day(today.year, 12, 31)
+    val shares = LinkedHashMap<String, Double>()
+    holdings.forEach { (s, n) -> shares[s] = (shares[s] ?: 0.0) + n }
+    val last = HashMap<String, Payment>()
+    for (p in paidBefore) if (p.gross > 0 && last[p.key].let { it == null || p.day >= it.day }) last[p.key] = p
+    val out = mutableListOf<Payment>()
+    for ((symbol, n) in shares) {
+        val snap = snaps[symbol] ?: continue
+        if (n <= 0) continue
+        val due = mutableListOf<Pair<Day, Double?>>()
+        val past = paid(snap).filter { it.first < today }
+        val pay = snap.dividendPay
+        val announced = snap.nextEvent("dividend", today)
+        // past its ex-date, the money is on its way
+        if (!byExDate && past.isNotEmpty() && pay != null && pay > today && pay <= end &&
+            daysFrom(past.last().first, pay) in 0..PAID_WITHIN && (announced == null || pay < announced.day)
+        ) due += pay to past.last().second
+        nextDividend(snap, today)?.let { next ->
+            due += (if (next.payDay != null && !byExDate) next.payDay else next.exDay) to next.perShare
+            val step = gap(past)?.let { round(it).toInt() } ?: 0 // half to even, as Python's round()
+            var day = next.exDay.plusDays(step)
+            while (step > 0 && day <= end) {
+                due += day to next.perShare
+                day = day.plusDays(step)
+            }
+        }
+        val rate = if (byExDate) 0.0 else last[symbol]?.let { it.tax / it.gross } ?: 0.0
+        for ((day, per) in due) {
+            if (per != null && per != 0.0 && day <= end) out += Payment(day, symbol, snap.fundamentals.name, n * per, n * per * (1 - rate), snap.fundamentals.currency, n, per, true)
+        }
+    }
+    return out.sortedWith(compareBy({ it.day }, { it.key }))
+}
+
+/** What one holding paid in a year (or in all of them); [expected] is still to come, [before] the year before (to the same day in the running year). */
+data class Payer(val key: String, val name: String, val count: Int, val gross: Double, val net: Double, val expected: Double, val before: Double)
+
+private fun yearBefore(today: Day) = if (today.month == 2 && today.day == 29) Day(today.year - 1, 2, 28) else Day(today.year - 1, today.month, today.day)
+
+/** What the year before [year] paid, in the running year only up to the same day. */
+fun paidBefore(payments: List<Payment>, year: Int, today: Day, gross: Boolean = false): Double {
+    val end = if (year == today.year) yearBefore(today) else Day(year - 1, 12, 31)
+    return payments.filter { !it.expected && it.day.year == year - 1 && it.day <= end }.sumOf { it.amount(gross) }
+}
+
+/** The holdings that paid (or will pay) in [year], null for all years; the largest first. */
+fun payers(payments: List<Payment>, year: Int?, today: Day, gross: Boolean = false): List<Payer> = payments.groupBy { it.key }.mapNotNull { (key, ps) ->
+    val mine = ps.filter { year == null || it.day.year == year }
+    if (mine.isEmpty()) return@mapNotNull null
+    val done = mine.filter { !it.expected }
+    Payer(
+        key, mine.last().name, done.size, done.sumOf { it.gross }, done.sumOf { it.net }, mine.filter { it.expected }.sumOf { it.amount(gross) },
+        if (year == null) 0.0 else paidBefore(ps, year, today, gross),
+    )
+}.sortedWith(compareBy({ -((if (gross) it.gross else it.net) + it.expected) }, { it.key }))
+
+/** The bars: (month, holding to (paid, expected)) for the twelve months of [year], or one for every year from the first to the last when it is null. */
+fun barParts(payments: List<Payment>, year: Int?, gross: Boolean = false): List<Pair<Int, Map<String, Pair<Double, Double>>>> {
+    val slots = if (year != null) 1..12 else if (payments.isEmpty()) IntRange.EMPTY else payments.minOf { it.day.year }..payments.maxOf { it.day.year }
+    val out = slots.associateWith { LinkedHashMap<String, Pair<Double, Double>>() }
+    for (p in payments) {
+        if (year != null && p.day.year != year) continue
+        val slot = out.getValue(if (year == null) p.day.year else p.day.month)
+        val (done, due) = slot[p.key] ?: (0.0 to 0.0)
+        slot[p.key] = if (p.expected) done to due + p.amount(gross) else done + p.amount(gross) to due
+    }
+    return out.toList()
 }
 
 // -- growth and projection --------------------------------------------------------------------------------------
@@ -394,6 +512,13 @@ class Money(val base: String, private val rates: Map<String, Map<Long, Double>>)
 
     fun entitlements(list: List<Entitlement>): List<Entitlement> = list.map { e ->
         amount(e.perShare, e.currency, e.day)?.let { e.copy(perShare = it, currency = base) } ?: e
+    }
+
+    fun payments(list: List<Payment>, today: Day): List<Payment> = list.map { p ->
+        val day = if (p.day > today) null else p.day // still to come: the latest rate
+        val gross = amount(p.gross, p.currency, day)
+        val net = amount(p.net, p.currency, day)
+        if (gross == null || net == null) p else p.copy(gross = gross, net = net, perShare = amount(p.perShare, p.currency, day), currency = base)
     }
 
     fun upcoming(list: List<Upcoming>): List<Upcoming> = list.map { u ->

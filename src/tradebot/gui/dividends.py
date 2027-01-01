@@ -12,6 +12,7 @@ import pandas as pd
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -27,13 +28,12 @@ from PyQt6.QtWidgets import (
 
 from tradebot import dividends as dv
 from tradebot.gui.common import EmptyState, Kpi, card, kpi_strip, pct, up_down_mark
-from tradebot.gui.dividend_history import GrowthPage, HistoryPage
+from tradebot.gui.dividend_history import MONTHS, GrowthPage, HistoryPage
 from tradebot.gui.springs import SegmentKnob
 from tradebot.gui.symbol_cell import SymbolLabel, install_symbol_column
 from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 
 DASH, TIMES = chr(0x2013), chr(0xD7)  #: en dash for a missing figure; the "x" of "0.51 USD x 25"
-MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
 NO_RECEIVED = ("Dividends received come from your broker's transaction export. For Scalable "
                "Capital, export it in the web broker (Transactions, Export CSV) and set it as "
@@ -296,13 +296,28 @@ class DividendsView(QWidget):
             page.setAutoFillBackground(False)
             self.stack.addWidget(pane)
         self.views.idClicked.connect(self.stack.setCurrentIndex)
-        self.history.setMinimumHeight(520)
+        self.history.setMinimumHeight(610)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 12, 0, 0)
-        outer.addWidget(seg, 0, Qt.AlignmentFlag.AlignLeft)
+        self.bar = QBoxLayout(QBoxLayout.Direction.LeftToRight)  # the History's choices beside the pages, below when narrow
+        self.bar.addWidget(seg, 0, Qt.AlignmentFlag.AlignLeft)
+        self.bar.addStretch(1)
+        self.bar.addWidget(self.history.tools, 0, Qt.AlignmentFlag.AlignLeft)
+        self.history.tools.hide()
+        self.stack.currentChanged.connect(lambda _: self._show_tools())
+        self.history.currentChanged.connect(lambda _: self._show_tools())
+        outer.addLayout(self.bar)
         outer.addWidget(self.stack, 1)
         themes.changed.connect(lambda _: self._last and self.set_data(*self._last))
         self._refresh_legend()
+
+    def _show_tools(self):
+        self.history.tools.setVisible(self.stack.currentIndex() == 1 and self.history.currentIndex() == 1)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        wide = self.width() >= 900
+        self.bar.setDirection(QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom)
 
     def _received_card(self) -> QFrame:
         self.chart = ReceivedChart(self.themes)
@@ -395,8 +410,7 @@ class DividendsView(QWidget):
         conv = (lambda items: dv.in_currency(items, rules, today)) if rules else list
         dists = conv(dists)
         ents = conv(dv.entitlements(changes, tickers, snaps, today))
-        self.history.set_data(dv.history(ents, dists), dv.unresolved(changes, tickers, snaps),
-                              bool(changes))
+        self._set_history(pf, snaps, dists, ents, conv, changes, tickers, today)
         stock_income = {h.symbol: h.annual_income for h in pf.holdings
                         if h.asset_class.value == "stock"}
         self.growth.set_data({s: dv.growth(snaps[s], today) for s in stock_income if s in snaps},
@@ -417,6 +431,14 @@ class DividendsView(QWidget):
         self.holding_model.set_frame(pd.DataFrame(
             [{"holding": r.key, "payments": r.count, "tax": r.tax, "net": r.net}
              for r in dv.received_by(dists, "holding")]))
+
+    def _set_history(self, pf, snaps, dists, ents, conv, changes, tickers, today: date):
+        held = [(h.symbol, h.quantity) for h in pf.holdings if h.asset_class.value == "stock"]
+        paid = dv.received_payments(dists, tickers, ents)
+        self.history.set_data(
+            paid + conv(dv.expected_payments(held, snaps, paid, today)),
+            dv.entitled_payments(ents) + conv(dv.expected_payments(held, snaps, (), today, by_ex_date=True)),
+            dv.unresolved(changes, tickers, snaps), today, self.rules.base if self.rules else "")
 
     def _set_kpis(self, pf, dists, today: date):
         t = self.themes.current

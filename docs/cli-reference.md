@@ -229,6 +229,7 @@ Dividends of the portfolio (#270): income and yields per holding, the dividends 
 |---|---|---|
 | `--broker` | `['scalable']` | Broker(s) to aggregate |
 | `--by` | `year` | Group the dividends received by year, month or holding |
+| `--split` |  | With --by month or year: also what each stock and ETF paid in it |
 | `--days` | `90` | Upcoming dividends within this many days |
 | `--history` |  | Per year: the dividends the shares held on each ex-date were entitled to, sold securities included, against what the broker paid |
 | `--growth` |  | Dividend per share by year of each holding and its average yearly growth over 5, 10 and 15 years |
