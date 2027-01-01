@@ -645,3 +645,13 @@ def test_a_short_spot_leg_is_bought_back_as_saved(tmp_path, signal, alerts):
     bot.side, bot.amounts, broker.pos = -1.0, (2.0, 3.0), {MIXED[0]: 1.0, MIXED[1]: 3.0}
     bot.step()
     assert broker.pos == {MIXED[0]: pytest.approx(3.0), MIXED[1]: pytest.approx(0)} and bot.side == 0 and alerts == []
+
+
+# -- a failing step (#477) ------------------------------------------------------------------------------------------------
+def test_every_failed_step_with_an_open_pair_is_notified(tmp_path, broker, signal, alerts, monkeypatch):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    monkeypatch.setattr(lp.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bot, "closed_closes", lambda: (_ for _ in ()).throw(ccxt.NetworkError("GET https://x/?signature=abc")))
+    bot.run(max_steps=5)
+    assert [k for k, _ in alerts] == ["error"] * 5 and broker.orders == [] and bot.side == 1
+    assert not any("signature" in text for _, text in alerts), "the address of a request stays in the log"
