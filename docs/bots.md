@@ -15,10 +15,10 @@ elsewhere). `tradebot bots add`, `tradebot bots limits` and the app's **Bots** p
 hand (the app rewrites it whole, so comments in it are not kept).
 
 ```toml
-[limits]                      # shared by all bots of one process; missing or 0: off
+[limits]                      # shared by the bots of one mode in one process; missing or 0: off
 max_total_exposure = 1500     # all open positions together, after an entry (quote currency)
 max_open_positions = 3        # bots holding a position at the same time
-max_daily_loss = 80           # realised + open loss of all bots in one UTC day: every bot halts until tomorrow
+max_daily_loss = 80           # realised + open loss of them all in one UTC day: they halt until tomorrow
 close_on_halt = false         # also sell the open positions when that daily limit halts them
 
 [[bots]]
@@ -41,7 +41,7 @@ mode = "paper"
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name`, `symbol`, `algorithm` | required | A unique name, what to trade and the strategy (`tradebot list`) |
+| `name`, `symbol`, `algorithm` | required | A unique name ([with its own state file](#start-after-a-reboot)), what to trade and the strategy (`tradebot list`) |
 | `broker` | `binance` | Where the candles come from and, in live mode, where the orders go |
 | `timeframe`, `stake` | `1h`, `100` | As `--tf` and `--stake` of `bot run` |
 | `mode` | `dry` | `dry` (nothing is sent), `paper` (the [paper account](live-trading.md#paper-trading)) or `live` |
@@ -55,15 +55,32 @@ starting the second one fails with a message. Dry-run bots don't share anything 
 
 ## Shared limits
 
-The per-bot limits still apply; the `[limits]` table adds limits for the whole set:
+The per-bot limits still apply; the `[limits]` table adds limits for all bots together. **Each mode is measured by
+itself**: live bots among live bots, paper among paper, dry-run among dry-run, and live bots on a testnet (`sandbox`)
+among themselves. So made-up profits never hide a real loss, and a loss on paper never halts a live bot. Each mode gets
+the full limits. A bot that changes its mode leaves the day's result in the old one.
 
-* **max_total_exposure** rejects an entry when the value of all bots' open positions plus the new one would exceed it.
+* **max_total_exposure** rejects an entry when the value of these bots' open positions plus the new one would exceed it.
 * **max_open_positions** rejects an entry while that many bots already hold a position.
-* **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
+* **max_daily_loss** halts the bots of a mode for the rest of the UTC day once all of them together have lost that much since
   midnight, realised plus open. Open positions still follow their strategy's exits; with `close_on_halt` each bot sells its
   position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
+* **An order of unknown outcome counts at its worst** until you have [checked](#start-after-a-reboot) it: a buy as
+  filled, a sale as not, in both the exposure and the number of positions, also while its bot is stopped. If a state file
+  of an older version doesn't say how much was ordered, no live bot buys under `max_total_exposure` until then.
+* **One currency:** `max_total_exposure` and `max_daily_loss` add up amounts of money and convert nothing. While one of
+  them is on, a bot without a position doesn't start when the enabled and running bots of its mode have different quote currencies (say
+  `ETH/USDT` and `ETH/BTC`); the message names them. US dollars and dollar stablecoins (USDT, USDC, FDUSD, …) count as one
+  currency. A stock without a suffix (`AAPL`) counts as USD, one from a euro exchange (`SAP.DE`) as EUR. Of other stocks
+  the currency is only known if the portfolio has looked it up; if not, they can't be mixed with another symbol under
+  these two limits. `max_open_positions` works with any mix.
+  **A bot that holds a position still starts**, but only sells: its exits, stop, take-profits and own limits work, and its
+  entries are rejected until the currencies match again. You get one notification at its start. If you switch a limit on
+  while bots with different currencies run, they go on in the same way. Meanwhile the shared daily loss halts and sells
+  nothing, as its sum would mean nothing; a halt from earlier that day stays. No restart is needed afterwards. The same
+  happens when the result of a futures bot from an older version can't be converted from contracts.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
 
 A rejected entry shows up in the bot's events as `rejected: …`, a halt as `halted: …`, and both are sent to the `risk`
@@ -120,6 +137,11 @@ A bot resumes where it stopped: after every step it saves its position, entry pr
 coins it didn't buy there. A **live** bot whose saved position comes from a version that didn't record the account does
 not start: the message says which two fields to add to the file (the bot bought it there) or to delete the file.
 
+Every bot needs its own state file, so two names may not differ only in case or in characters other than letters, digits,
+`_`, `.` and `-` ("my bot" and "my_bot" are both `my_bot.json`). Adding such a name is refused. If `bots.toml` already has
+two, it still loads and the other bots run; of the two, only the one the saved state belongs to starts, and neither
+without one. Rename the other bot, and check what it bought if it ran before.
+
 Two processes never run the same bot: the one that runs it holds a lock (`bots/<name>.lock`), which the system releases
 when the process ends, also after a crash. The file itself stays; you can ignore it. Don't share the config folder between
 two computers, as not every network drive passes locks on.
@@ -129,7 +151,9 @@ order already sent is waited for and saved. Check the broker's positions after a
 
 Each live order is written to that file before it is sent. If the file can't be written (a full disk), the order isn't
 sent, a sale included, and the bot reports an error. If the file is damaged, a live bot refuses to start: check the
-account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots start over instead.
+account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots
+start over instead and keep the damaged file as `<name>.json.damaged` (`.damaged-2`, …); as long as one is there, a live bot
+of that name doesn't start.
 
 A live bot waits until its order has filled and books what was really filled. Unless the exchange clearly refused an
 order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of

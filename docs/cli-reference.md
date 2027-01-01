@@ -650,7 +650,7 @@ Arguments: `NAME`
 
 ## `tradebot bots limits`
 
-Show or set the account limits all bots share. Without options it only shows them.
+Show or set the limits that the bots of one mode share: live, paper and dry-run bots are measured separately. Without options it only shows them.
 
 | Option | Default | Description |
 |---|---|---|

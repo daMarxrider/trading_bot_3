@@ -91,6 +91,7 @@ class TradingBot:
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
     pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
     pending_target: float = 0.0  #: the :attr:`fraction` the bot has once the pending order has filled
+    pending_buy: float = 0.0  #: how much the pending order buys (0: it sells); the shared limits count it as bought (#484)
     before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it, or raise and it isn't sent
     fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
     poll_seconds: float = 1.0
@@ -157,7 +158,7 @@ class TradingBot:
     def _live_order(self, event: BotEvent, side: Side) -> bool:
         what = f"{side.value} {event.amount:.8g} {self.symbol}"
         self.pending = f"{what} was sent at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC and may have gone through"
-        self.pending_target = event.target
+        self.pending_target, self.pending_buy = event.target, event.amount if side is Side.BUY else 0.0
         if self.before_order:
             try:
                 self.before_order()

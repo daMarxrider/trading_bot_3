@@ -156,7 +156,7 @@ def test_the_days_result_is_converted_with_the_position(tmp_path, desk, symbol, 
     m, step = desk(broker, symbol, max_daily_loss=5, close_on_halt=True, limits=AccountLimits(max_daily_loss=5))
     bot = m._runners["x"].bot
     assert step(1.0).note == "" and exchange.sent == [], "the price didn't move: nothing was lost"
-    assert m.guard.today(bot)[1] == pytest.approx(day * size) and bot.realized == pytest.approx(day * size)
+    assert m.guards["live"].today(bot)[1] == pytest.approx(day * size) and bot.realized == pytest.approx(day * size)
     assert saved(tmp_path)["day_pnl"] == pytest.approx(day * size)
     fall = (day * size + 6) / (contracts * size)  # 6 lost since midnight
     broker.get_klines = FakeBroker(last - fall).get_klines

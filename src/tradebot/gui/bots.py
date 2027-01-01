@@ -306,8 +306,9 @@ class BotsView(QWidget):
         self.l_positions = QSpinBox(maximum=1000, specialValueText="off",
                                     toolTip="Entries are rejected while this many bots hold a position")
         self.l_daily = QDoubleSpinBox(maximum=1e12, decimals=2, specialValueText="off",
-                                      toolTip="Every bot halts for the rest of the UTC day when all of them together "
-                                              "lost this much, realised plus open")
+                                      toolTip="The bots of a mode halt for the rest of the UTC day when all of them together "
+                                              "lost this much, realised plus open. Dry-run, paper and live bots are "
+                                              "measured separately")
         # short: the editor is 360 px wide in a 1024 px window; the tooltips say it whole
         self.l_close = QCheckBox("Sell open positions on a daily halt",
                                  toolTip="Sell the open positions when the daily limit halts the bots")

@@ -1725,7 +1725,10 @@ def bots_add(
     bots = _load_bots()
     if not replace and any(b.name == spec.name for b in bots.bots):
         raise typer.BadParameter(f"there already is a bot named {spec.name!r} (--replace overwrites it)")
-    bots.put(spec)
+    try:
+        bots.put(spec)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
     _save_bots(bots)
 
 
@@ -1772,7 +1775,9 @@ def bots_limits(
     close_on_halt: Annotated[Optional[bool], typer.Option(
         help="Sell the open positions when that daily limit halts the bots")] = None,
 ):
-    """Show or set the account limits all bots share. Without options it only shows them."""
+    """Show or set the limits that the bots of one mode share: live, paper and dry-run bots are measured separately.
+
+    Without options it only shows them."""
     bots = _load_bots()
     changes = {k: v for k, v in (("max_total_exposure", max_total_exposure), ("max_open_positions", max_open_positions),
                                  ("max_daily_loss", max_daily_loss), ("close_on_halt", close_on_halt)) if v is not None}
