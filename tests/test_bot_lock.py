@@ -52,7 +52,7 @@ def test_a_bot_another_process_runs_is_not_started(tmp_path, algos, other_proces
         desk(tmp_path, mode).start("x")
 
 
-def test_a_crash_releases_the_bot_at_once(tmp_path, algos, other_process):  # noqa: F811
+def test_a_crash_releases_the_bot(tmp_path, algos, other_process):  # noqa: F811
     crashed = other_process(tmp_path / "x.lock")
     (tmp_path / "x.json").write_text(json.dumps({
         "name": "x", "symbol": "ETH/USDT", "mode": "live", "broker": "binance", "sandbox": False, "state": "running",
@@ -62,7 +62,12 @@ def test_a_crash_releases_the_bot_at_once(tmp_path, algos, other_process):  # no
         m.start("x")
     crashed.kill()
     crashed.wait()
-    m.start("x")
+    for _ in range(100):  # Windows may take a moment to release it, and Python there runs in a child of this process
+        try:
+            m.start("x")
+            break
+        except ValueError:
+            time.sleep(0.1)
     assert m._runners["x"].bot.holding == 2
 
 
