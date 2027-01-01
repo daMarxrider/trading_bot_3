@@ -207,6 +207,28 @@ def test_a_bot_with_a_position_keeps_its_exits_in_a_mixed_set(fund, told, how):
     assert ev.action == "hold" and "rejected: the live bots trade in different currencies (USD (a); BTC (b))" in ev.note
 
 
+def test_the_warning_says_once_that_the_shared_daily_loss_halts_nobody(fund, monkeypatch, caplog):
+    told = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text="": told.append((title, text)))
+    fund.open(*MIXED)
+    fund.m.start_all()
+    fund.step("a")
+    fund.m.reload(BotSet(MIXED, AccountLimits(max_total_exposure=500)))
+    fund.m.reload(BotSet(MIXED, AccountLimits(max_total_exposure=500, max_daily_loss=5)))  # another limit that can't work
+    for _ in range(3):
+        fund.now[0] += 61
+        fund.m.tick()
+    assert [title for title, _ in told] == ["No entries: live bots"] * 2
+    assert ["shared daily loss halts nobody" in text for _, text in told] == [False, True]
+    fund.m.shutdown()
+    told.clear()
+    caplog.clear()
+    fund.open(*MIXED, max_daily_loss=5)
+    fund.m.start("a")
+    assert len(told) == 1 and "shared daily loss halts nobody" in told[0][1]
+    assert caplog.text.count("shared daily loss halts nobody") == 2, "of the bot and of its mode"
+
+
 def test_the_exit_signal_and_the_bots_own_limit_work_in_a_mixed_set(fund):
     for target, price, own in ((0.0, 100.0, {}), (1.0, 80.0, {"max_drawdown": 15, "close_on_halt": True})):
         fund.open(bot("a", risk=own), MIXED[1])

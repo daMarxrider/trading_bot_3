@@ -203,6 +203,10 @@ class AccountLimits:
     def active(self) -> bool:
         return bool(self.max_total_exposure or self.max_open_positions or self.max_daily_loss)
 
+    def unguarded(self) -> str:
+        """What else a warning has to say while the bots' money can't be added up."""
+        return ". Until that is solved, the shared daily loss halts nobody; only the bots' own limits do" if self.max_daily_loss else ""
+
     def money(self) -> list[str]:
         """The limits that are on and add up amounts of money."""
         return [k for k in ("max_total_exposure", "max_daily_loss") if getattr(self, k)]
@@ -366,7 +370,7 @@ class AccountGuard:
         """Both at once: a check in between could halt on a sum of different currencies."""
         with self._lock:
             if blocked and not self.blocked:
-                log.warning("account guard: no entries: %s", blocked)
+                log.warning("account guard: no entries: %s%s", blocked, limits.unguarded())
             self.limits, self.blocked = limits, blocked
 
     def _now(self) -> datetime:
@@ -669,11 +673,17 @@ class BotManager:
 
     def _refresh(self) -> None:
         """Work out again whether the guards can add up their bots' money: at every start, stop and reload, before an
-        entry, and once a minute for what changes without them (a new day, `bots checked`, another process)."""
+        entry, and once a minute for what changes without them (a new day, `bots checked`, another process). Running bots
+        that lose their entries or the shared daily limit by it are worth one notification."""
         with self._lock:
             self._refreshed = self.clock()
+            limits = self.bots.limits
             for group, guard in self.guards.items():
-                guard.update(self.bots.limits, self._blocked(group))
+                blocked, before = self._blocked(group), guard.limits
+                new = blocked and (not guard.blocked or limits.max_daily_loss and not before.max_daily_loss)
+                guard.update(limits, blocked)
+                if new and self._bots_of(group):
+                    notify.notify("risk", f"No entries: {GROUPS[group]} bots", f"They only sell: {blocked}{limits.unguarded()}")
 
     def _before_entry(self, group: str) -> None:
         with self._lock:
@@ -839,8 +849,10 @@ class BotManager:
             if blocked := self._blocked(group, spec):
                 if bot.holding <= 0:
                     raise ValueError(f"{name}: {blocked}")
-                log.warning("bot %s starts without entries, for the exits of its position: %s", name, blocked)
-                notify.notify("risk", f"No entries: {name}", f"It starts for the exits of its position only: {blocked}")
+                log.warning("bot %s starts without entries, for the exits of its position: %s%s", name, blocked,
+                            self.bots.limits.unguarded())
+                notify.notify("risk", f"No entries: {name}", f"It starts for the exits of its position only: {blocked}"
+                              f"{self.bots.limits.unguarded()}")
             self.guards[group].update(self.bots.limits, blocked)  # before the bot joins the sum
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),

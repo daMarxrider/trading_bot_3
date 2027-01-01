@@ -78,8 +78,8 @@ the full limits. A bot that changes its mode leaves the day's result in the old 
   these two limits. `max_open_positions` works with any mix.
   **A bot that holds a position still starts**, but only sells: its exits, stop, take-profits and own limits work, and its
   entries are rejected until the currencies match again. You get one notification at its start. If you switch a limit on
-  while bots with different currencies run, they go on in the same way. Meanwhile the shared daily loss halts and sells
-  nothing, as its sum would mean nothing; a halt from earlier that day stays. No restart is needed afterwards. The same
+  while bots with different currencies run, they go on in the same way, also with one notification. Meanwhile **the shared
+  daily loss halts and sells nothing**, as its sum would mean nothing; only the bots' own limits do. A halt from earlier that day stays. No restart is needed afterwards. The same
   happens when the result of a futures bot from an older version can't be converted from contracts.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
 
