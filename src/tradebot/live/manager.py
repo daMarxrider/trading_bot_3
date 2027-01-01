@@ -325,8 +325,10 @@ class AccountGuard:
     the total. The manager calls :meth:`join` and :meth:`leave`; a bot it didn't announce joins at its first check."""
 
     def __init__(self, limits: AccountLimits, bots: Callable[[], list[TradingBot]],
-                 clock: Callable[[], float] = time.time, group: str = ""):
+                 clock: Callable[[], float] = time.time, group: str = "",
+                 unchecked: Callable[[], list[tuple[str, float]]] = list):
         self.limits, self._bots, self._clock = limits, bots, clock
+        self._unchecked = unchecked  # (name, value) of the bots that don't run and have an order of unknown outcome
         self._all = f"all {GROUPS[group]} bots" if group else "all bots"
         self._lock = threading.RLock()  # bots start and stop in the GUI thread, and check in the scheduler's
         self._day = None
@@ -409,13 +411,25 @@ class AccountGuard:
         return halted
 
     def check_entry(self, bot: TradingBot, value: float) -> str | None:
-        others = [b for b in self._bots() if b is not bot and b.holding > 0]
-        lim = self.limits
-        if lim.max_open_positions and len(others) >= lim.max_open_positions:
-            return f"{len(others)} bots already hold a position (shared limit {lim.max_open_positions})"
-        exposure = sum(b.holding * (b.last_price or b.entry_price) for b in others)
-        if lim.max_total_exposure and exposure + value > lim.max_total_exposure:
-            return f"{self._all}' exposure {exposure + value:.2f} above the shared limit {lim.max_total_exposure:g}"
+        """Why ``bot`` may not buy for ``value`` now, or None. An order of unknown outcome counts at its worst: a buy as
+        filled, a sale as not (#484)."""
+        running = [b for b in self._bots() if b is not bot and (b.holding > 0 or b.pending)]
+        saved = self._unchecked()  # after the running ones: a bot that stops in between counts twice rather than never
+        lim, count = self.limits, len(running) + len(saved)
+        orders = [b.symbol for b in running if b.pending] + [name for name, _ in saved]
+        note = f", counting the unchecked orders of {', '.join(orders)}" if orders else ""
+        if lim.max_open_positions and count >= lim.max_open_positions:
+            return f"{count} bots already hold a position (shared limit {lim.max_open_positions}{note})"
+        if not lim.max_total_exposure:
+            return None
+        unknown = [name for name, worth in saved if not math.isfinite(worth)]
+        if unknown:
+            return (f"nobody knows how much the unchecked order of {', '.join(unknown)} is worth, which the shared limit "
+                    f"{lim.max_total_exposure:g} has to count; check the account and tell the bot what it holds")
+        exposure = sum((b.holding + (b.pending_buy if b.pending else 0.0)) * (b.last_price or b.entry_price) for b in running) \
+            + sum(worth for _, worth in saved)
+        if not exposure + value <= lim.max_total_exposure:  # also when a price is NaN
+            return f"{self._all}' exposure {exposure + value:.2f} above the shared limit {lim.max_total_exposure:g}{note}"
         return None
 
 
@@ -563,7 +577,8 @@ class BotManager:
         self._lock = threading.RLock()
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
-        self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g) for g in GROUPS}
+        self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g,
+                                       lambda g=g: self._unchecked_orders(g)) for g in GROUPS}
         for s in self._states():
             if not self._runs_elsewhere(s):  # a bot removed since then still counts
                 self._restore(s["name"], s)
@@ -585,7 +600,7 @@ class BotManager:
         found = [(b.name, b.symbol) for b in (spec, *(b for b in self.bots.bots if b.enabled), *(r.started for r in self._all() if r.bot))
                  if _group(b.mode, b.sandbox) == group]
         found += [(s["name"], str(s.get("symbol"))) for s in self._states() if _group(s.get("mode"), s.get("sandbox")) == group
-                  and self._is_today(s) and _day_pnl(s) and not self._runs_elsewhere(s)]
+                  and (s.get("pending") or self._is_today(s) and _day_pnl(s) and not self._runs_elsewhere(s))]
         mixed = _currencies(found)
         if len(mixed) > 1:
             listed = "; ".join(f"{currency} ({', '.join(names)})" for currency, names in mixed.items())
@@ -1036,7 +1051,7 @@ class BotManager:
                 saved["pnl_unit"] = "contracts"  # converted at the next start; the position is in coins from here on
             saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="",
                          open_pnl=position * (last - entry) if position and last else 0.0,
-                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0)
+                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0, pending_buy=0.0)
             write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
 
@@ -1066,6 +1081,13 @@ class BotManager:
             if group in self.guards:
                 self.guards[group].restore({name: _finite(value)})
 
+    def _unchecked_orders(self, group: str) -> list[tuple[str, float]]:
+        """``(name, value)`` of every bot that doesn't run here and whose state holds an order nobody has checked (#484),
+        running elsewhere or not: after a crash its heartbeat looks alive for a while."""
+        here = {_slug(r.started.name) for r in self._all() if r.bot}
+        return [(s["name"], _worst_value(s)) for s in self._states() if s.get("pending") and _slug(s["name"]) not in here
+                and _group(s.get("mode"), s.get("sandbox")) == group]
+
     def _save_before_order(self, r: _Runner) -> None:
         self._write_state(r, must=True)
         r.ordered = True
@@ -1088,7 +1110,8 @@ class BotManager:
                 "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
                 "open_pnl": open_, "pending": bot.pending,
-                "pending_target": bot.pending_target, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
+                "pending_target": bot.pending_target,
+                "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
             write_json_atomic(self.state_path(r.started.name), data)
         except OSError as exc:
@@ -1150,6 +1173,23 @@ def _checked_fraction(saved: dict, held: float, position: float, pending: str) -
         return target or 1.0  # bought: the whole entry, whatever part of it filled
     now = min(fraction * position / held, fraction)
     return target if target and abs(now - target) <= FEE_TOLERANCE else now
+
+
+def _worst_value(saved: dict) -> float:
+    """What a stopped bot may hold, in quote currency, if its unchecked order bought and didn't sell (#484); NaN when the
+    file doesn't say. Older versions only wrote the order down as text."""
+    buys = saved.get("pending_buy")
+    if buys is None:
+        said = re.match(r"(buy|sell) (\S+) ", str(saved["pending"]))
+        buys = math.nan if not said else said[2] if said[1] == "buy" else 0.0
+    try:
+        held, buys = float(saved.get("position") or 0), float(buys)
+        price = float(saved.get("last") or saved.get("entry") or math.nan)
+    except (TypeError, ValueError):
+        return math.nan
+    if "unit" not in saved and held > 0 and ":" in str(saved.get("symbol")):
+        return math.nan  # contracts of unknown size
+    return (held + buys) * price
 
 
 def _condense(ticks: queue.Queue | None) -> list:

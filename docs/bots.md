@@ -67,6 +67,9 @@ the full limits. A bot that changes its mode leaves the day's result in the old 
   position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
+* **An order of unknown outcome counts at its worst** until you have [checked](#start-after-a-reboot) it: a buy as
+  filled, a sale as not, in both the exposure and the number of positions, also while its bot is stopped. If a state file
+  of an older version doesn't say how much was ordered, no live bot buys under `max_total_exposure` until then.
 * **One currency:** `max_total_exposure` and `max_daily_loss` add up amounts of money and convert nothing. While one of
   them is on, a bot doesn't start when the enabled and running bots of its mode have different quote currencies (say
   `ETH/USDT` and `ETH/BTC`); the message names them. US dollars and dollar stablecoins (USDT, USDC, FDUSD, …) count as one

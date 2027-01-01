@@ -177,3 +177,77 @@ def test_switching_a_money_limit_on_stops_running_bots_it_cant_add_up(fund):
 def test_a_mixed_set_still_loads_from_the_file(tmp_path):
     mixed = BotSet([bot("a"), bot("b", symbol="ETH/BTC")], AccountLimits(max_daily_loss=50))
     assert load_bots(save_bots(mixed, tmp_path / "bots.toml")).bots == mixed.bots
+
+
+# -- an order of unknown outcome counts (#484) ------------------------------------------------------------------------
+def timed_out(fund, name, target=1.0):
+    """The next order of ``name`` goes out and no answer comes back."""
+    def lost(*_a, **_k):
+        raise TimeoutError("no answer")
+
+    fund.broker.place_order = lost
+    fund.step(name, target)
+    del fund.broker.place_order
+    assert fund.m._runners[name].bot.pending
+
+
+LIMITS = [{"max_total_exposure": 150}, {"max_open_positions": 1}]
+
+
+@pytest.mark.parametrize("limits", LIMITS, ids=lambda x: next(iter(x)))
+@pytest.mark.parametrize("bot_is", ["halted", "stopped", "refused", "removed"])
+def test_a_buy_of_unknown_outcome_counts_as_filled(fund, limits, bot_is):
+    a, b = bot("a"), bot("b")
+    fund.open(a, b, **limits)
+    fund.m.start("a")
+    timed_out(fund, "a")
+    if bot_is == "stopped":
+        fund.m.stop("a")
+    elif bot_is != "halted":
+        fund.m.shutdown()
+        fund.open(*([a, b] if bot_is == "refused" else [b]), **limits)
+        if bot_is == "refused":
+            with pytest.raises(ValueError, match="checked a"):
+                fund.m.start("a")
+    fund.m.start("b")
+    ev = fund.step("b")
+    assert ev.action == "hold" and "counting the unchecked orders of" in ev.note and fund.broker.orders == []
+    if bot_is != "halted":
+        fund.m.checked("a", 0.0)
+        assert fund.step("b").action == "buy"
+
+
+@pytest.mark.parametrize("limits", LIMITS, ids=lambda x: next(iter(x)))
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_sale_of_unknown_outcome_keeps_counting_the_position(fund, limits, stopped):
+    fund.open(bot("a"), bot("b"), **limits)
+    fund.m.start_all()
+    fund.step("a")
+    timed_out(fund, "a", 0.0)
+    if stopped:
+        fund.m.stop("a")
+    assert "rejected" in fund.step("b").note
+    fund.m.bots.limits.max_total_exposure = 200  # the 100 of the position, not more
+    fund.m.bots.limits.max_open_positions = 2
+    assert fund.step("b").action == "buy"
+
+
+@pytest.mark.parametrize("state, fits", [
+    ({"pending": "buy 0.5 A/USDT was sent at 2026-12-01 10:00 UTC", "last": 100}, True),
+    ({"pending": "buy 2 A/USDT was sent at 2026-12-01 10:00 UTC", "last": 100}, False),
+    ({"pending": "sell 9 A/USDT was accepted as order 7", "position": 0.5, "last": 100}, True),
+    ({"pending": "?", "last": 100}, False),
+    ({"pending": "buy 0.5 A/USDT was sent at 2026-12-01 10:00 UTC"}, False),  # at which price?
+], ids=["fits", "too much", "sale", "unreadable", "no price"])
+def test_orders_saved_by_older_versions_count_too(fund, state, fits):
+    fund.save("a", **state)
+    fund.open(bot("b"), max_total_exposure=160)
+    fund.m.start("b")
+    assert fund.step("b").action == ("buy" if fits else "hold")
+
+
+def test_an_order_of_another_mode_does_not_count(fund):
+    fund.save("a", sandbox=True, pending="?")
+    fund.open(bot("b"), max_total_exposure=160, max_open_positions=1)
+    fund.m.start("b")
+    assert fund.step("b").action == "buy"
