@@ -109,6 +109,10 @@ ends, also in a crash. A second `--live` bot on the same broker and legs is refu
 `--forget` while the bot runs: stop it first. `pair-state` without them only reads and always works. A dry run saves
 nothing and needs no lock.
 
+The order of the legs doesn't matter for the lock: `pair-run A B` also keeps out `pair-run B A`. The saved pair does belong to
+one order. When the same pair is saved the other way round and is open or has an unfinished trade, the start is refused: go on
+with the legs in that order, or close both at the broker and run `pair-state --forget` with the legs in that order.
+
 **Kill switch.** The pair bot reads the [kill switch](live-trading.md#risk-guards-and-the-kill-switch) before each step, as
 `bot run` does: it opens no pair and leaves an open one as it is, also when the exchange has liquidated one of its legs, until you switch it off and restart the bot.
 A trade that already began is finished, including the rest of a partly filled close, so no leg is left alone.

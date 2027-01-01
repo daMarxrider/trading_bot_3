@@ -16,7 +16,7 @@ the bot writes the pair (side, amount in each leg) to a JSON file, atomically, a
 Every trade is written ahead: the file records the trade as *pending* before the first order and after each
 fill, and only a finished trade clears it. A restart that finds a pending trade (a crash mid-trade, or an undo
 that failed) refuses to trade until someone has looked at the account and run ``tradebot bot pair-state``
-with ``--keep`` or ``--forget``. One process per state file (#469): :func:`lock_pair`. On start the saved pair is
+with ``--keep`` or ``--forget``. One process per state file (#469): :class:`PairLock`. On start the saved pair is
 also checked against the broker's positions
 (:meth:`~tradebot.brokers.base.BaseBroker.leg_position`) where the broker can report them.
 
@@ -93,24 +93,62 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
     ``$TRADEBOT_PAIR_STATE_DIR`` or the ``pair_bots`` folder of the OS config dir."""
     from tradebot.config import os_config_dir
 
-    def safe(s: str) -> str:
-        return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-")
-
     folder = os.environ.get("TRADEBOT_PAIR_STATE_DIR")
-    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") /f"{safe(broker)}{'-testnet' if sandbox else ''}_{safe(legs[0])}_{safe(legs[1])}.json"
+    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") / f"{_safe(broker)}{'-testnet' if sandbox else ''}_{_legs_name(legs)}"
 
 
-def lock_pair(path: Path | str) -> FileLock:
-    """The right to use the state file ``path``, for this process alone (#469): two bots on one pair would both open it.
-    The lock is a file of its own next to the state, because every write replaces the state file."""
-    path = Path(path)
-    try:
-        return FileLock(path.with_name(path.name + ".lock"))
-    except Locked:
-        raise PairStateError(f"another process is using this pair ({path}): a running pair bot, or `tradebot bot pair-state` "
-                             "waiting for an answer. Stop it first") from None
-    except OSError as exc:
-        raise PairStateError(f"can't make sure that no other process uses this pair ({path}): {exc}") from exc
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-")
+
+
+def _legs_name(legs: tuple[str, str]) -> str:
+    return f"{_safe(legs[0])}_{_safe(legs[1])}.json"
+
+
+def swapped_path(path: Path | str, legs: tuple[str, str]) -> Path | None:
+    """The state file of the same pair with its legs the other way round (#496); None for a file that isn't named after
+    the legs (:func:`pair_state_path`)."""
+    path, name = Path(path), _legs_name(legs)
+    if not path.name.endswith("_" + name) or legs[0] == legs[1]:
+        return None
+    return path.with_name(path.name.removesuffix(name) + _legs_name((legs[1], legs[0])))
+
+
+class PairLock:
+    """The right to trade a pair, for this process alone (#469): two bots on one pair would both open it. It locks a file
+    next to the state (every write replaces the state file itself), and the one of the swapped legs as well (#496): always
+    both, in the order of their names, so two starts at once can't block each other."""
+
+    def __init__(self, path: Path | str, legs: tuple[str, str]):
+        self._locks: list[FileLock] = []
+        try:
+            for p in sorted(p for p in (Path(path), swapped_path(path, legs)) if p):
+                self._locks.append(FileLock(p.with_name(p.name + ".lock")))
+        except Locked:
+            self.release()
+            raise PairStateError(f"another process is using this pair ({p}): a running pair bot, or `tradebot bot pair-state` "
+                                 "waiting for an answer. Stop it first") from None
+        except OSError as exc:
+            self.release()
+            raise PairStateError(f"can't make sure that no other process uses this pair ({p}): {exc}") from exc
+
+    def release(self) -> None:
+        while self._locks:
+            self._locks.pop().release()
+
+
+def check_swapped(path: Path | str, legs: tuple[str, str]) -> None:
+    """Raises :class:`PairStateError` when the pair is saved with its legs the other way round and isn't flat (#496): a
+    second pair on top of it would double or cancel its positions."""
+    other = swapped_path(path, legs)
+    s = read_pair_state(other) if other else None
+    if s is None or s["legs"] != [legs[1], legs[0]] or not (s["side"] or s.get("pending")):
+        return
+    b, a = legs[1], legs[0]
+    raise PairStateError(f"{a}:{b} is already saved as {b}:{a}, {'with an unfinished trade' if s.get('pending') else 'open'} "
+                         f"({other}). Give the legs in that order to go on with it: `tradebot bot pair-run {b} {a}`. Or close "
+                         f"both legs at the broker, then run `tradebot bot pair-state {b} {a}` with --forget. Use the same "
+                         "--broker and --sandbox as before")
 
 
 def _now() -> str:
@@ -209,8 +247,9 @@ class PairBot:
             if self.dry_run:
                 raise ValueError("the pair state is only kept for live trading")
             self.state_path = Path(self.state_path)
-            self.lock = lock_pair(self.state_path)  # before the state is read, until the process ends
+            self.lock = PairLock(self.state_path, self.legs)  # before the state is read, until the process ends
             try:
+                check_swapped(self.state_path, self.legs)
                 self._resume()
             except BaseException:
                 self.lock.release()
