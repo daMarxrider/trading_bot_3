@@ -399,12 +399,17 @@ class PairBot:
 
     def _still_held(self) -> tuple[list[float], bool]:
         """What the account still holds of each leg, at most what the pair bought, and whether a leg (or much of it) is
-        gone (#479). Raises when the account can't be read."""
-        left, lost = list(self.amounts), []
+        gone (#479). Such a loss is saved right here, before anything can fail: what is left is no pair, so it is closed
+        whatever the signal says, also after a restart. Raises when the account can't be read."""
+        left, lost, unread = list(self.amounts), [], None
         for i, (leg, want) in enumerate(zip(self.legs, self.expected())):
             if abs(want) <= EPS or (want < 0 and ":" not in leg):  # a balance of coins can't show a short
                 continue
-            held = self.broker.leg_position(leg)
+            try:
+                held = self.broker.leg_position(leg)
+            except Exception as exc:
+                unread = exc  # the other leg may still tell of a loss
+                continue
             if held is None:
                 continue
             there = max(held if want > 0 else -held, 0.0)
@@ -420,6 +425,10 @@ class PairBot:
                     "of the pair.")
             log.error("%s: %s", self.name, text)
             notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
+            self.amounts, self.closing = (left[0], left[1]), True
+            self._save()
+        if unread is not None:
+            raise unread
         return left, bool(lost)
 
     def _free(self, leg: str) -> float | None:
@@ -440,7 +449,7 @@ class PairBot:
         if free < amount * (1 - FEE_TOLERANCE):
             raise CloseRefused(f"the pair can't be closed: {amount:.8g} {leg} to sell, but only {free:.8g} are free. The rest "
                                "is locked in another order, or was sold or moved. Nothing was sent, the bot tries again at "
-                               "the next close signal. Free the coins, or stop the bot, close the pair by hand and run "
+                               f"the next {'candle' if self.closing else 'close signal'}. Free the coins, or stop the bot, close the pair by hand and run "
                                "`tradebot bot pair-state` with --forget")
         return free
 
@@ -459,7 +468,7 @@ class PairBot:
         return sent - filled
 
     def _close(self, event: PairEvent) -> None:
-        left, lost = self._still_held()  # before anything is written or sent
+        left, lost = self._still_held()  # before anything is sent
         sell_leg = 0 if self.side > 0 else 1
         send = list(left)
         if left[sell_leg] > EPS:
@@ -467,7 +476,6 @@ class PairBot:
         event.amount_a, event.amount_b = send
         if lost:
             event.note = "closed or liquidated outside the bot; only the rest is closed"
-            self.amounts, self.closing = (left[0], left[1]), True  # what is left is no pair: close it whatever the signal says
         buy_leg = 1 if self.side > 0 else 0  # long gap = long A / short B, so closing buys B back
         pending = self._begin("close")
         error, closed = None, False

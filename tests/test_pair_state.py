@@ -667,3 +667,40 @@ def test_every_failed_step_with_an_open_pair_is_notified(tmp_path, broker, signa
     bot.run(max_steps=5)
     assert [k for k, _ in alerts] == ["error"] * 5 and broker.orders == [] and bot.side == 1
     assert not any("signature" in text for _, text in alerts), "the address of a request stays in the log"
+
+
+# -- a lost leg is remembered when the other can't be closed yet (#479) ---------------------------------------------------
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_lost_leg_is_remembered_while_the_other_is_locked(tmp_path, signal, alerts, restart):
+    path = tmp_path / "pair.json"
+    bot, broker = spot_pair(path, signal)
+    coins = bot.amounts[0]
+    broker.pos[MIXED[1]], broker.locked = 0.0, broker.pos[MIXED[0]]  # the short was liquidated, the coins are in an order
+    with pytest.raises(lp.CloseRefused, match="next candle"):
+        bot.step()
+    s = saved(path)
+    assert broker.orders == [] and s["closing"] and s["amounts"] == [coins, 0.0] and s["side"] == 1 and s["pending"] is None
+    signal["side"] = 1.0  # the signal wants the pair open again
+    if restart:
+        bot = PairBot(broker, MIXED, "1d", stake=1000.0, window=20, dry_run=False, state_path=path, poll_seconds=0)
+        assert bot.reconcile() == []
+    with pytest.raises(lp.CloseRefused):
+        bot.step()
+    assert broker.orders == [] and len(alerts) == 1, "the loss is said once"
+    broker.locked = 0.0
+    bot.step()
+    assert [o[:2] for o in broker.orders] == [(MIXED[0], "sell")] and bot.side == 0 and saved(path)["side"] == 0
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+def test_a_lost_leg_is_remembered_when_the_other_cant_be_read(tmp_path, broker, signal, alerts, lost):
+    path = tmp_path / "pair.json"
+    bot, look = opened(broker, path, signal), broker.leg_position
+    broker.pos[LEGS[lost]] = 0.0
+    broker.leg_position = lambda s: look(s) if s == LEGS[lost] else (_ for _ in ()).throw(ccxt.NetworkError("down"))
+    with pytest.raises(ccxt.NetworkError):
+        bot.step()
+    assert broker.orders == [] and saved(path)["closing"] and saved(path)["amounts"][lost] == 0 and len(alerts) == 1
+    broker.leg_position, signal["side"] = look, 1.0
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[1 - lost]] and bot.side == 0 and len(alerts) == 1

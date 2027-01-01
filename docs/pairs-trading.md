@@ -84,7 +84,8 @@ outcome the bot can't know (a timeout placing an order, a failed undo) halts the
 
 **Closing.** Before a close the bot reads the positions from the account. A leg that is gone or reversed (closed by hand,
 liquidated) gets no order, a contract that shrank is closed as far as it is still there, and the other leg is closed too, because
-alone it is an open bet and no pair. You get an `error` notification with both amounts. Closing orders on contracts are
+alone it is an open bet and no pair. You get an `error` notification with both amounts. The loss is saved at once: when the other leg can't be closed
+yet, the bot tries again at every candle whatever the signal says, also after a restart. Closing orders on contracts are
 *reduce-only*, so the exchange itself refuses one that would open the opposite position. When the account can't be read,
 the bot sends no order, notifies you and tries again at the next candle that says close. Some positions can't be checked: brokers that don't
 report them, and a short leg on a spot market. There the bot trusts its saved pair, so stop it before you close such a
