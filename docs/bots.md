@@ -127,8 +127,9 @@ sent, a sale included, and the bot reports an error. If the file is damaged, a l
 account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots start over instead.
 
 A live bot waits until its order has filled and books what was really filled. Unless the exchange clearly refused an
-order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of ordering again, and after a crash in that
-moment it refuses to start. Look at the account, stop the bot and tell it what it holds, then start it again:
+order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of
+ordering again, and after a crash in that moment it refuses to start. Look at the account, stop the bot and tell it what
+it holds, then start it again:
 
 ```bash
 tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds nothing

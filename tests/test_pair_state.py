@@ -387,7 +387,7 @@ def test_a_half_finished_close_is_completed_despite_the_kill_switch(tmp_path, br
     bot.step()
     signal["side"] = 0.0
     broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")  # the short leg is bought back, the long one stays
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ccxt.InsufficientFunds):
         bot.step()
     assert broker.pos[LEGS[0]] > 0 and broker.pos[LEGS[1]] == pytest.approx(0)
     kill["on"] = True
