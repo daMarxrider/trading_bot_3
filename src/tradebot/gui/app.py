@@ -48,6 +48,7 @@ from tradebot.gui.journal import JournalView
 from tradebot.gui.launcher import LauncherBanner
 from tradebot.gui.pairs import PairView
 from tradebot.gui.portfolio_backtest import PortfolioBacktestView
+from tradebot.gui.screener import ScreenerView
 from tradebot.gui.scripts_page import ScriptsView
 from tradebot.gui.settings import SettingsDialog
 from tradebot.live.risk import kill_active, set_kill
@@ -59,7 +60,7 @@ from tradebot.gui.touch import has_touchscreen
 from tradebot.gui.updates import UpdateBanner, check_enabled
 from tradebot.gui.heatmap import HeatMapPage
 from tradebot.gui.scanner import ScannerView
-from tradebot.gui.views import BacktestView, NewsView, PortfolioView, ScreenerView
+from tradebot.gui.views import BacktestView, NewsView, PortfolioView
 from tradebot.gui.company import CompanyPage
 from tradebot.gui.start import StartPage
 from tradebot.gui.symbol_dialog import SymbolContext
@@ -109,9 +110,10 @@ class MainWindow(QMainWindow):
         self.company = CompanyPage(engine, themes, search, lambda: self.chart.charted)  # #435, #449
         self.start = StartPage(engine, themes, lambda: self.chart.watchlists.symbols())  # #440
         self.heatmap = HeatMapPage(themes, settings)  # #439
-        self.screener = ScreenerView(engine, themes, symbols)
+        self.screener = ScreenerView(engine, themes, search, lambda: self.chart.watchlists.lists, settings)
         self.scanner = ScannerView(engine, themes, lambda: self.chart.watchlists.lists, settings)
         self.chart.watchlists.changed.connect(self.scanner.watchlists_changed)
+        self.chart.watchlists.changed.connect(self.screener.refresh_lists)
         self.scanner.indicator_reloaded.connect(self.chart.reload_indicators)
         self.news = NewsView(themes, lambda: list(dict.fromkeys(self.chart.watchlists.all_symbols()
                                                                 + self.portfolio_symbols)))
