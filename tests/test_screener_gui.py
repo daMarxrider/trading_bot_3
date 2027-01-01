@@ -8,7 +8,6 @@ import threading
 import time
 from types import SimpleNamespace
 
-import pandas as pd
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

@@ -22,7 +22,6 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QCompleter,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
