@@ -50,7 +50,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from tradebot import notify
 from tradebot.config import config_path, os_config_dir
@@ -197,6 +197,10 @@ class AccountLimits:
 
     def active(self) -> bool:
         return bool(self.max_total_exposure or self.max_open_positions or self.max_daily_loss)
+
+    def money(self) -> list[str]:
+        """The limits that are on and add up amounts of money."""
+        return [k for k in ("max_total_exposure", "max_daily_loss") if getattr(self, k)]
 
     def describe(self) -> str:
         parts = []
@@ -496,6 +500,34 @@ def _group(mode: str | None, sandbox) -> str | None:
     return "testnet" if mode == "live" and sandbox else mode
 
 
+def _currency(symbol: str) -> str:
+    """What the amounts of a bot on ``symbol`` are in, US dollar stablecoins as USD (#472); "" when nobody knows yet. A
+    stock's is taken from Yahoo's way of writing it, or from the cache: a start doesn't wait for the network."""
+    from tradebot.data.currency import quote_currency
+    from tradebot.isin import EUR_SUFFIXES
+    from tradebot.symbols import kept_currency
+
+    symbol = symbol.strip().upper()
+    if "/" in symbol:
+        return quote_currency(symbol)[0]
+    if known := kept_currency(symbol, lambda _: ""):
+        return known  # as it is: amounts in pence (GBp) don't add up with pounds
+    if symbol.endswith(EUR_SUFFIXES):
+        return "EUR"
+    return "USD" if re.fullmatch(r"[A-Z]{1,5}(-[A-Z]{1,2})?", symbol) else ""  # no suffix: listed in the US
+
+
+def _currencies(bots: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """Currency -> the bots that trade in it, of ``(name, symbol)``. A symbol whose currency isn't known stands for
+    itself, as it may be any."""
+    out: dict[str, list[str]] = {}
+    for name, symbol in bots:
+        names = out.setdefault(_currency(symbol) or f"{symbol}: currency not known", [])
+        if name not in names:
+            names.append(name)
+    return out
+
+
 def _same_account(saved: dict, spec: BotSpec) -> bool | None:
     """Whether a state file belongs to what ``spec`` trades now; None: a live one written before the broker was saved."""
     if saved.get("mode") != spec.mode or saved.get("symbol") != spec.symbol:
@@ -544,6 +576,26 @@ class BotManager:
     def _bots_of(self, group: str) -> list[TradingBot]:
         return [b for r in self._all() if (b := r.bot) and _group(r.started.mode, r.started.sandbox) == group]
 
+    def _check_currencies(self, spec: BotSpec) -> None:
+        """Refuse a start that would make the shared limits add up different currencies (#472): with the enabled and the
+        running bots of its mode, and with what others left in today's result."""
+        if not self.bots.limits.money():
+            return
+        group = _group(spec.mode, spec.sandbox)
+        found = [(b.name, b.symbol) for b in (spec, *(b for b in self.bots.bots if b.enabled), *(r.started for r in self._all() if r.bot))
+                 if _group(b.mode, b.sandbox) == group]
+        found += [(s["name"], str(s.get("symbol"))) for s in self._states() if _group(s.get("mode"), s.get("sandbox")) == group
+                  and self._is_today(s) and _day_pnl(s) and not self._runs_elsewhere(s)]
+        mixed = _currencies(found)
+        if len(mixed) > 1:
+            listed = "; ".join(f"{currency} ({', '.join(names)})" for currency, names in mixed.items())
+            raise ValueError(
+                f"{spec.name}: the {GROUPS[group]} bots trade in different currencies "
+                f"({listed}), which the shared limits "
+                f"{' and '.join(self.bots.limits.money())} can't add up. Use one quote currency per mode, disable the "
+                "other bots (today's results count until midnight UTC), or switch these limits off; "
+                "max_open_positions works with any currency")
+
     def _guard(self, spec: BotSpec) -> AccountGuard:
         return self.guards[_group(spec.mode, spec.sandbox)]
 
@@ -567,6 +619,12 @@ class BotManager:
             self.bots = bots
             for guard in self.guards.values():
                 guard.limits = bots.limits
+            for group in GROUPS if bots.limits.money() else ():
+                running = [r for r in new.values() if r.running and _group(r.started.mode, r.started.sandbox) == group]
+                if len(_currencies((r.started.name, r.started.symbol) for r in running)) > 1:
+                    log.warning("the %s bots stop: the shared limits can't add up their currencies", GROUPS[group])
+                    for r in running:  # a limit was switched on while they ran; starting them again says why (#472)
+                        self.stop(r.started.name)
 
     def names(self) -> list[str]:
         return list(self._runners)
@@ -627,6 +685,7 @@ class BotManager:
                 raise ValueError(f"{name} is a live bot: live bots run from the terminal with "
                                  f"`tradebot bots run --live`")
             r.lock = self._take_lock(name, needed=spec.mode == "live")  # before the state is read
+            self._check_currencies(spec)
             if spec.mode != "dry":
                 for o in self._all():
                     if o.bot and o.started.mode == spec.mode and o.started.broker_name == spec.broker_name \

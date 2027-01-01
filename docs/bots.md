@@ -67,6 +67,12 @@ the full limits. A bot that changes its mode leaves the day's result in the old 
   position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
+* **One currency:** `max_total_exposure` and `max_daily_loss` add up amounts of money and convert nothing. While one of
+  them is on, a bot doesn't start when the enabled and running bots of its mode have different quote currencies (say
+  `ETH/USDT` and `ETH/BTC`); the message names them. US dollars and dollar stablecoins (USDT, USDC, FDUSD, …) count as one
+  currency. A stock without a suffix (`AAPL`) counts as USD, one from a euro exchange (`SAP.DE`) as EUR. Of other stocks
+  the currency is only known if the portfolio has looked it up; if not, they can't be mixed with another symbol under
+  these two limits. `max_open_positions` works with any mix.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
 
 A rejected entry shows up in the bot's events as `rejected: …`, a halt as `halted: …`, and both are sent to the `risk`

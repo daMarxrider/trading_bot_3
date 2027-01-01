@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec
+from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, load_bots, save_bots
 
 from .test_bot_manager import DAY, NOON, Account, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -113,3 +113,67 @@ def test_yesterdays_results_of_another_mode_are_forgotten(fund):
     fund.m.start("b")
     fund.step("b")
     assert fund.step("b", price=90.0).note == ""
+
+
+# -- one currency (#472) ----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("limit", ["max_total_exposure", "max_daily_loss"])
+def test_money_limits_refuse_bots_in_different_currencies(fund, limit):
+    fund.open(bot("a"), bot("b", symbol="ETH/BTC"), **{limit: 50})
+    failed = fund.m.start_all()
+    assert set(failed) == {"a", "b"} and fund.m.running() == []
+    assert "USD (a); BTC (b)" in failed["a"] and limit in failed["a"]
+
+
+def test_counting_positions_works_with_any_currency(fund):
+    fund.open(bot("a"), bot("b", symbol="ETH/BTC"), max_open_positions=1)
+    assert fund.m.start_all() == {}
+
+
+@pytest.mark.parametrize("others", [
+    [bot("b", symbol="ETH/USDC"), bot("c", symbol="BTC/USDT:USDT"), bot("d", symbol="sol/fdusd"), bot("e", symbol="XRP/USD")],
+    [bot("b", "dry", symbol="ETH/BTC")],  # measured by itself
+    [bot("b", symbol="ETH/BTC", enabled=False)],  # doesn't run
+    [bot("b", symbol="AAPL"), bot("c", symbol="BRK-B")],
+], ids=["dollars", "another mode", "disabled", "US stocks"])
+def test_what_counts_as_one_currency(fund, others):
+    fund.open(bot("a"), *others, max_daily_loss=50)
+    assert fund.m.start_all() == {}
+
+
+@pytest.mark.parametrize("symbol, label", [("ETH/BTC:BTC", "BTC (b)"), ("ETH/EUR", "EUR (b)"), ("SAP.DE", "EUR (b)"),
+                                           ("VOD.L", "VOD.L: currency not known (b)")])
+def test_what_counts_as_another_currency(fund, symbol, label):
+    fund.open(bot("a"), bot("b", symbol=symbol), max_daily_loss=50)
+    with pytest.raises(ValueError) as exc:
+        fund.m.start("a")
+    assert label in str(exc.value)
+
+
+def test_a_disabled_bot_in_another_currency_does_not_join_the_running_ones(fund):
+    fund.open(bot("a"), bot("b", symbol="ETH/BTC", enabled=False), max_daily_loss=50)
+    fund.m.start("a")
+    with pytest.raises(ValueError, match="different currencies"):
+        fund.m.start("b")
+    assert fund.m.running() == ["a"]
+
+
+def test_todays_result_of_a_removed_bot_in_another_currency_is_not_added_up(fund):
+    fund.save("old", symbol="ETH/BTC", day_pnl=-0.08)
+    fund.open(bot("a"), max_daily_loss=50)
+    with pytest.raises(ValueError, match="BTC .old"):
+        fund.m.start("a")
+    fund.now[0] += DAY
+    fund.m.start("a")
+
+
+def test_switching_a_money_limit_on_stops_running_bots_it_cant_add_up(fund):
+    bots = [bot("a", "dry"), bot("b", "dry", symbol="ETH/BTC"), bot("c", "paper")]
+    fund.open(*bots)
+    fund.m.start_all()
+    fund.m.reload(BotSet(bots, AccountLimits(max_daily_loss=50)))
+    assert fund.m.running() == ["c"]
+
+
+def test_a_mixed_set_still_loads_from_the_file(tmp_path):
+    mixed = BotSet([bot("a"), bot("b", symbol="ETH/BTC")], AccountLimits(max_daily_loss=50))
+    assert load_bots(save_bots(mixed, tmp_path / "bots.toml")).bots == mixed.bots
