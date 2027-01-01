@@ -42,7 +42,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.orders import FEE_TOLERANCE, ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -194,13 +194,18 @@ class TradingBot:
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
         event.amount = min(share, available.free) if available else share
+        if event.amount <= 0:  # coins there, but all of them locked: an order would only be refused
+            event.action, event.amount = "hold", 0.0
+            event.note = f"nothing sold: all {self.base_asset} on the account is locked in other orders"
+            return
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):
             return
         fill = (event.order.price if event.order else None) or event.price
-        if event.order and event.amount < event.order.amount * (1 - 1e-6):
-            left = self.holding - event.amount  # partly filled: the next step sells the rest
+        unfilled = event.order and event.amount < event.order.amount * (1 - 1e-6)
+        if unfilled or event.amount < share * (1 - FEE_TOLERANCE):
+            left = self.holding - event.amount  # partly filled, or partly locked (#473): the next step sells the rest
             self.holding, self.fraction = left, fraction * left / self.holding
         elif target <= 1e-9:
             self.holding, self.fraction = 0.0, 0.0
@@ -210,6 +215,15 @@ class TradingBot:
         if self.guard:
             self.guard.record_trade((fill - self.entry_price) * event.amount)
             self.guard.check()  # a loss that breaks a limit halts right away
+
+    def _exit_while_halted(self, event: BotEvent, target: float) -> None:
+        """Follow the strategy out of the position, never further in (#470)."""
+        fraction = self.fraction if self.fraction > 0 else 1.0
+        if self.holding > 0 and target < fraction - 1e-9:
+            reason = event.note
+            self._sell(event, target)
+            if event.action == "sell" and not event.note.startswith(reason):
+                event.note = f"{reason}; {event.note}"
 
     def step(self) -> BotEvent:
         self.ordering = False
@@ -231,12 +245,16 @@ class TradingBot:
             event.note = f"halted: {halted.message}"
             if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
                 self._sell(event)
+            elif halted.allows_exits:
+                self._exit_while_halted(event, target)
         elif self.account is not None and (shared := self.account.check(self)):
             event.note = f"halted: {shared}"
             # only the daily loss is a lasting halt (``halted``); bad price data never sells
-            if getattr(self.account, "close_on_halt", False) and self.holding > 0 \
-                    and getattr(self.account, "halted", shared) == shared:
-                self._sell(event)
+            if getattr(self.account, "halted", shared) == shared:
+                if getattr(self.account, "close_on_halt", False) and self.holding > 0:
+                    self._sell(event)
+                else:
+                    self._exit_while_halted(event, target)
         elif target > 0.5 and self.holding <= 0:
             event.action, event.amount = "buy", self.stake * size / price
             if size < 1:
@@ -282,7 +300,7 @@ class TradingBot:
         event = BotEvent(datetime.now(timezone.utc), self.symbol, self.fraction, "hold", price, dry_run=self.dry_run)
         if self.guard:
             halted = self.guard.check(self.holding * (price - self.entry_price))
-            if halted:
+            if halted and not (halted.allows_exits and not self.risk.close_on_halt):
                 if not self.risk.close_on_halt or halted.kind == "bad_data":
                     return None
                 event.target = 0.0

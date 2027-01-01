@@ -54,14 +54,13 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.orders import FEE_TOLERANCE, ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
 
 log = logging.getLogger(__name__)
 STATE_VERSION = 1
 EPS = 1e-12
 FULL = 1 - 1e-3  #: a fill this close to the order counts as complete (exchange rounding)
-TOLERANCE = 0.01  #: the account may hold this much less than the saved pair (fees taken in the asset)
 
 
 class PairStateError(RuntimeError):
@@ -259,7 +258,7 @@ class PairBot:
             elif not want:
                 if abs(held) > EPS:
                     notes.append(f"{leg}: the account holds {held:+.8g} although this bot has no open pair")
-            elif held * want <= 0 or abs(held) < abs(want) * (1 - TOLERANCE):
+            elif held * want <= 0 or abs(held) < abs(want) * (1 - FEE_TOLERANCE):
                 problems.append(f"{leg}: the saved pair holds {want:+.8g}, the account {held:+.8g}")
         for n in notes:
             log.warning("%s: %s", self.name, n)

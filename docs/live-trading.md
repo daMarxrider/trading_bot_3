@@ -96,13 +96,22 @@ realised plus open profit, from its peak since the start.
 
 | Option | Effect |
 |---|---|
-| `--max-daily-loss` | Halt for the rest of the UTC day after losing this much |
-| `--max-drawdown` | Halt when equity falls this many % of the stake below its peak (until `bot resume` or a restart) |
+| `--max-daily-loss` | Halt entries for the rest of the UTC day after losing this much |
+| `--max-drawdown` | Halt entries when equity falls this many % of the stake below its peak (until `bot resume` or a restart) |
 | `--max-exposure` | Reject entries that would push the position above this value |
 | `--max-order` | Reject orders above this value |
 | `--price-band` | Reject entries when the exchange price is this many % off the last close |
 | `--cooldown-losses`, `--cooldown-minutes` | Pause entries (60 minutes by default) after this many losing trades in a row |
 | `--close-on-halt` | Sell the open position when a limit halts the bot |
+
+A loss halt (daily loss, drawdown) stops new entries. A position that is open then stays under the strategy: its exit
+signal, stop and take-profits still sell, or all of it is sold at once with `--close-on-halt`.
+
+**Nothing at all is sent**, also no exit and no stop, in three cases:
+
+* the outcome of an earlier order is unknown: a second order could sell or buy twice, so you check the account first;
+* the kill switch is on (with `--close-on-halt` the position is sold first): you decide what happens to it;
+* the prices are broken (not a number), until they are valid again.
 
 **Kill switch**: `tradebot bot kill` (or the **Kill switch** button in the app's status bar) stops every running `bot run` at its
 next check; `tradebot bot resume` turns it off again, but a bot that already halted needs a restart. It is a file named

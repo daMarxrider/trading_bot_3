@@ -12,6 +12,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, OrderStatus
 
 log = logging.getLogger(__name__)
+FEE_TOLERANCE = 0.01  #: the account may hold this share less than was bought (fees taken in the asset)
 
 
 class OrderUnknown(RuntimeError):

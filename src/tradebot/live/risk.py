@@ -12,6 +12,9 @@ percent of ``capital`` (the bot's ``stake`` unless set), on realized plus open p
 * bad data: a profit that isn't a finite number (a NaN price) halts until the next finite one, without touching
   the peak or the day's starting point, so no limit is switched off by it.
 
+A loss halt (daily loss, drawdown) stops entries only: the strategy's exit, its stop and its take-profits still sell
+what is held (#470). The kill switch and bad data stop sales too, except that ``close_on_halt`` sells on the switch.
+
 The kill switch is a file, so the CLI, the GUI and a running bot in another process share it.
 Every trigger is logged and handed to ``on_trigger`` (the hook notifications plug into).
 """
@@ -115,6 +118,12 @@ class RiskEvent:
     message: str
     halts: bool = False  #: True when the bot stopped trading, False when one order was rejected
 
+    @property
+    def allows_exits(self) -> bool:
+        """A loss limit stops new entries; the strategy's exits and stops go on, or the limit would take the position
+        its only way out (#470). The kill switch stops everything, and bad prices are no reason to sell."""
+        return self.kind in ("daily_loss", "drawdown")
+
 
 class RiskGuard:
     def __init__(self, limits: RiskLimits, capital: float, on_trigger: Callable[[RiskEvent], None] | None = None,
@@ -182,10 +191,12 @@ class RiskGuard:
             if self.halted and self.halted.kind == "daily_loss":
                 self.halted = None  # a new day, a new allowance
         self.peak = max(self.peak, total)
+        if self.halted and self.halted.kind == "kill_switch":
+            return self.halted
+        if self._killed():  # also over a loss halt, which still lets exits through (#470)
+            return self._fire("kill_switch", "manual kill switch is on", True, now)
         if self.halted:
             return self.halted
-        if self._killed():
-            return self._fire("kill_switch", "manual kill switch is on", True, now)
         if lim.max_daily_loss and self._day_start_pnl - total >= lim.max_daily_loss:
             return self._fire("daily_loss", f"lost {self._day_start_pnl - total:.2f} today "
                               f"(limit {lim.max_daily_loss:g})", True, now)

@@ -60,7 +60,8 @@ The per-bot limits still apply; the `[limits]` table adds limits for the whole s
 * **max_total_exposure** rejects an entry when the value of all bots' open positions plus the new one would exceed it.
 * **max_open_positions** rejects an entry while that many bots already hold a position.
 * **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
-  midnight, realised plus open; with `close_on_halt` each bot sells its position at its next check. Only today counts:
+  midnight, realised plus open. Open positions still follow their strategy's exits; with `close_on_halt` each bot sells its
+  position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
