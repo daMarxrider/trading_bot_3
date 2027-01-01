@@ -122,6 +122,7 @@ def test_a_scale_out_books_the_whole_contracts_it_sold(kucoin):
     step(1.0)  # 5 contracts
     step(0.5)  # 2.5 of them
     assert kucoin.sent[-1] == (DOGE, "sell", 2) and bot.holding == pytest.approx(300.0)
+    assert step(0.5).action == "hold", "done; the half contract is not tried again"
     step(0.0)
     assert kucoin.held[DOGE] == 0 and bot.holding == 0
 
