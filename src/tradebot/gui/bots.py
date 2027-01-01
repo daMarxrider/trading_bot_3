@@ -4,7 +4,8 @@
 
 The app runs dry-run and paper bots itself, in one background scheduler (:class:`tradebot.live.BotManager`); it never
 starts a live bot (they run in a terminal with ``tradebot bots run --live``). Bots another process runs show up from
-their state files and can be stopped from here.
+their state files and can be stopped from here. The app's bots watch the prices between the closes as those in the
+terminal do (#475); the scheduler's thread opens the streams, so nothing here waits for one.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from tradebot.gui.common import DataFrameModel, Kpi, Panes, SymbolCompleter, Tab
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
-from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, load_bots, request_stop, save_bots
+from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, load_bots, price_stream, request_stop, save_bots
 
 AUTOSTART_KEY = "bots.autostart"
 MODE_LABELS = {"dry": "dry run", "paper": "paper", "live": "live"}
@@ -116,7 +117,8 @@ class BotsView(QWidget):
                  symbol_search=None, journal_factory=None, interval: int = 1000):
         super().__init__()
         self.themes, self.settings, self.path = themes, settings, path
-        self._factory = manager_factory or (lambda bots: BotManager(bots, journal_factory=journal_factory))
+        self._factory = manager_factory or (lambda bots: BotManager(bots, journal_factory=journal_factory,
+                                                                                   stream_factory=price_stream))
         self._load_error = None
         self.bots = self._load()
         self.manager: BotManager = self._factory(self.bots)

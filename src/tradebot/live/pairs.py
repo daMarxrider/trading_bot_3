@@ -61,9 +61,9 @@ from tradebot.analysis.reversion import check_filter, reversion
 from tradebot.backtest.pairs import next_side
 from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
-from tradebot.core.timeframes import candle_close, to_timedelta
+from tradebot.core.timeframes import candle_close
 from tradebot.journal import Journal
-from tradebot.live.candles import check_candles
+from tradebot.live.candles import check_candles, drop_forming
 from tradebot.live.lock import FileLock, Locked
 from tradebot.live.orders import FEE_TOLERANCE, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
@@ -513,9 +513,7 @@ class PairBot:
         for leg, df in zip(self.legs, (a, b)):
             check_candles(df, leg, self.timeframe)
         ca, cb = a["close"], b["close"]
-        step = to_timedelta(self.timeframe)
-        if len(ca) and ca.index[-1] + step > pd.Timestamp.now(tz="UTC"):
-            ca, cb = ca.iloc[:-1], cb.iloc[:-1]
+        ca, cb = (drop_forming(c, self.legs, self.timeframe) for c in (ca, cb))  # a stock's day ends at 00:00 UTC (#483)
         both = pd.concat([ca, cb], axis=1, join="inner").dropna()
         check_candles(both, self.legs, self.timeframe)  # the newest candle both legs have
         return both.iloc[:, 0], both.iloc[:, 1]

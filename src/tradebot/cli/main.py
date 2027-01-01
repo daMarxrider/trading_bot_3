@@ -1535,6 +1535,20 @@ def bot_run(
         console.print("stopped")
 
 
+def _price_stream(spec, broker, name: str = ""):
+    """A bot's price stream that prints what it is doing, None without one; ``name``: whose it is, where several run."""
+    from tradebot.live.manager import price_stream
+
+    what = f"price stream{name}"
+    try:
+        s = price_stream(spec, broker)
+    except Exception as exc:  # the bot runs without it
+        console.print(f"[yellow]no {what}: {escape(str(exc))}; acting at the closes only[/]")
+        return None
+    s.on_state(lambda state, note: console.print(f"[dim]{what}: {state}" + (f" ({escape(note)})" if note else "") + "[/]"))
+    return s
+
+
 def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None:
     """`bot run --live`: a bot set of one, so its position and an order on its way survive a restart (#480)."""
     from tradebot.journal import Journal
@@ -1548,21 +1562,10 @@ def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None
                       + (f" order {e.order.id} {e.order.status.value}" if e.order else "")
                       + (f" ({e.note})" if e.note else ""))
 
-    def prices(spec, broker):
-        from tradebot.data.stream import open_stream
-
-        try:
-            s = open_stream(spec.symbol, spec.timeframe, broker=broker)
-        except ValueError as exc:
-            console.print(f"[yellow]no price stream: {exc}; acting at the closes only[/]")
-            return None
-        s.on_state(lambda state, note: console.print(f"[dim]price stream: {state}" + (f" ({note})" if note else "") + "[/]"))
-        return s
-
     m = BotManager(BotSet([spec]), broker_factory=lambda *_: broker, allow_live=True, state_path=folder,
                    journal_factory=Journal if journal else None, on_event=show,
                    on_risk=lambda e: console.print(f"[red]risk guard {e.kind}:[/] {e.message}"),
-                   stream_factory=prices if stream and not once else None,
+                   stream_factory=_price_stream if stream and not once else None,
                    check_command=f"tradebot bot checked {spec.symbol} --broker {spec.broker}"
                                  + (" --sandbox" if spec.sandbox else ""))
     first = not m.state_path(spec.name).exists()
@@ -1801,8 +1804,11 @@ def bots_run(
     live: Annotated[bool, typer.Option(help="Let the bots with mode = live place real orders")] = False,
     once: Annotated[bool, typer.Option(help="Evaluate one candle per bot and exit")] = False,
     journal: Annotated[bool, typer.Option(help="Store every order in the trade journal")] = True,
+    stream: Annotated[bool, typer.Option(help="Watch the prices between closes over a websocket (polling as the "
+                                              "fallback): intrabar stops, take-profits and risk halts act at once")] = True,
 ):
-    """Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes.
+    """Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes. Stops,
+    take-profits and risk halts also act in between.
 
     Live bots are skipped unless --live. `bots stop NAME`, the app's Bots page or `bot kill` stop them."""
     from tradebot.journal import Journal
@@ -1824,7 +1830,9 @@ def bots_run(
                       f"price={e.price:.6g} → [bold]{e.action}[/] {e.amount:.6g}"
                       + (" [yellow](dry run)[/]" if e.dry_run else "") + (f" [{e.note}]" if e.note else ""))
 
-    m = BotManager(bots, allow_live=live, journal_factory=Journal if journal else None, on_event=show)
+    m = BotManager(bots, allow_live=live, journal_factory=Journal if journal else None, on_event=show,
+                   stream_factory=(lambda spec, broker: _price_stream(spec, broker, f" {spec.symbol} {spec.timeframe}"))
+                   if stream and not once else None)
     for spec in wanted:
         try:
             m.start(spec.name)
@@ -1837,7 +1845,7 @@ def bots_run(
         raise typer.Exit(1)
     console.print(f"shared limits: {bots.limits.describe()}")
     try:
-        m.run(max_ticks=1 if once else None)
+        m.run(max_ticks=1 if once else None, poll=0.2 if stream else 1.0)
     except KeyboardInterrupt:
         console.print("stopping")
     finally:

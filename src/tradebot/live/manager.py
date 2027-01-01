@@ -31,7 +31,7 @@ position. ``<name>.lock`` is locked while a process runs the bot, so no second o
 A ``<name>.stop`` file asks the process running the bot to stop it (``tradebot bots stop``).
 
 One scheduler thread steps all bots, each just after its candle closes, so bots that share a broker (the paper account)
-never trade at the same time.
+never trade at the same time. With a ``stream_factory`` it also hands them the prices in between (#475).
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.lock import FileLock, Locked
-from tradebot.live.orders import FEE_TOLERANCE
+from tradebot.live.orders import FEE_TOLERANCE, in_words
 from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
 from tradebot.live.state import write_json_atomic
 
@@ -529,6 +529,8 @@ class _Runner:
         self.lock: FileLock | None = None  #: held while ``bot`` runs, so no other process runs it
         self.ordered = False  #: the state was saved with an order on its way; its outcome has to follow
         self.ticks: queue.Queue | None = None  #: the prices of the bot's stream, not handled yet
+        self.streaming: tuple | None = None  #: which of the manager's streams it follows
+        self.watched = False  #: the scheduler has seen to its stream
         self.stopping = False  #: stopped in the middle of a step: the scheduler's thread finishes and saves it
 
     @property
@@ -588,8 +590,10 @@ class BotManager:
 
     ``broker_factory(name, sandbox)`` builds brokers (default :func:`tradebot.brokers.create_broker`); one instance
     per name is shared by the bots, so the paper account is loaded once. ``allow_live``: live-mode bots may start.
-    ``stream_factory(spec, broker)`` gives a bot a price stream (or None), so it also acts inside the candle; ``on_risk``
-    hears every risk trigger; ``check_command``: what the user runs after an order of unknown outcome.
+    ``stream_factory(spec, broker)`` gives a bot a price stream (or None), so it also acts inside the candle
+    (:func:`price_stream`). Bots on the same account, symbol and timeframe share one. The scheduler opens them and a
+    thread of their own closes them, as both may take seconds and the app starts and stops bots in its GUI thread.
+    ``on_risk`` hears every risk trigger; ``check_command``: what the user runs after an order of unknown outcome.
 
     ``tradebot bot run --live`` is a set of one bot with its own ``state_path`` (:func:`single_bot`, #480).
     """
@@ -606,6 +610,8 @@ class BotManager:
         self.clock, self.on_event = clock, on_event
         self._stream_factory, self.on_risk, self.check_command = stream_factory, on_risk, check_command
         self._brokers: dict = {}
+        self._streams: dict[tuple, list] = {}  # (account, symbol, timeframe) -> [stream, how many bots follow it]
+        self._closing: list[threading.Thread] = []  # streams on their way out
         self._lock = threading.RLock()
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
@@ -640,7 +646,7 @@ class BotManager:
             mixed = _currencies(found)
         except Exception as exc:  # not known is not the same as one currency
             log.exception("can't tell the currencies of the %s bots", GROUPS[group])
-            return f"the currencies of the {GROUPS[group]} bots can't be told ({exc})"
+            return f"the currencies of the {GROUPS[group]} bots can't be told ({in_words(exc)})"
         if len(mixed) > 1:
             listed = "; ".join(f"{currency} ({', '.join(names)})" for currency, names in mixed.items())
             return (f"the {GROUPS[group]} bots trade in different currencies ({listed}), which the shared limits "
@@ -852,10 +858,7 @@ class BotManager:
                 r.bot = None
                 self._guard(spec).leave(name, bot)
                 raise ValueError(f"{name}: its state can't be saved ({exc}), so it may not place live orders") from None
-            if self._stream_factory and (stream := self._stream_factory(spec, broker)) is not None:
-                bot.stream, r.ticks = stream, queue.Queue()
-                stream.on_tick(r.ticks.put)
-                stream.start()
+            r.watched = self._stream_factory is None
             log.info("bot %s started (%s %s %s, %s)", name, spec.symbol, spec.algorithm, spec.timeframe, spec.mode)
 
     def stop(self, name: str) -> None:
@@ -875,14 +878,63 @@ class BotManager:
         self._write_state(r, "stopped")
         bot, r.bot, r.stopping = r.bot, None, False
         self._unlock(r)
-        if r.ticks is not None:
-            bot.stream.off_tick(r.ticks.put)
-            bot.stream.stop()
-            r.ticks = None
+        self._unwatch(r, bot)
         self._guard(r.started).leave(r.started.name, bot)
         self._leaving = [o for o in self._leaving if o is not r]
         self._refresh()
         log.info("bot %s stopped", r.started.name)
+
+    # -- price streams -------------------------------------------------------------------------------------
+    def _watch(self, r: _Runner) -> None:
+        """Connect a bot that just started to its price stream. Without one it acts at the closes only."""
+        with self._lock:
+            bot, spec = r.bot, r.started
+            if not r.running:
+                return
+            r.watched = True
+            key = (*_account(spec), spec.symbol, spec.timeframe)
+            shared = self._streams.get(key)
+        new = None
+        if shared is None:
+            try:  # without the lock: this loads the exchange's websocket code
+                new = self._stream_factory(spec, bot.broker)
+            except Exception as exc:
+                log.warning("bot %s: no price stream (%s); it acts at the closes only", spec.name, exc)
+            if new is None:
+                return
+        with self._lock:
+            if r.bot is not bot or not r.running:  # stopped meanwhile
+                return
+            shared = self._streams.get(key)
+            if shared is None:
+                if new is None:  # the last bot on it stopped just now
+                    r.watched = False
+                    return
+                shared = self._streams[key] = [new, 0]
+            stream, r.ticks, r.streaming = shared[0], queue.Queue(), key
+            shared[1] += 1
+            bot.stream = stream
+            stream.on_tick(r.ticks.put)
+            if shared[1] == 1:
+                try:
+                    stream.start()
+                except Exception as exc:
+                    log.warning("bot %s: its price stream doesn't start (%s); it acts at the closes only", spec.name, exc)
+                    self._unwatch(r, bot)
+
+    def _unwatch(self, r: _Runner, bot: TradingBot) -> None:
+        """Take a bot off its stream; the last one closes it, without waiting for that."""
+        if r.streaming is None:
+            return
+        shared = self._streams[r.streaming]
+        shared[0].off_tick(r.ticks.put)
+        shared[1] -= 1
+        if not shared[1]:
+            del self._streams[r.streaming]
+            closer = threading.Thread(target=shared[0].stop, name=f"close stream {r.started.symbol}", daemon=True)
+            closer.start()
+            self._closing = [t for t in self._closing if t.is_alive()] + [closer]
+        bot.stream = r.ticks = r.streaming = None
 
     def start_all(self, enabled_only: bool = True) -> dict[str, str]:
         """Start every (enabled) bot; returns name -> why it didn't start."""
@@ -920,6 +972,8 @@ class BotManager:
                 continue
             if not r.running:
                 continue
+            if not r.watched:  # before the first step, which works out the exits inside the candle
+                self._watch(r)
             if now >= r.next_due:
                 ev = self._step(r)
                 if ev is not None:
@@ -969,7 +1023,7 @@ class BotManager:
                 r.error = ""
             except Exception as exc:
                 log.exception("bot %s step failed; retrying next candle", name)
-                r.error = f"{type(exc).__name__}: {exc}"
+                r.error = in_words(exc)  # saved and shown; the log has the whole text
                 notify.notify("error", f"Bot step failed: {name}", "See the log; retrying next candle.")
                 return None
             del bot.events[:-EVENTS_KEPT]  # the runner keeps the history
@@ -1041,6 +1095,7 @@ class BotManager:
     def shutdown(self, timeout: float = 5.0) -> None:
         """Stop the loop and every bot (their state is saved, so they resume next time)."""
         self._stop.set()
+        until = time.monotonic() + timeout
         self.stop_all()  # first, so that no bot begins an order while this waits
         if self._thread:
             self._thread.join(timeout)
@@ -1051,6 +1106,8 @@ class BotManager:
             log.critical("bot %s: an order was sent but its result is unknown; check the account", r.started.name)
         for r in self._all():
             self._write_state(r, "stopped")  # a step still loading data: it won't trade any more
+        for t in list(self._closing):
+            t.join(max(until - time.monotonic(), 0.0))
 
     def _ordering(self) -> list[_Runner]:
         return [r for r in self._all() if (b := r.bot) and b.ordering]
@@ -1192,7 +1249,7 @@ class BotManager:
                 try:
                     size = self._broker(saved["broker"], bool(saved.get("sandbox"))).contract_size(saved["symbol"])
                 except Exception as exc:
-                    self._contracts[name] = {**saved, "why": f"{type(exc).__name__}: {exc}"}
+                    self._contracts[name] = {**saved, "why": in_words(exc)}
                     continue
                 del self._contracts[name]
                 self._restore(name, {**saved, "day_pnl": _day_pnl(saved) * size, "pnl_unit": "coins"})
@@ -1362,6 +1419,14 @@ def single_bot(spec: BotSpec) -> tuple[BotSpec, Path]:
     symbol = spec.symbol if "/" in spec.symbol else spec.symbol.upper()  # a stock typed as aapl is the same position
     return (replace(spec, name=f"{_place_name(spec.broker, spec.sandbox)} {symbol}", symbol=symbol),
             os_config_dir() / "bot_run")
+
+
+def price_stream(spec: BotSpec, broker):
+    """The usual ``stream_factory``: the websocket that fits the bot, and polling when there is none. Raises ValueError
+    when there is neither."""
+    from tradebot.data.stream import open_stream
+
+    return open_stream(spec.symbol, spec.timeframe, broker=broker)
 
 
 def _default_broker(name: str, sandbox: bool = False):

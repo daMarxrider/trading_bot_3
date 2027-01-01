@@ -84,6 +84,10 @@ Use the same command after you sold the bot's coins by hand or its futures posit
 
 `bot run --live` and a live bot of a [bot set](bots.md) don't know of each other: don't let both trade the same coin.
 
+A daily candle closes at 00:00 UTC, for stocks too: the exchanges in America and Europe have closed by then, so the bot
+acts on the day that just ended, a few hours after the closing bell. During the trading day it still goes by the day
+before.
+
 Between two closes the bot watches the price over a websocket (polling when there is none; `--no-stream` turns it
 off). With a combo that fills intrabar (`--fills intrabar`) it sells as soon as the candle reaches a stop or a
 take-profit, as the backtest does, instead of at the close; risk limits are checked on every price too, so
@@ -156,8 +160,8 @@ to the `risk` notification channel.
 
 ## Notifications
 
-Bot trades (`trade`), failed bot steps (`error`), risk-guard stops (`risk`) and scanner hits (`scanner`, with
-`tradebot scan --notify`) can be pushed to Telegram, a Discord webhook, a generic JSON webhook, email or the desktop
+Bot trades (`trade`), failed bot steps and sales that don't go through (`error`), risk-guard stops (`risk`) and scanner
+hits (`scanner`, with `tradebot scan --notify`) can be pushed to Telegram, a Discord webhook, a generic JSON webhook, email or the desktop
 (`notify-send` on Linux, `osascript` on macOS, else the app's tray). Configure them under
 [Settings](settings.md#notifications) or by hand, one table per channel; `events` filters the kinds (default: all), and
 `enabled = false` mutes a channel:
