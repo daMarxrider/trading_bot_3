@@ -15,10 +15,10 @@ elsewhere). `tradebot bots add`, `tradebot bots limits` and the app's **Bots** p
 hand (the app rewrites it whole, so comments in it are not kept).
 
 ```toml
-[limits]                      # shared by all bots of one process; missing or 0: off
+[limits]                      # shared by the bots of one mode in one process; missing or 0: off
 max_total_exposure = 1500     # all open positions together, after an entry (quote currency)
 max_open_positions = 3        # bots holding a position at the same time
-max_daily_loss = 80           # realised + open loss of all bots in one UTC day: every bot halts until tomorrow
+max_daily_loss = 80           # realised + open loss of them all in one UTC day: they halt until tomorrow
 close_on_halt = false         # also sell the open positions when that daily limit halts them
 
 [[bots]]
@@ -55,11 +55,14 @@ starting the second one fails with a message. Dry-run bots don't share anything 
 
 ## Shared limits
 
-The per-bot limits still apply; the `[limits]` table adds limits for the whole set:
+The per-bot limits still apply; the `[limits]` table adds limits for all bots together. **Each mode is measured by
+itself**: live bots among live bots, paper among paper, dry-run among dry-run, and live bots on a testnet (`sandbox`)
+among themselves. So made-up profits never hide a real loss, and a loss on paper never halts a live bot. Each mode gets
+the full limits. A bot that changes its mode leaves the day's result in the old one.
 
-* **max_total_exposure** rejects an entry when the value of all bots' open positions plus the new one would exceed it.
+* **max_total_exposure** rejects an entry when the value of these bots' open positions plus the new one would exceed it.
 * **max_open_positions** rejects an entry while that many bots already hold a position.
-* **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
+* **max_daily_loss** halts the bots of a mode for the rest of the UTC day once all of them together have lost that much since
   midnight, realised plus open. Open positions still follow their strategy's exits; with `close_on_halt` each bot sells its
   position at its next check. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,

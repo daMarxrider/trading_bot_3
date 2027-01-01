@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 daMarxrider
+"""The limits bots share, and the state files they are read from (#471, #472, #474, #482, #484, #492). Fake brokers only."""
+
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec
+
+from .test_bot_manager import DAY, NOON, Account, algos, config_dir  # noqa: F401 (fixtures)
+
+
+class Fund:
+    """A bot set over one fake exchange, with a clock. ``step(name, target, price)``: the next candle of one bot."""
+
+    def __init__(self, folder, algos):  # noqa: F811
+        self.folder, self.algos, self.now, self.broker = folder, algos, [NOON], Account({})
+
+    def open(self, *bots, **limits):
+        for b in bots:
+            self.broker.price.setdefault(b.symbol, 100.0)
+        self.m = BotManager(BotSet(list(bots), AccountLimits(**limits)), broker_factory=lambda *_: self.broker,
+                            allow_live=True, state_path=self.folder, clock=lambda: self.now[0])
+        return self.m
+
+    def step(self, name, target=1.0, price=None):
+        r = self.m._runners[name]
+        if price is not None:
+            self.broker.price[r.started.symbol] = price
+        self.algos[name].next = target
+        return self.m._step(r)
+
+    def save(self, name, **state):
+        self.folder.mkdir(exist_ok=True)
+        today = datetime.fromtimestamp(self.now[0], timezone.utc).date().isoformat()
+        data = {"name": name, "symbol": f"{name.upper()}/USDT", "mode": "live", "broker": "binance", "sandbox": False,
+                "state": "stopped", "pid": 1, "day": today, "position": 0, "unit": "coins", **state}
+        (self.folder / f"{name}.json").write_text(json.dumps(data))
+
+    def saved(self, name):
+        return json.loads((self.folder / f"{name}.json").read_text())
+
+
+@pytest.fixture
+def fund(tmp_path, algos):  # noqa: F811
+    return Fund(tmp_path / "state", algos)
+
+
+def bot(name, mode="live", symbol=None, **kw):
+    return BotSpec(name, symbol or f"{name.upper()}/USDT", "x", mode=mode, timeframe="1d", **kw)
+
+
+# -- each mode by itself (#471) ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("other", [{"mode": "dry"}, {"mode": "live", "sandbox": True}], ids=["dry", "testnet"])
+def test_made_up_profits_do_not_hide_a_live_loss(fund, other):
+    fund.open(bot("a"), bot("b", **other), max_daily_loss=50, close_on_halt=True)
+    fund.m.start_all()
+    fund.step("a")
+    fund.step("b")
+    fund.step("b", price=130.0)  # 30 made on paper
+    ev = fund.step("a", price=40.0)
+    assert (ev.action, ev.note) == ("sell", "halted: all live bots lost 60.00 today (shared limit 50)")
+    assert fund.step("b").note == "" and fund.m._runners["b"].bot.holding > 0, "the other mode lost nothing and goes on"
+    assert {r.name: r.state for r in fund.m.snapshot()} == {"a": "halted", "b": "running"}
+    assert fund.m.summary()["halted"] == "all live bots lost 60.00 today (shared limit 50)"
+
+
+def test_a_loss_on_paper_does_not_sell_a_live_position(fund):
+    fund.open(bot("a"), bot("b", "dry"), max_daily_loss=50, close_on_halt=True)
+    fund.m.start_all()
+    fund.step("a")
+    fund.step("b")
+    assert fund.step("b", price=40.0).action == "sell"
+    assert fund.step("a").action == "hold" and fund.m._runners["a"].bot.holding == 1.0
+
+
+def test_positions_count_among_the_bots_of_their_mode(fund):
+    fund.open(bot("a"), bot("b", "dry"), bot("c", "dry"), max_open_positions=1, max_total_exposure=150)
+    fund.m.start_all()
+    assert [fund.step(n).action for n in "bac"] == ["buy", "buy", "hold"]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_result_stays_in_the_mode_it_was_made_in(fund, restart):
+    """The bot ``a`` loses 40 live, then goes on as a dry run, which makes 30."""
+    limits = {"max_daily_loss": 50}
+    fund.open(bot("a"), bot("b"), **limits)
+    fund.m.start("a")
+    fund.step("a")
+    fund.step("a", 0.0, price=60.0)
+    fund.m.stop("a")
+    dry = [bot("a", "dry"), bot("b")]
+    fund.m.reload(BotSet(dry, AccountLimits(**limits)))
+    fund.m.start("a")
+    fund.step("a")
+    fund.step("a", price=78.0)
+    if restart:
+        fund.m.shutdown()
+        fund.open(*dry, **limits)
+        fund.m.start("a")
+    assert fund.step("a").note == "", "a dry run did not lose the 40"
+    fund.m.start("b")
+    fund.step("b")
+    assert fund.step("b", price=89.0).note == "halted: all live bots lost 51.00 today (shared limit 50)"
+
+
+def test_yesterdays_results_of_another_mode_are_forgotten(fund):
+    fund.open(bot("a"), bot("b"), max_daily_loss=50)
+    fund.save("a", mode="dry", day_pnl=0, day_others={"live": -45}, day="2020-01-01")
+    fund.open(bot("a", "dry"), bot("b"), max_daily_loss=50)
+    fund.m.start("b")
+    fund.step("b")
+    assert fund.step("b", price=90.0).note == ""

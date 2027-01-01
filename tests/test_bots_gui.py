@@ -192,7 +192,7 @@ def test_shared_limits_are_saved(view, tmp_path):
     view.l_close.setChecked(True)
     assert view.save_limits()
     lim = load_bots(tmp_path / "bots.toml").limits
-    assert lim == AccountLimits(300, 0, 40, True) and view.manager.guard.limits == lim
+    assert lim == AccountLimits(300, 0, 40, True) and all(g.limits == lim for g in view.manager.guards.values())
     assert "exposure ≤ 300" in view.kpis["limits"].value.text()
 
 
