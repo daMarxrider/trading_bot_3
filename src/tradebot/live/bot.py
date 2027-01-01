@@ -42,7 +42,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.orders import refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ class TradingBot:
     last_price: float = 0.0  #: the last closed candle's close
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
     pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
-    before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it
+    before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it, or raise and it isn't sent
     fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
     poll_seconds: float = 1.0
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
@@ -155,13 +155,17 @@ class TradingBot:
         what = f"{side.value} {event.amount:.8g} {self.symbol}"
         self.pending = f"{what} was sent at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC and may have gone through"
         if self.before_order:
-            self.before_order()
+            try:
+                self.before_order()
+            except Exception:  # not written down, so not sent (#481)
+                self.pending = ""
+                raise
         try:
             order = self.broker.place_order(self.symbol, side, event.amount)
         except Exception as exc:
-            if ambiguous(exc):
+            if not refused(exc, self.broker):
                 return self._unknown(event, exc)
-            self.pending = ""  # refused: nothing was placed
+            self.pending = ""  # nothing was placed
             raise
         try:
             event.order, filled = settle(self.broker, order, event.amount, self.fill_timeout, self.poll_seconds)

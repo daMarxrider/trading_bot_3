@@ -37,7 +37,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -54,8 +53,9 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.orders import refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
+from tradebot.live.state import write_json_atomic
 
 log = logging.getLogger(__name__)
 STATE_VERSION = 1
@@ -83,21 +83,6 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def write_json_atomic(path: Path, data: dict) -> None:
-    """Temp file in the same folder, fsync, then rename: a crash leaves the old file or the new one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=1)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def read_pair_state(path: Path | str) -> dict | None:
@@ -288,7 +273,7 @@ class PairBot:
         try:
             order = self.broker.place_order(symbol, side, amount)
         except Exception as exc:
-            if ambiguous(exc):
+            if not refused(exc, self.broker):
                 raise self._halt(pending, f"{side.value} {amount:.8g} {symbol} failed with {exc!r}; "
                                           "the order may have gone through") from exc
             rec["filled"], rec["error"] = 0.0, str(exc)

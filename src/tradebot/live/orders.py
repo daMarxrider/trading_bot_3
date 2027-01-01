@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import time
 
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import BaseBroker, ReadOnlyBrokerError
 from tradebot.core.models import Order, OrderStatus
 
 log = logging.getLogger(__name__)
@@ -18,16 +18,32 @@ class OrderUnknown(RuntimeError):
     """Nobody can tell how much of an order filled: no guessing with real money."""
 
 
+def refused(exc: BaseException, broker: BaseBroker | None = None) -> bool:
+    """Whether a failure to place an order means for certain that nothing was placed: the exchange said why it
+    refused it, or the broker never sends any. Every other failure leaves the outcome open (#464), also one nobody
+    has seen before, such as an answer that can't be read."""
+    if isinstance(exc, ReadOnlyBrokerError) or getattr(broker, "simulated", False):
+        return True
+    try:
+        import ccxt
+    except ImportError:
+        return False
+    if isinstance(exc, (ccxt.DuplicateOrderId, ccxt.OrderNotFound, ccxt.OrderNotCached)):  # there is an order
+        return False
+    # not their parent ExchangeError: ccxt also raises that for answers it doesn't know
+    return isinstance(exc, (ccxt.InsufficientFunds, ccxt.InvalidOrder, ccxt.BadRequest, ccxt.ArgumentsRequired,
+                            ccxt.AuthenticationError, ccxt.OperationRejected, ccxt.NotSupported))
+
+
 def ambiguous(exc: BaseException) -> bool:
-    """A failure after which the order may still have reached the exchange (timeouts, lost connections)."""
+    """A failure that may pass (a timeout, a lost connection, an exchange in trouble): a lookup is asked again."""
     if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
     try:
         import ccxt
     except ImportError:
         return False
-    # BadResponse: also Binance's -1006 and -1007, "execution status unknown"
-    return isinstance(exc, (ccxt.NetworkError, ccxt.BadResponse))
+    return isinstance(exc, ccxt.OperationFailed)  # NetworkError, BadResponse and Binance's -1001 and -1006
 
 
 def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 30.0, poll: float = 1.0

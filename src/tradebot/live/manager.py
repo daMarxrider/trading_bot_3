@@ -56,6 +56,7 @@ from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.risk import RiskLimits, check_limit, check_stake, check_tradable
+from tradebot.live.state import write_json_atomic
 
 log = logging.getLogger(__name__)
 
@@ -561,7 +562,7 @@ class BotManager:
                             and o.started.symbol.split("/")[0] == spec.symbol.split("/")[0]:
                         raise ValueError(f"{name} and {o.started.name} would trade {spec.symbol.split('/')[0]} on the "
                                          f"same {spec.broker_name} account; run one of them")
-            saved = self._read_state(name)
+            saved = self._load_state(name, spec)
             same = _same_account(saved, spec) if saved else False
             held = float(saved.get("position") or 0) if saved else 0.0
             if same is None and held > 0:  # neither sell coins that may not be the bot's, nor buy them a second time
@@ -603,14 +604,19 @@ class BotManager:
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      float(saved.get("open_pnl") or 0) - _day_pnl(saved))
-            bot.before_order = lambda: self._write_state(r)  # a crash from here on is seen at the next start
+            bot.before_order = lambda: self._write_state(r, must=True)  # a crash from here on is seen at the next start
             self.guard.join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
             try:  # an old stop request; like the state file, a broken state folder must not keep the bot from running
                 self.stop_request_path(name).unlink(missing_ok=True)
             except OSError as exc:
                 log.warning("could not clear the stop request of bot %s: %s", name, exc)
-            self._write_state(r)
+            try:
+                self._write_state(r, must=spec.mode == "live")
+            except OSError as exc:  # its orders could not be written down either (#481)
+                r.bot = None
+                self.guard.leave(name, bot)
+                raise ValueError(f"{name}: its state can't be saved ({exc}), so it may not place live orders") from None
             log.info("bot %s started (%s %s %s, %s)", name, spec.symbol, spec.algorithm, spec.timeframe, spec.mode)
 
     def stop(self, name: str) -> None:
@@ -788,6 +794,30 @@ class BotManager:
         except (OSError, ValueError):
             return None
 
+    def _load_state(self, name: str, spec: BotSpec) -> dict | None:
+        """The state ``name`` resumes, None without a file. A damaged one is no empty one (#467): a live bot doesn't
+        start on it, as it may hold a position; a dry or paper bot starts over."""
+        path = self.state_path(name)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+            for key in ("position", "fraction", "entry", "realized"):
+                if not math.isfinite(float(data.get(key) or 0)):
+                    raise ValueError(f"{key} is not a number")
+            if spec.mode == "live" and data.get("mode") == "live" and data.get("position") is None:
+                raise ValueError("it doesn't say what the bot holds")
+            return data
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, TypeError) as exc:
+            if spec.mode == "live":
+                raise ValueError(
+                    f"the saved state of {name} can't be read ({exc}), so nobody knows what it holds. Check the account "
+                    f"on {_place_name(*_account(spec))}, then repair {path}, or delete it if the bot holds nothing") from None
+            log.warning("bot %s: its saved state %s can't be read (%s); it starts without a position", name, path, exc)
+            return None
+
     def checked(self, name: str, position: float, entry: float | None = None) -> None:
         """The user looked up an order whose outcome the bot didn't know: it holds ``position`` now (#425)."""
         if not (math.isfinite(position) and position >= 0):
@@ -806,7 +836,7 @@ class BotManager:
                 raise ValueError("say at what price it was bought with --entry")
             saved.update(position=position, entry=entry if position else 0.0, pending="", open_pnl=0.0,
                          fraction=(float(saved.get("fraction") or 0) or 1.0) if position else 0.0)
-            _write_json(self.state_path(name), saved)
+            write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
 
     def elsewhere(self, name: str) -> dict | None:
@@ -827,12 +857,13 @@ class BotManager:
         return {s["name"]: _day_pnl(s) for s in states if s.get("name") and self._is_today(s)
                 and not self._runs_elsewhere(s)}
 
-    def _write_state(self, r: _Runner, state: str | None = None) -> None:
+    def _write_state(self, r: _Runner, state: str | None = None, must: bool = False) -> None:
+        """``must``: raise the OSError when it can't be saved, instead of only logging it."""
         with self._lock:  # a heartbeat must not overwrite what a stop in another thread just saved
             if r.bot is not None:
-                self._write_state_locked(r, r.bot, state)
+                self._write_state_locked(r, r.bot, state, must)
 
-    def _write_state_locked(self, r: _Runner, bot: TradingBot, state: str | None) -> None:
+    def _write_state_locked(self, r: _Runner, bot: TradingBot, state: str | None, must: bool) -> None:
         r.last_beat = self.clock()
         realized, open_ = pnl(bot)
         broker, sandbox = _account(r.started)
@@ -843,9 +874,10 @@ class BotManager:
                 "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
                 "open_pnl": open_, "pending": bot.pending, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
-            self.state_dir.mkdir(parents=True, exist_ok=True)
-            _write_json(self.state_path(r.started.name), data)
+            write_json_atomic(self.state_path(r.started.name), data)
         except OSError as exc:
+            if must:
+                raise
             log.warning("could not save the state of bot %s: %s", r.started.name, exc)
 
     def _state(self, r: _Runner) -> str:
@@ -890,12 +922,6 @@ class BotManager:
         return {"running": len(live), "bots": len(rows), "positions": sum(1 for r in live if r.position > 0),
                 "exposure": sum(r.exposure for r in live), "pnl": sum(r.pnl for r in live),
                 "halted": self.guard.halted, "limits": self.bots.limits.describe()}
-
-
-def _write_json(path: Path, data: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    tmp.replace(path)
 
 
 def _place_name(broker: str, sandbox) -> str:

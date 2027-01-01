@@ -122,8 +122,12 @@ not start: the message says which two fields to add to the file (the bot bought 
 Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
 order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 
-A live bot waits until its order has filled and books what was really filled. When the connection breaks while an order is
-on its way, nobody knows whether it was placed. The bot then halts instead of ordering again, and after a crash in that
+Each live order is written to that file before it is sent. If the file can't be written (a full disk), the order isn't
+sent, a sale included, and the bot reports an error. If the file is damaged, a live bot refuses to start: check the
+account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots start over instead.
+
+A live bot waits until its order has filled and books what was really filled. Unless the exchange clearly refused an
+order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of ordering again, and after a crash in that
 moment it refuses to start. Look at the account, stop the bot and tell it what it holds, then start it again:
 
 ```bash
