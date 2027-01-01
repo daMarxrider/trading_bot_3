@@ -198,13 +198,14 @@ class TradingBot:
             event.action, event.amount = "hold", 0.0
             event.note = f"nothing sold: all {self.base_asset} on the account is locked in other orders"
             return
+        limited = event.amount < share * (1 - FEE_TOLERANCE)  # part of the coins is locked in other orders
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):
             return
         fill = (event.order.price if event.order else None) or event.price
         unfilled = event.order and event.amount < event.order.amount * (1 - 1e-6)
-        if unfilled or event.amount < share * (1 - FEE_TOLERANCE):
+        if unfilled or limited:
             left = self.holding - event.amount  # partly filled, or partly locked (#473): the next step sells the rest
             self.holding, self.fraction = left, fraction * left / self.holding
         elif target <= 1e-9:
