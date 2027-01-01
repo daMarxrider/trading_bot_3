@@ -324,10 +324,12 @@ class TradingBot:
         self._sell(event, target)
         return self._sold(event, f"take-profit {max(level for level, _ in hit):.6g} reached inside the candle")
 
-    def _sold(self, event: BotEvent, reason: str) -> BotEvent:
+    def _sold(self, event: BotEvent, reason: str) -> BotEvent | None:
         """The end of a sale inside the candle; with coins left (part or nothing filled) the exits stay on."""
         if event.action != "sell":
             event.note = f"{event.note} ({reason})"
+            if self.events and self.events[-1].note == event.note:  # said already; a stream asks many times a minute
+                return None
         else:
             event.note = f"{reason}, {event.note}" if event.note else reason
         if self.holding <= 0:

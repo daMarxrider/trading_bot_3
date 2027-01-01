@@ -140,3 +140,12 @@ def test_a_fee_taken_in_the_coin_does_not_leave_a_rest(desk):
     broker.held["ETH"] = 0.999
     step(0.0, 100.0)
     assert broker.sales == [0.999] and (bot.holding, bot.fraction) == (0.0, 0.0)
+
+
+def test_a_stop_on_locked_coins_is_reported_once_and_sells_when_they_are_free(desk):
+    bot, broker, step = desk()
+    bot.levels, broker.locked = {"stop": 95.0, "take_profits": []}, 1.0
+    assert "locked in other orders" in bot.on_price(90.0).note
+    assert bot.on_price(90.0) is None and broker.sales == []
+    broker.locked = 0.0
+    assert bot.on_price(90.0).action == "sell" and broker.sales == [1.0]
