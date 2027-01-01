@@ -61,7 +61,7 @@ The per-bot limits still apply; the `[limits]` table adds limits for the whole s
 * **max_open_positions** rejects an entry while that many bots already hold a position.
 * **max_daily_loss** halts every bot for the rest of the UTC day once all of them together have lost that much since
   midnight, realised plus open. Open positions still follow their strategy's exits; with `close_on_halt` each bot sells its
-  position at its next check. Only today counts:
+  position at its next price or, without streaming, at its next close. Only today counts:
   a bot that starts doesn't bring its older profit or loss, one that stops leaves its result of the day in the total,
   and restarting the app or `bots run` keeps what was lost today.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
@@ -86,6 +86,12 @@ tradebot bots remove btc-swing
 
 `bots run` evaluates every bot right away and then just after each of its candles closes; one scheduler steps all bots
 in turn. Bots with `mode = "live"` are skipped unless you pass `--live`.
+
+Between the closes the bots watch the price, as `bot run` does ([Streaming prices](streaming.md)): a combo with
+`fills = "intrabar"` sells when the candle reaches its stop or take-profit, and the loss limits are checked on every
+price, the shared one too. Entries still wait for the close. Bots on the same broker, symbol and timeframe share one
+connection. When the websocket fails the bot polls the prices every few seconds, and without any source of prices it
+acts at the closes only; it never stops for that. `--no-stream` turns the watching off, and `--once` does without it.
 
 Daily candles close at 00:00 UTC, for stocks too: by then the exchanges in America and Europe have closed (half days
 included), and the bot acts on the day that just ended. A day in Asia or Australia ends earlier in UTC, so a bot there
@@ -166,6 +172,8 @@ overwrite it. Use another name for that bot, or close the position and run `chec
   stops it, start it again afterwards. Combo rules, members and sizing are kept as they are in the file.
 * **Shared limits** sets the `[limits]` table, and **Start the enabled bots when the app opens** starts the set with the
   app.
+
+The app's bots watch the prices between the closes too, so they trade as the same set does in the terminal.
 
 The app runs **dry-run and paper bots only**: neither sends a real order, and the status bar chip says so
 (`DRY-RUN BOTS · NO REAL ORDERS`, `PAPER BOTS · NO REAL ORDERS`). Live bots run in a terminal with

@@ -89,7 +89,7 @@ class TradingBot:
     #: value)`` a rejection or None, ``close_on_halt`` sells the position on a shared halt; see :mod:`tradebot.live.manager`
     account: object | None = None
     realized: float = 0.0  #: profit of the closed trades since start (quote currency, before fees)
-    last_price: float = 0.0  #: the last closed candle's close
+    last_price: float = 0.0  #: the last closed candle's close, or a newer price of the stream while it holds a position
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
     pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
     pending_target: float = 0.0  #: the :attr:`fraction` the bot has once the pending order has filled
@@ -351,6 +351,7 @@ class TradingBot:
         low = price if low is None else min(low, price)
         high = price if high is None else max(high, price)
         event = BotEvent(datetime.now(timezone.utc), self.symbol, self.fraction, "hold", price, dry_run=self.dry_run)
+        self.last_price = price  # the shared limits see what the bots are worth now (#475)
         halt = None
         if self.guard:
             halted = self.guard.check(self.holding * (price - self.entry_price))
@@ -358,6 +359,10 @@ class TradingBot:
                 if not self.risk.close_on_halt or halted.kind == "bad_data":
                     return None
                 halt = halted.message
+        if halt is None and self.account is not None and (shared := self.account.check(self)):
+            # as in :meth:`step`: only the daily loss sells. Bad prices of another bot don't hold up this one's exits
+            if getattr(self.account, "close_on_halt", False) and getattr(self.account, "halted", shared) == shared:
+                halt = shared
         if halt and self._may_try("halt"):
             return self._exit(event, "halt", f"halted inside the candle: {halt}")
         lv = self.levels

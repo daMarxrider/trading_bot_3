@@ -160,8 +160,8 @@ to the `risk` notification channel.
 
 ## Notifications
 
-Bot trades (`trade`), failed bot steps (`error`), risk-guard stops (`risk`) and scanner hits (`scanner`, with
-`tradebot scan --notify`) can be pushed to Telegram, a Discord webhook, a generic JSON webhook, email or the desktop
+Bot trades (`trade`), failed bot steps and sales that don't go through (`error`), risk-guard stops (`risk`) and scanner
+hits (`scanner`, with `tradebot scan --notify`) can be pushed to Telegram, a Discord webhook, a generic JSON webhook, email or the desktop
 (`notify-send` on Linux, `osascript` on macOS, else the app's tray). Configure them under
 [Settings](settings.md#notifications) or by hand, one table per channel; `events` filters the kinds (default: all), and
 `enabled = false` mutes a channel:

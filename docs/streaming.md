@@ -1,7 +1,8 @@
 # Streaming prices
 
 Candles come from REST requests: the chart fetches them on **Load**, the bot once per candle close. Streaming adds
-the prices in between, for the chart's **Live** button and for the live bot (`tradebot bot run`).
+the prices in between, for the chart's **Live** button and for the bots (`tradebot bot run`, `tradebot bots run` and the
+app's [Bots page](bots.md)).
 
 ## Where the prices come from
 
@@ -19,7 +20,8 @@ newest candles every 5 seconds, straight from the source and past the cache.
 A dropped connection is reopened after 1 second, then 2, 4 and so on (at most 30 seconds). After three failed
 attempts in a row the stream polls instead and tries the websocket again five minutes later. A connection that
 delivered prices before it dropped starts the count over. The chart's Live button shows a warning icon while it
-polls or reconnects; `bot run` prints every change (`price stream: polling (websocket failed: ...)`).
+polls or reconnects; `bot run` and `bots run` print every change (`price stream: polling (websocket failed: ...)`).
+Several bots of a set on the same broker, symbol and timeframe share one connection.
 
 ## The bot inside the candle
 
@@ -31,7 +33,8 @@ candle is sold at that candle's close. With streaming (the default; `--no-stream
   from the candles so far (entry price, highest close for trailing stops, ATR). Take-profits that scale out sell
   their share; the rest of the position keeps its stop.
 * **Risk limits** (daily loss, drawdown, the kill switch) are checked on every price with the open profit at that
-  price; with `--close-on-halt` a halt sells at once.
+  price; with `--close-on-halt` a halt sells at once. The shared daily limit of a [bot set](bots.md#shared-limits) works
+  the same way.
 * **Entries**, the exit rule and `max_hold` still act at the close, as in the backtest. A limit entry (`limit_pct`,
   `limit_atr`) is bought at the close of the candle it would have filled on.
 
