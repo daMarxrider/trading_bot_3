@@ -82,6 +82,11 @@ On start the saved pair is also checked against the broker's positions where the
 first leg shrinks the second to keep the hedge; a partly filled close is finished at the next candle. Anything whose
 outcome the bot can't know (a timeout placing an order, a failed undo) halts the bot with the pending trade kept.
 
+**One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
+ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and
+`--forget` while the bot runs: stop it first. `pair-state` without them only reads and always works. A dry run saves
+nothing and needs no lock.
+
 **Kill switch.** The pair bot reads the [kill switch](live-trading.md#risk-guards-and-the-kill-switch) before each step, as
 `bot run` does: it opens no pair and leaves an open one as it is, both legs, until you switch it off and restart the bot.
 A trade that already began is finished, including the rest of a partly filled close, so no leg is left alone.

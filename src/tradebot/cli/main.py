@@ -1987,7 +1987,8 @@ def bot_pair_run(
 
     The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it
     can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart;
-    a trade that didn't finish makes the next start refuse until the account has been checked."""
+    a trade that didn't finish makes the next start refuse until the account has been checked. A second --live
+    process on the same pair is refused."""
     from tradebot.journal import Journal
     from tradebot.live import PairBot, PairStateError, pair_state_path
 
@@ -2036,6 +2037,7 @@ def bot_pair_run(
 
 @bot_app.command("pair-state")
 def bot_pair_state(
+    ctx: typer.Context,
     leg_a: Annotated[str, typer.Argument(help="First leg, as given to pair-run")],
     leg_b: Annotated[str, typer.Argument(help="Second leg")],
     broker: Broker = "binance",
@@ -2044,13 +2046,16 @@ def bot_pair_state(
     forget: Annotated[bool, typer.Option(help="Mark the pair flat (you closed both legs at the broker)")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask")] = False,
 ):
-    """Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122)."""
+    """Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122).
+
+    Both are refused while a pair bot runs on the pair: stop it first."""
     from datetime import datetime, timezone
 
     from tradebot.live.pairs import (
         STATE_VERSION,
         PairStateError,
         describe_pending,
+        lock_pair,
         pair_state_path,
         read_pair_state,
         write_json_atomic,
@@ -2060,6 +2065,13 @@ def bot_pair_state(
         raise typer.BadParameter("use --keep or --forget, not both")
     where = f"{broker}{' testnet' if sandbox else ''}"
     path = pair_state_path(broker, (leg_a, leg_b), sandbox)
+    if keep or forget:
+        try:  # before the state is read: a running bot would overwrite the change, or trade on what it replaced (#469)
+            lock = lock_pair(path)
+        except PairStateError as e:
+            console.print(f"[bold red]not changed:[/] {e}")
+            raise typer.Exit(1) from None
+        ctx.call_on_close(lock.release)
     try:
         s = read_pair_state(path)
     except PairStateError as e:

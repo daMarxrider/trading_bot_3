@@ -16,7 +16,7 @@ the bot writes the pair (side, amount in each leg) to a JSON file, atomically, a
 Every trade is written ahead: the file records the trade as *pending* before the first order and after each
 fill, and only a finished trade clears it. A restart that finds a pending trade (a crash mid-trade, or an undo
 that failed) refuses to trade until someone has looked at the account and run ``tradebot bot pair-state``
-with ``--keep`` or ``--forget``. On start the saved pair is also checked against the broker's positions
+with ``--keep`` or ``--forget``. One process per state file (#469): :func:`lock_pair`. On start the saved pair is also checked against the broker's positions
 (:meth:`~tradebot.brokers.base.BaseBroker.leg_position`) where the broker can report them.
 
 Fills: an order still open is polled (``get_order``) for ``fill_timeout`` seconds, then the rest is cancelled
@@ -54,6 +54,7 @@ from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
 from tradebot.live.candles import check_candles
+from tradebot.live.lock import FileLock, Locked
 from tradebot.live.orders import FEE_TOLERANCE, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
 from tradebot.live.state import write_json_atomic
@@ -79,6 +80,19 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
 
     folder = os.environ.get("TRADEBOT_PAIR_STATE_DIR")
     return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") /f"{safe(broker)}{'-testnet' if sandbox else ''}_{safe(legs[0])}_{safe(legs[1])}.json"
+
+
+def lock_pair(path: Path | str) -> FileLock:
+    """The right to use the state file ``path``, for this process alone (#469): two bots on one pair would both open it.
+    The lock is a file of its own next to the state, because every write replaces the state file."""
+    path = Path(path)
+    try:
+        return FileLock(path.with_name(path.name + ".lock"))
+    except Locked:
+        raise PairStateError(f"another process is using this pair ({path}): a running pair bot, or `tradebot bot pair-state` "
+                             "waiting for an answer. Stop it first") from None
+    except OSError as exc:
+        raise PairStateError(f"can't make sure that no other process uses this pair ({path}): {exc}") from exc
 
 
 def _now() -> str:
@@ -176,7 +190,12 @@ class PairBot:
             if self.dry_run:
                 raise ValueError("the pair state is only kept for live trading")
             self.state_path = Path(self.state_path)
-            self._resume()
+            self.lock = lock_pair(self.state_path)  # before the state is read, until the process ends
+            try:
+                self._resume()
+            except BaseException:
+                self.lock.release()
+                raise
 
     def _risk_trigger(self, e: RiskEvent) -> None:
         notify.notify("risk", f"Risk guard: {self.name} {e.kind}", e.message)
