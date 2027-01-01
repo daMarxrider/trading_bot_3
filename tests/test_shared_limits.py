@@ -360,3 +360,27 @@ def test_an_older_result_nobody_can_convert_is_not_ignored(fund):
     fund.m.start("b")  # measured by itself
     fund.now[0] += DAY
     fund.m.start("a")
+
+
+# -- a saved live position stays, whatever changes (#474) -------------------------------------------------------------
+@pytest.mark.parametrize("change", [{"mode": "dry"}, {"mode": "paper"}, {"symbol": "B/USDT"}, {"symbol": "A/EUR"},
+                                    {"symbol": "A/USDT:USDT"}, {"broker": "kraken"}, {"sandbox": True},
+                                    {"mode": "dry", "sandbox": True}], ids=str)
+@pytest.mark.parametrize("state", ["position", "pending", "old position"])
+def test_no_change_of_a_bot_forgets_its_live_position(fund, change, state):
+    fund.open(bot("a"))
+    fund.m.start("a")
+    if state == "pending":
+        timed_out(fund, "a")
+    else:
+        fund.step("a")
+    sent = len(fund.broker.orders)
+    fund.m.shutdown()
+    if state == "old position":  # from before the broker was saved
+        old = {k: v for k, v in fund.saved("a").items() if k not in ("broker", "sandbox")}
+        (fund.folder / "a.json").write_text(json.dumps(old))
+    before = fund.saved("a")
+    fund.open(bot("a", **change))
+    with pytest.raises(ValueError, match="still has a live position saved|from an older version"):
+        fund.m.start("a")
+    assert fund.saved("a") == before and len(fund.broker.orders) == sent
