@@ -80,6 +80,8 @@ account and told it what it holds:
 tradebot bot checked ETH/USDT --position 0.02 --entry 3150   # 0: it holds nothing; with --broker and --sandbox as in the run
 ```
 
+Use the same command after you sold the bot's coins by hand or its futures position was liquidated.
+
 `bot run --live` and a live bot of a [bot set](bots.md) don't know of each other: don't let both trade the same coin.
 
 Between two closes the bot watches the price over a websocket (polling when there is none; `--no-stream` turns it

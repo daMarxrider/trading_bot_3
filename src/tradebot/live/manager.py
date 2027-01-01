@@ -57,6 +57,7 @@ from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.lock import FileLock, Locked
+from tradebot.live.orders import FEE_TOLERANCE
 from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
 from tradebot.live.state import write_json_atomic
 
@@ -618,6 +619,12 @@ class BotManager:
                     f"didn't save where it was bought. If the bot bought it on {_place_name(*_account(spec))}, add "
                     f'"broker": {json.dumps(spec.broker_name)}, "sandbox": {json.dumps(spec.sandbox)} to '
                     f"{self.state_path(name)}; if not, delete that file and the bot starts without a position")
+            if saved and same is False and saved.get("mode") == "live" and not saved.get("sandbox") and (held > 0 or saved.get("pending")):
+                raise ValueError(  # this start would overwrite it, and back in live mode the bot would buy again
+                    f"{name} still has a live position saved ({held:g} {saved.get('symbol')} on "
+                    f"{saved.get('broker') or 'an unknown broker'}{', an order is unchecked' if saved.get('pending') else ''}). "
+                    f"Run this bot under another name, or sell the position and say so with "
+                    f"`{self.check_command.format(name=name)} --position 0`")
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
@@ -627,13 +634,16 @@ class BotManager:
             broker = self._brokers[key]
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
-            coins = 1.0
-            if held > 0 and same and spec.mode == "live" and ":" in spec.symbol and "unit" not in saved:
+            coins, in_contracts = 1.0, same and spec.mode == "live" and ":" in spec.symbol \
+                and saved.get("pnl_unit", "coins" if "unit" in saved else "contracts") == "contracts"
+            if in_contracts and (held > 0 or _day_pnl(saved) or saved.get("realized")):
                 try:  # older versions booked what the exchange reported: contracts (#465)
                     coins = broker.contract_size(spec.symbol)
                 except Exception as exc:
                     raise ValueError(f"{name}: an older version saved its position in contracts, and how many coins that "
                                      f"is can't be told ({exc})") from None
+                saved = {**saved, "realized": float(saved.get("realized") or 0) * coins,
+                         "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins}
             try:
                 algo = spec.build_algorithm()
             except (KeyError, ValueError, TypeError) as exc:
@@ -643,7 +653,7 @@ class BotManager:
                              journal=self._journal_factory() if self._journal_factory else None, on_risk=self.on_risk)
             r.events.clear()
             if saved and same is not False:  # resume
-                bot.holding, bot.fraction = float(saved.get("position", 0)) * coins, float(saved.get("fraction", 0))
+                bot.holding, bot.fraction = float(saved.get("position", 0)), float(saved.get("fraction", 0))
                 bot.entry_price, bot.realized = float(saved.get("entry", 0)), float(saved.get("realized", 0))
                 bot.last_price = float(saved.get("last", 0))
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
@@ -657,7 +667,7 @@ class BotManager:
                 self.guard.restore({name: _day_pnl(saved)})
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
-                                     float(saved.get("open_pnl") or 0) - _day_pnl(saved))
+                                     pnl(bot)[1] - _day_pnl(saved))
             bot.before_order = lambda: self._save_before_order(r)  # a crash from here on is seen at the next start
             self.guard.join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
@@ -749,7 +759,7 @@ class BotManager:
     def _handle_ticks(self, r: _Runner) -> list[BotEvent]:
         """Act on the prices that came in since the last tick; a sale is saved like a step's."""
         out = []
-        while r.ticks is not None and not r.ticks.empty():
+        for tick in _condense(r.ticks):
             with self._lock:
                 bot, name = r.bot, r.started.name
                 if bot is None or bot.stopped:
@@ -757,7 +767,7 @@ class BotManager:
                 r.stepping = True
             ev = None
             try:
-                ev = bot._on_tick(r.ticks.get())
+                ev = bot._on_tick(tick)
                 if ev is not None:
                     r.events.append(event_dict(ev))
                     out.append(ev)
@@ -910,7 +920,8 @@ class BotManager:
             return None
 
     def checked(self, name: str, position: float, entry: float | None = None) -> None:
-        """The user looked up an order whose outcome the bot didn't know: it holds ``position`` now (#425)."""
+        """The user looked at the account: the bot holds ``position`` now. After an order whose outcome it didn't know
+        (#425), and when its position was closed or changed by hand. Nothing is taken from the account itself."""
         if not (math.isfinite(position) and position >= 0):
             raise ValueError("the position must be 0 or a positive amount")
         if entry is not None and not (math.isfinite(entry) and entry > 0):
@@ -927,16 +938,23 @@ class BotManager:
     def _checked(self, name: str, position: float, entry: float | None) -> None:
         with self._lock:
             saved = self._read_state(name)
-            if not saved or not saved.get("pending"):
-                raise ValueError(f"{name} has no order to check")
+            if not saved or saved.get("mode") != "live":
+                raise ValueError(f"{name} has no saved live position")
             if name in self._runners and self._runners[name].bot is not None:
                 raise ValueError(f"{name} is still running; stop it first")
             held = float(saved.get("position") or 0)
-            entry = entry or float(saved.get("entry") or 0) or float(saved.get("last") or 0)
+            pending, last = str(saved.get("pending") or ""), float(saved.get("last") or 0)
+            if not entry and held > 0:
+                entry = float(saved.get("entry") or 0)
+            elif not entry and pending:  # a buy: the saved entry is the one of the trade before
+                entry = last
             if position > 0 and not entry:
                 raise ValueError("say at what price it was bought with --entry")
-            saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="", open_pnl=0.0,
-                         fraction=(float(saved.get("fraction") or 0) or 1.0) if position else 0.0)
+            if "unit" not in saved and ":" in str(saved.get("symbol")):
+                saved["pnl_unit"] = "contracts"  # converted at the next start; the position is in coins from here on
+            saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="",
+                         open_pnl=position * (last - entry) if position and last else 0.0,
+                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0)
             write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
 
@@ -977,7 +995,8 @@ class BotManager:
                 "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
                 "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
-                "open_pnl": open_, "pending": bot.pending, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
+                "open_pnl": open_, "pending": bot.pending,
+                "pending_target": bot.pending_target, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
             write_json_atomic(self.state_path(r.started.name), data)
         except OSError as exc:
@@ -1027,6 +1046,32 @@ class BotManager:
         return {"running": len(live), "bots": len(rows), "positions": sum(1 for r in live if r.position > 0),
                 "exposure": sum(r.exposure for r in live), "pnl": sum(r.pnl for r in live),
                 "halted": self.guard.halted, "limits": self.bots.limits.describe()}
+
+
+def _checked_fraction(saved: dict, held: float, position: float, pending: str) -> float:
+    """The share of a full entry that ``position`` stands for, where ``held`` was saved as the position before."""
+    if position <= 0:
+        return 0.0
+    fraction = float(saved.get("fraction") or 0) or 1.0
+    target = float(saved.get("pending_target") or 0) if pending else 0.0
+    if held <= 0:
+        return target or 1.0  # bought: the whole entry, whatever part of it filled
+    now = min(fraction * position / held, fraction)
+    return target if target and abs(now - target) <= FEE_TOLERANCE else now
+
+
+def _condense(ticks: queue.Queue | None) -> list:
+    """The prices waiting in ``ticks``, without those that change nothing: of each candle the lowest, the highest and
+    the latest. So a fast stream can't keep the scheduler busy for good, and no price that hits a level is lost."""
+    candles: dict = {}
+    for _ in range(ticks.qsize() if ticks is not None else 0):
+        tick = ticks.get()
+        candles.setdefault(tick.candle[0], []).append(tick)
+    out = []
+    for got in candles.values():
+        keep = {id(t) for t in (min(got, key=lambda t: t.price), max(got, key=lambda t: t.price), got[-1])}
+        out += [t for t in got if id(t) in keep]
+    return out
 
 
 def _place_name(broker: str, sandbox) -> str:

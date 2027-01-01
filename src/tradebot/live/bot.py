@@ -90,6 +90,7 @@ class TradingBot:
     last_price: float = 0.0  #: the last closed candle's close
     stopped: bool = False  #: set (from any thread) to stop the bot: it begins no order from then on
     pending: str = ""  #: a live order whose outcome isn't known (yet): the bot trades no more until it is cleared (#425)
+    pending_target: float = 0.0  #: the :attr:`fraction` the bot has once the pending order has filled
     before_order: Callable[[], None] | None = None  #: called with ``pending`` set, before a live order goes out: save it, or raise and it isn't sent
     fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
     poll_seconds: float = 1.0
@@ -156,6 +157,7 @@ class TradingBot:
     def _live_order(self, event: BotEvent, side: Side) -> bool:
         what = f"{side.value} {event.amount:.8g} {self.symbol}"
         self.pending = f"{what} was sent at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC and may have gone through"
+        self.pending_target = event.target
         if self.before_order:
             try:
                 self.before_order()
@@ -203,7 +205,10 @@ class TradingBot:
         if self.is_contract:  # a position, not coins on the account
             held = self.broker.leg_position(self.symbol)
             return None if held is None else max(held, 0.0)
-        held = self.broker.get_balance().get(self.base_asset)
+        balance = self.broker.get_balance()
+        held = balance.get(self.base_asset)
+        if held is None and balance and self.mode == "live":
+            return 0.0  # brokers leave out what the account doesn't have
         return held.free if held else None
 
     def _sell(self, event: BotEvent, target: float = 0.0) -> None:
@@ -213,12 +218,18 @@ class TradingBot:
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
         event.amount = share if free is None else min(share, free)
+        bought = self.holding / fraction  # about the whole purchase: its fee is missing from the last slice
+        if target <= 1e-9 and share <= FEE_TOLERANCE * bought and not self.dry_run and free is not None and free <= 0:
+            self.holding, self.fraction = 0.0, 0.0
+            event.action, event.amount = "hold", 0.0
+            event.note = f"nothing left to sell: the last {share:.6g} went into fees"
+            return
         if event.amount <= 0:  # an order would be refused, or open a short
             event.action, event.amount = "hold", 0.0
             event.note = f"nothing sold: the account has no long position in {self.symbol}" if self.is_contract else \
-                f"nothing sold: all {self.base_asset} on the account is locked in other orders"
+                f"nothing sold: the account has no free {self.base_asset} (locked in other orders, or sold by hand)"
             return
-        limited = event.amount < share * (1 - FEE_TOLERANCE)  # part of the coins is locked in other orders
+        limited = event.amount < share - FEE_TOLERANCE * bought  # part of the coins is locked in other orders
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):

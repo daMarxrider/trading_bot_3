@@ -119,9 +119,12 @@ def test_a_refused_order_can_be_tried_again(run, account):
     assert account.sides == [Side.BUY]
 
 
-def test_checked_without_an_open_question_changes_nothing(run):
+def test_checked_needs_a_saved_position_and_changes_it_on_request(run, account):
+    assert "no saved live position" in cli("bot", "checked", "ETH/USDT", "--position", "0", exit_code=1)
     run(1.0)
-    assert "no order to check" in cli("bot", "checked", "ETH/USDT", "--position", "0", exit_code=1)
+    cli("bot", "checked", "ETH/USDT", "--position", "0")  # sold by hand
+    run(1.0)
+    assert account.sides == [Side.BUY, Side.BUY]
 
 
 def test_a_broken_state_file_stops_the_start(run, account, algos):  # noqa: F811

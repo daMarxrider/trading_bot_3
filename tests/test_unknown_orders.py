@@ -144,7 +144,8 @@ def test_checked_refuses_what_makes_no_sense(tmp_path, algos):  # noqa: F811
         with pytest.raises(ValueError, match="must be"):
             m.checked("x", position, entry)
     m.checked("x", 0.0)
-    with pytest.raises(ValueError, match="no order to check"):
+    (tmp_path / "state" / "x.json").write_text(json.dumps({**saved(tmp_path), "mode": "dry"}))
+    with pytest.raises(ValueError, match="no saved live position"):
         m.checked("x", 0.0)
 
 
@@ -155,8 +156,8 @@ def test_the_checked_command(tmp_path, config_dir):  # noqa: F811
     path.write_text(json.dumps({"name": "x", "symbol": "ETH/USDT", "mode": "live", "state": "stopped", "pending": "?"}))
     run = CliRunner().invoke(app, ["bots", "checked", "x", "--position", "2", "--entry", "50"])
     assert run.exit_code == 0 and json.loads(path.read_text())["position"] == 2
-    again = CliRunner().invoke(app, ["bots", "checked", "x", "--position", "2"])
-    assert again.exit_code == 1 and "no order to check" in again.output
+    again = CliRunner().invoke(app, ["bots", "checked", "y", "--position", "2"])
+    assert again.exit_code == 1 and "no saved live position" in again.output
 
 
 @pytest.mark.parametrize("error, is_refused", [

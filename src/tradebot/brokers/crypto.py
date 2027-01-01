@@ -11,7 +11,8 @@ from typing import ClassVar
 from tradebot.brokers.base import BaseBroker, OrderNotSent
 from tradebot.core.models import AssetClass, Balance, Order, OrderStatus, OrderType, Side, Ticker, to_ohlc_frame
 
-_STATUS = {"open": OrderStatus.OPEN, "closed": OrderStatus.CLOSED, "canceled": OrderStatus.CANCELED}
+_STATUS = {"open": OrderStatus.OPEN, "closed": OrderStatus.CLOSED, "canceled": OrderStatus.CANCELED,
+           "expired": OrderStatus.CANCELED, "rejected": OrderStatus.CANCELED}
 
 
 class CcxtBroker(BaseBroker):
@@ -53,12 +54,26 @@ class CcxtBroker(BaseBroker):
         if type is OrderType.LIMIT and price is None:
             raise ValueError("limit orders need a price")
         size = self.contract_size(symbol)
-        # the 12 digits keep 0.003 / 0.001 from being cut to 2 contracts
-        amount = float(self.exchange.amount_to_precision(symbol, amount if size == 1 else float(f"{amount / size:.12g}")))
+        amount = self._rounded(symbol, amount, size)
         if price is not None:
             price = float(self.exchange.price_to_precision(symbol, price))
         raw = self.exchange.create_order(symbol, type.value, side.value, amount, price)
         return self._order(raw, symbol, side, type, amount, price, size)
+
+    def _rounded(self, symbol: str, amount: float, size: float) -> float:
+        """``amount`` coins as the exchange counts them; the 12 digits keep 0.003 / 0.001 from being cut to 2."""
+        return float(self.exchange.amount_to_precision(symbol, amount if size == 1 else float(f"{amount / size:.12g}")))
+
+    def check_order(self, symbol: str, amount: float, price: float) -> float:
+        size = self.contract_size(symbol)
+        count = self._rounded(symbol, amount, size)  # ccxt raises InvalidOrder when nothing is left
+        limits = self.exchange.market(symbol).get("limits") or {}
+        for what, value in (("amount", count), ("cost", count * size * price)):
+            least = float((limits.get(what) or {}).get("min") or 0)
+            if count <= 0 or value < least:
+                raise OrderNotSent(f"{symbol}: {amount:.8g} is too small for an order ({what} {value:.8g}, "
+                                   f"at least {least:.8g})")
+        return count * size
 
     def contract_size(self, symbol: str) -> float:
         self.exchange.load_markets()
@@ -119,6 +134,9 @@ class CcxtBroker(BaseBroker):
     def _order(raw, symbol, side, type, amount, price, size=1.0) -> Order:
         """``size``: coins per contract; ``raw`` and ``amount`` count contracts, the result coins."""
         ts = raw.get("timestamp")
+        status = _STATUS.get(raw.get("status"), OrderStatus.OPEN)
+        if status is OrderStatus.CANCELED and raw.get("filled") is None:
+            status = OrderStatus.OPEN  # over, but not how much of it filled: look it up again, never take it for nothing
         return Order(
             id=str(raw["id"]),
             symbol=raw.get("symbol") or symbol,
@@ -126,7 +144,7 @@ class CcxtBroker(BaseBroker):
             type=type,
             amount=float(raw.get("amount") or amount) * size,
             price=raw.get("average") or raw.get("price") or price,
-            status=_STATUS.get(raw.get("status"), OrderStatus.OPEN),
+            status=status,
             filled=float(raw.get("filled") or 0) * size,
             timestamp=datetime.fromtimestamp(ts / 1000, timezone.utc) if ts else None,
             raw=raw,

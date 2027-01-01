@@ -103,6 +103,11 @@ class BaseBroker(ABC):
         whose size in coins isn't certain."""
         return 1.0
 
+    def check_order(self, symbol: str, amount: float, price: float) -> float:
+        """What is left of ``amount`` after the exchange's rounding; raises when it wouldn't take the order. Sends nothing."""
+        self.contract_size(symbol)
+        return amount
+
     @abstractmethod
     def place_order(
         self, symbol: str, side: Side, amount: float, type: OrderType = OrderType.MARKET, price: float | None = None

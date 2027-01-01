@@ -140,6 +140,12 @@ it holds, then start it again:
 tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds nothing
 ```
 
+The same command helps when you sold a bot's coins by hand or its futures position was liquidated: the bot only says that
+there is nothing to sell, and doesn't buy again until you tell it what it holds. It never takes that from the account.
+
+While a live position is saved, the bot doesn't start in dry-run or paper mode, on another symbol or broker: that would
+overwrite it. Use another name for that bot, or close the position and run `checked` with `--position 0`.
+
 ## In the app: the Bots page
 
 **Account › Bots** is the dashboard of the set.

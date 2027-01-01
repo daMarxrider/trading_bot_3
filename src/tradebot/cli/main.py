@@ -1604,11 +1604,11 @@ def _warn_about_held_coins(spec, broker) -> None:
 def bot_checked(
     symbol: Symbol,
     position: Annotated[float, typer.Option(help="How much the bot holds now, in coins (0: nothing)")],
-    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one)")] = None,
+    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one; after an unknown buy, the price it was ordered at)")] = None,
     broker: Broker = "binance",
     sandbox: Annotated[bool, typer.Option(help="The bot on the exchange testnet")] = False,
 ):
-    """After an order of `bot run --live` whose outcome it couldn't tell: you looked at the account, this is what it holds."""
+    """Tell `bot run --live` what it holds: after an order whose outcome it couldn't tell, or when you changed its position by hand."""
     from tradebot.live.manager import BotManager, BotSet, BotSpec, single_bot
 
     try:
@@ -1857,11 +1857,11 @@ def bots_stop(
 
 @bots_app.command("checked")
 def bots_checked(
-    name: Annotated[str, typer.Argument(help="The bot that halted", autocompletion=complete.bot_names)],
+    name: Annotated[str, typer.Argument(help="The live bot", autocompletion=complete.bot_names)],
     position: Annotated[float, typer.Option(help="How much the bot holds now, in coins (0: nothing)")],
-    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one)")] = None,
+    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one; after an unknown buy, the price it was ordered at)")] = None,
 ):
-    """After an order whose outcome the bot couldn't tell: you looked at the account, this is what it holds."""
+    """Tell a live bot what it holds: after an order whose outcome it couldn't tell, or when you changed its position by hand."""
     from tradebot.live.manager import BotManager
 
     try:

@@ -460,14 +460,14 @@ Arguments: `SYMBOL`, `ALGO`
 
 ## `tradebot bot checked`
 
-After an order of `bot run --live` whose outcome it couldn't tell: you looked at the account, this is what it holds.
+Tell `bot run --live` what it holds: after an order whose outcome it couldn't tell, or when you changed its position by hand.
 
 Arguments: `SYMBOL`
 
 | Option | Default | Description |
 |---|---|---|
 | `--position` |  | How much the bot holds now, in coins (0: nothing) |
-| `--entry` |  | The price it was bought at (default: the saved one) |
+| `--entry` |  | The price it was bought at (default: the saved one; after an unknown buy, the price it was ordered at) |
 | `--broker` | `binance` | Registered broker name |
 | `--sandbox`, `--no-sandbox` |  | The bot on the exchange testnet |
 
@@ -682,14 +682,14 @@ Arguments: `NAMES` (optional)
 
 ## `tradebot bots checked`
 
-After an order whose outcome the bot couldn't tell: you looked at the account, this is what it holds.
+Tell a live bot what it holds: after an order whose outcome it couldn't tell, or when you changed its position by hand.
 
 Arguments: `NAME`
 
 | Option | Default | Description |
 |---|---|---|
 | `--position` |  | How much the bot holds now, in coins (0: nothing) |
-| `--entry` |  | The price it was bought at (default: the saved one) |
+| `--entry` |  | The price it was bought at (default: the saved one; after an unknown buy, the price it was ordered at) |
 
 ## `tradebot paper`
 

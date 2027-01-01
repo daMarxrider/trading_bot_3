@@ -305,8 +305,9 @@ class PairBot:
     def _open(self, new: float, want: tuple[float, float], event: PairEvent) -> None:
         buy_leg = 0 if new > 0 else 1
         buy, sell = self.legs[buy_leg], self.legs[1 - buy_leg]
-        for leg in self.legs:
-            self.broker.contract_size(leg)  # raises when one can't be traded, before the other is bought
+        prices = (event.price_a, event.price_b)  # both legs are checked before the first is bought: undoing it costs fees
+        least = self.broker.check_order(buy, want[buy_leg], prices[buy_leg])
+        self.broker.check_order(sell, want[1 - buy_leg] * min(1.0, least / want[buy_leg]), prices[1 - buy_leg])
         pending = self._begin(event.action)
         try:
             first, f1 = self._place(buy, Side.BUY, want[buy_leg], pending)
