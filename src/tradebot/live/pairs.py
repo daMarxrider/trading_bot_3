@@ -25,6 +25,11 @@ leaves the rest open and the bot closes it at the next candle whatever the signa
 the bot can't know (a timeout while placing an order, a failed undo, an order that can't be cancelled) halts
 the bot with the pending trade kept in the file.
 
+Closing (#479): the account is read before the first order of a close. A leg that is gone or reversed (closed by hand,
+liquidated) gets no order, one that shrank is closed as far as it is there, and the other leg is closed: alone it is no
+pair. Closing orders on contracts are reduce-only. When the account can't be read, nothing is sent and the next candle
+tries again. A broker that can't report positions is trusted to hold the saved pair.
+
 Kill switch: read before each step, as the single-symbol bots do. While it is on (and until the bot is restarted)
 no pair is opened and an open one is left alone, both legs. It never splits a trade: one that already began is
 finished, including the rest of a partly filled close.
@@ -292,12 +297,13 @@ class PairBot:
             except Exception:  # a broken journal must never stop the bot
                 log.exception("journal write failed for %s", order.symbol)
 
-    def _place(self, symbol: str, side: Side, amount: float, pending: dict, note: str = "") -> tuple[Order, float]:
+    def _place(self, symbol: str, side: Side, amount: float, pending: dict, note: str = "", closes: bool = False
+               ) -> tuple[Order, float]:
         rec = {"symbol": symbol, "side": side.value, "amount": amount, "id": None, "filled": None}
         pending["orders"].append(rec)
         self._save(pending)
         try:
-            order = self.broker.place_order(symbol, side, amount)
+            order = (self.broker.reduce_order if closes else self.broker.place_order)(symbol, side, amount)
         except Exception as exc:
             if not refused(exc, self.broker):
                 raise self._halt(pending, f"{side.value} {amount:.8g} {symbol} failed with {exc!r}; "
@@ -352,7 +358,7 @@ class PairBot:
         except Exception as exc:
             log.error("%s: selling %s failed (%s), undoing the purchase of %.8g %s", self.name, sell, exc, f1, buy)
             try:
-                undo, fu = self._place(buy, Side.SELL, f1, pending, "undo")
+                undo, fu = self._place(buy, Side.SELL, f1, pending, "undo", closes=True)
             except PairStateError:
                 raise
             except Exception as exc2:
@@ -374,8 +380,35 @@ class PairBot:
         event.amount_a, event.amount_b = fills
         self._save()
 
+    def _still_held(self) -> list[float]:
+        """What the account still holds of each leg, at most what the pair bought (#479). Raises when it can't be read."""
+        left, lost = list(self.amounts), []
+        for i, (leg, want) in enumerate(zip(self.legs, self.expected())):
+            if abs(want) <= EPS or (want < 0 and ":" not in leg):  # a balance of coins can't show a short
+                continue
+            held = self.broker.leg_position(leg)
+            if held is None:
+                continue
+            there = max(held if want > 0 else -held, 0.0)
+            if there <= (EPS if ":" in leg else left[i] * FEE_TOLERANCE):  # selling coins by hand may leave some dust
+                there = 0.0
+            if there < left[i] * (1 - FEE_TOLERANCE):
+                lost.append(f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}")
+                left[i] = there
+        if lost:
+            text = (f"{'; '.join(lost)}. It was closed or liquidated outside this bot, which now closes only what is left "
+                    "of the pair.")
+            log.error("%s: %s", self.name, text)
+            notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
+        return left
+
     def _close(self, event: PairEvent) -> None:
-        left = list(self.amounts)
+        left = self._still_held()  # before anything is written or sent
+        lost = tuple(left) != tuple(self.amounts)
+        event.amount_a, event.amount_b = left
+        if lost:
+            event.note = "closed or liquidated outside the bot; only the rest is closed"
+            self.amounts, self.closing = (left[0], left[1]), True  # what is left is no pair: close it whatever the signal says
         buy_leg = 1 if self.side > 0 else 0  # long gap = long A / short B, so closing buys B back
         pending = self._begin("close")
         error = None
@@ -383,7 +416,7 @@ class PairBot:
             if left[leg] <= EPS:
                 continue
             try:
-                order, f = self._place(self.legs[leg], side, left[leg], pending)
+                order, f = self._place(self.legs[leg], side, left[leg], pending, closes=True)
             except PairStateError:
                 raise
             except Exception as exc:

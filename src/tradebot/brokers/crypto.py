@@ -49,7 +49,7 @@ class CcxtBroker(BaseBroker):
         rows = self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
         return to_ohlc_frame(rows) if rows else super().get_klines(symbol, timeframe, limit)
 
-    def place_order(self, symbol, side, amount, type=OrderType.MARKET, price=None) -> Order:
+    def place_order(self, symbol, side, amount, type=OrderType.MARKET, price=None, *, reduce_only=False) -> Order:
         type, side = OrderType(type), Side(side)
         if type is OrderType.LIMIT and price is None:
             raise ValueError("limit orders need a price")
@@ -57,8 +57,13 @@ class CcxtBroker(BaseBroker):
         amount = self._rounded(symbol, amount, size)
         if price is not None:
             price = float(self.exchange.price_to_precision(symbol, price))
-        raw = self.exchange.create_order(symbol, type.value, side.value, amount, price)
+        # a unified parameter of ccxt, for contracts only: a spot market refuses orders with parameters it doesn't know
+        extra = ({"reduceOnly": True},) if reduce_only and self.exchange.market(symbol).get("contract") else ()
+        raw = self.exchange.create_order(symbol, type.value, side.value, amount, price, *extra)
         return self._order(raw, symbol, side, type, amount, price, size)
+
+    def reduce_order(self, symbol, side, amount) -> Order:
+        return self.place_order(symbol, side, amount, reduce_only=True)
 
     def _rounded(self, symbol: str, amount: float, size: float) -> float:
         """``amount`` coins as the exchange counts them; the 12 digits keep 0.003 / 0.001 from being cut to 2."""

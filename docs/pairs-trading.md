@@ -82,6 +82,17 @@ On start the saved pair is also checked against the broker's positions where the
 first leg shrinks the second to keep the hedge; a partly filled close is finished at the next candle. Anything whose
 outcome the bot can't know (a timeout placing an order, a failed undo) halts the bot with the pending trade kept.
 
+**Closing.** Before a close the bot reads the positions from the account. A leg that is gone or reversed (closed by hand,
+liquidated) gets no order, a leg that shrank is closed as far as it is still there, and the other leg is closed too, because
+alone it is an open bet and no pair. You get an `error` notification with both amounts. Closing orders on contracts are
+*reduce-only*, so the exchange itself refuses one that would open the opposite position. When the account can't be read,
+the bot sends no order, notifies you and tries again at the next candle. Some positions can't be checked: brokers that don't
+report them, and a short leg on a spot market. There the bot trusts its saved pair, so stop it before you close such a
+pair by hand, and run `pair-state --forget` afterwards.
+
+The check happens when the bot closes, not at every candle: after a liquidation the other leg stays open until the next
+close signal.
+
 **One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
 ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and
 `--forget` while the bot runs: stop it first. `pair-state` without them only reads and always works. A dry run saves

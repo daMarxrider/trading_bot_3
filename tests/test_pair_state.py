@@ -404,3 +404,120 @@ def test_a_failure_of_unknown_kind_halts_the_pair_too(tmp_path, broker, signal):
     with pytest.raises(PairStateError, match="may have gone through"):
         bot.step()
     assert saved(path)["pending"]["orders"][0]["filled"] is None and broker.orders == []
+
+
+# -- the account is checked before a close (#479) -------------------------------------------------------------------------
+@pytest.fixture
+def alerts(monkeypatch):
+    sent = []
+    monkeypatch.setattr(lp.notify, "notify", lambda kind, title, text: sent.append((kind, text)))
+    return sent
+
+
+def opened(broker, path, signal, side=1.0):
+    """An open pair, and the signal to close it."""
+    bot = make(broker, path)
+    signal["side"] = side
+    bot.step()
+    broker.orders.clear()
+    signal["side"] = 0.0
+    return bot
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+@pytest.mark.parametrize("now", [0.0, -0.5], ids=["gone", "reversed"])
+def test_a_pair_closed_outside_the_bot_gets_no_orders(tmp_path, broker, signal, alerts, side, now):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal, side)
+    broker.pos = {leg: amount * now for leg, amount in broker.pos.items()}
+    before = dict(broker.pos)
+    ev = bot.step()
+    assert broker.orders == [] and broker.pos == before
+    assert ev.action == "close" and (ev.amount_a, ev.amount_b) == (0, 0) and "outside the bot" in ev.note
+    assert bot.side == 0 and saved(path)["side"] == 0 and saved(path)["pending"] is None
+    assert [k for k, _ in alerts] == ["error"] and all(leg in alerts[0][1] for leg in LEGS)
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+@pytest.mark.parametrize("lost", [0, 1])
+def test_the_leg_left_over_from_a_liquidation_is_closed_alone(tmp_path, broker, signal, alerts, side, lost):
+    bot = opened(broker, tmp_path / "pair.json", signal, side)
+    broker.pos[LEGS[lost]] = 0.0
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[1 - lost]] and bot.side == 0
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and len(alerts) == 1
+
+
+def test_a_leg_left_alone_is_closed_later_whatever_the_signal_says(tmp_path, broker, signal, alerts):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal)
+    broker.pos[LEGS[1]] = 0.0
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert saved(path)["closing"] and saved(path)["amounts"] == [pytest.approx(bot.amounts[0]), 0.0]
+    signal["side"] = 1.0
+    restarted = make(broker, path)
+    assert restarted.reconcile() == []
+    restarted.step()
+    assert broker.pos[LEGS[0]] == pytest.approx(0) and restarted.side == 0 and len(alerts) == 1, "said once"
+
+
+def test_a_leg_that_shrank_is_closed_as_far_as_it_is_there(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.pos[LEGS[1]] /= 2
+    bot.step()
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0 and len(alerts) == 1
+
+
+def test_more_on_the_account_than_the_pair_stays_there(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.pos[LEGS[0]] += 5
+    bot.step()
+    assert broker.pos == {LEGS[0]: pytest.approx(5), LEGS[1]: pytest.approx(0)} and alerts == []
+
+
+def test_the_rest_of_a_close_that_is_gone_meanwhile_gets_no_order(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    broker.pos[LEGS[0]] = 0.0
+    broker.orders.clear()
+    bot.step()
+    assert broker.orders == [] and bot.side == 0 and not bot.closing
+
+
+def test_an_account_that_cant_be_read_gets_no_order_and_is_asked_again(tmp_path, broker, signal, alerts):
+    path = tmp_path / "pair.json"
+    bot = opened(broker, path, signal)
+    before, look = path.read_text(), broker.leg_position
+    broker.leg_position = lambda s: look(s) if s == LEGS[0] else (_ for _ in ()).throw(ccxt.NetworkError("down"))
+    bot.reconcile = lambda: []  # it started before the exchange went down
+    bot.run(max_steps=1)
+    assert broker.orders == [] and bot.side == 1 and not bot.halted and path.read_text() == before
+    assert [k for k, _ in alerts] == ["error"]
+    broker.leg_position = look
+    bot.run(max_steps=1)
+    assert len(broker.orders) == 2 and bot.side == 0
+
+
+def test_a_broker_without_positions_closes_the_saved_pair(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.leg_position = lambda s: None
+    bot.step()
+    assert len(broker.orders) == 2 and bot.side == 0 and alerts == []
+
+
+def test_closing_orders_and_the_undo_only_reduce(tmp_path, broker, signal):
+    reduced, place = [], broker.place_order
+    broker.reduce_order = lambda s, side, amount: (reduced.append((s, side.value)), place(s, side, amount))[1]
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    assert reduced == []
+    bot.step()
+    assert reduced == [(LEGS[1], "buy"), (LEGS[0], "sell")]
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    signal["side"] = 1.0
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert reduced[2:] == [(LEGS[0], "sell")] and broker.pos[LEGS[0]] == pytest.approx(0)
