@@ -2010,7 +2010,7 @@ def bot_pair_run(
                       state_path=pair_state_path(broker, legs, sandbox) if live else None,
                       journal=Journal() if journal else None,
                       on_event=lambda e: console.print(
-                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair} z={e.z:+.2f} β={e.beta:.2f}"
+                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair}" + (f" z={e.z:+.2f} β={e.beta:.2f}" if e.z == e.z else "")
                           + (f" p={e.probability:.0%}" if e.probability == e.probability else "")
                           + f" → [bold]{e.action}[/]"
                           + (f" {e.amount_a:.6g} {legs[0]} / {e.amount_b:.6g} {legs[1]}" if e.action != "hold" else "")

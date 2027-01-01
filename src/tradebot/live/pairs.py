@@ -26,6 +26,9 @@ leaves the rest open and the bot closes it at the next candle whatever the signa
 the bot can't know (a timeout while placing an order, a failed undo, an order that can't be cancelled) halts
 the bot with the pending trade kept in the file.
 
+Every step with an open pair first reads the account (#495), before the candles, so a dead data source doesn't hide a
+liquidation. A loss counts when a second look shows it too; what is left of the pair is then closed at once.
+
 Closing (#479): the account is read before the first order of a close. A leg that is gone or reversed (closed by hand,
 liquidated) gets no order, a contract that shrank is closed as far as it is there, and the other leg is closed: alone it is no
 pair. Closing orders on contracts are reduce-only. When the account can't be read, nothing is sent and the next candle
@@ -150,7 +153,7 @@ def describe_pending(s: dict) -> str:
 class PairEvent:
     time: datetime
     pair: str
-    z: float
+    z: float  #: NaN, like the prices, for a close that didn't need the candles (#495)
     beta: float
     action: str  #: "open long", "open short", "close" or "hold" (long = long A / short B)
     price_a: float
@@ -180,6 +183,7 @@ class PairBot:
     on_event: Callable[[PairEvent], None] | None = None
     side: float = 0.0  #: +1 long A / short B, -1 the reverse, 0 flat
     amounts: tuple[float, float] = (0.0, 0.0)  #: what the open pair holds in each leg
+    _told: str = field(default="", init=False, repr=False)  #: the mismatch notified last, so it isn't said every candle
     events: list[PairEvent] = field(default_factory=list)
     state_path: Path | str | None = None  #: keep the open pair here across restarts (live only)
     fill_timeout: float = 30.0  #: seconds to wait for an open order before cancelling the rest
@@ -397,39 +401,68 @@ class PairBot:
         event.amount_a, event.amount_b = fills
         self._save()
 
-    def _still_held(self) -> tuple[list[float], bool]:
+    def _there(self, leg: str, want: float) -> tuple[float | None, float]:
+        """``(how much of ``want`` the account holds, its signed position)``; None when the broker can't tell. Less than
+        the pair bought counts only when a second look a moment later shows it too: one wrong or empty answer must not
+        close a healthy pair (#495)."""
+        there, held = 0.0, 0.0
+        for look in range(2):
+            if look and self.poll_seconds:
+                time.sleep(5 * self.poll_seconds)
+            got = self.broker.leg_position(leg)
+            if got is None:
+                return None, 0.0
+            now = max(got if want > 0 else -got, 0.0)
+            if not look or now > there:
+                there, held = now, got
+            if there >= abs(want) * (1 - FEE_TOLERANCE):
+                break
+        return there, held
+
+    def _still_held(self, act: bool = True) -> tuple[list[float], bool]:
         """What the account still holds of each leg, at most what the pair bought, and whether a leg (or much of it) is
         gone (#479). Such a loss is saved right here, before anything can fail: what is left is no pair, so it is closed
-        whatever the signal says, also after a restart. Raises when the account can't be read."""
+        whatever the signal says, also after a restart. Raises when the account can't be read. ``act`` False (kill
+        switch): only notify."""
         left, lost, unread = list(self.amounts), [], None
         for i, (leg, want) in enumerate(zip(self.legs, self.expected())):
             if abs(want) <= EPS or (want < 0 and ":" not in leg):  # a balance of coins can't show a short
                 continue
             try:
-                held = self.broker.leg_position(leg)
+                there, held = self._there(leg, want)
             except Exception as exc:
                 unread = exc  # the other leg may still tell of a loss
                 continue
-            if held is None:
+            if there is None:
                 continue
-            there = max(held if want > 0 else -held, 0.0)
             if there <= (EPS if ":" in leg else left[i] * FEE_TOLERANCE):  # selling coins by hand may leave some dust
                 there = 0.0
             elif ":" not in leg:  # part of the coins is missing: _sellable decides (#478)
+                if there < left[i] * (1 - FEE_TOLERANCE):
+                    self._tell(f"{leg}: the pair holds {want:+.8g}, the account only {held:+.8g}. They were sold or moved outside "
+                               "this bot, which sends no order because of it. Check the account.")
                 continue
             if there < left[i] * (1 - FEE_TOLERANCE):
                 lost.append(f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}")
             left[i] = min(left[i], there)  # never more than there is, also when it is only a little less
+        if lost and not act:
+            self._tell(f"{'; '.join(lost)}. It was closed or liquidated outside this bot. The kill switch is on, so the rest "
+                       "of the pair stays open without its hedge: close it by hand.")
+            return list(self.amounts), False
         if lost:
-            text = (f"{'; '.join(lost)}. It was closed or liquidated outside this bot, which now closes only what is left "
-                    "of the pair.")
-            log.error("%s: %s", self.name, text)
-            notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
+            self._tell(f"{'; '.join(lost)}. It was closed or liquidated outside this bot, which now closes only what is left "
+                       "of the pair.")
             self.amounts, self.closing = (left[0], left[1]), True
             self._save()
         if unread is not None:
             raise unread
         return left, bool(lost)
+
+    def _tell(self, text: str) -> None:
+        if text != self._told:
+            self._told = text
+            log.error("%s: %s", self.name, text)
+            notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
 
     def _free(self, leg: str) -> float | None:
         """The coins of a spot ``leg`` that can be sold; None for a contract, or when the broker doesn't say."""
@@ -523,6 +556,20 @@ class PairBot:
     def step(self) -> PairEvent:
         if self.halted:
             raise PairStateError(f"{self.name} halted: {self.halted}")
+        unread = None
+        if self.side and not self.dry_run:  # needs no candles: a dead data source must not hide a lost leg (#495)
+            note = ""
+            if not self.closing:
+                try:
+                    self._still_held(act=self.guard.check() is None)
+                except Exception as exc:
+                    unread = exc
+                note = "closed or liquidated outside the bot; only the rest is closed"
+            if self.closing:
+                nan = float("nan")
+                event = PairEvent(datetime.now(timezone.utc), self.name, nan, nan, "close", nan, nan, dry_run=False, note=note)
+                self._or_halt(self._close, event)
+                return self._done(event)
         ca, cb = self.closed_closes()
         if len(ca) < self.window + 2:
             raise ValueError(f"need at least {self.window + 2} common candles, got {len(ca)}")
@@ -530,42 +577,52 @@ class PairBot:
         z, beta = float(roll.zscore.iloc[-1]), float(roll.beta.iloc[-1])
         pa, pb = float(ca.iloc[-1]), float(cb.iloc[-1])
         prob = float(reversion(roll.zscore, self.horizon, self.exit, self.stop, 2 * self.window)["probability"].iloc[-1])
-        new = 0.0 if self.closing else next_side(self.side, z, beta, self.entry, self.exit, self.stop, prob,
-                                                 self.min_probability)
+        new = next_side(self.side, z, beta, self.entry, self.exit, self.stop, prob, self.min_probability)
         event = PairEvent(datetime.now(timezone.utc), self.name, z, beta, "hold", pa, pb, dry_run=self.dry_run,
                           probability=prob)
-        if new == 0.0 == self.side and not self.closing and self.min_probability > 0 \
+        if new == 0.0 == self.side and self.min_probability > 0 \
                 and next_side(0.0, z, beta, self.entry, self.exit, self.stop) != 0.0:  # only the filter said no
             event.note = (f"not opened: the gap closes before the stop with {prob:.1%} chance in {self.horizon:g} "
                           f"candles, below {self.min_probability:.1%}" if prob == prob else
                           "not opened: the chance to close is unknown (the gap shows no reversion over the last "
                           f"{2 * self.window} candles, or there are fewer than {3 * self.window + 2})")
-        killed = self.guard.check()
-        if killed and not self.closing:  # a close that began before the switch is finished: no leg is left alone
+        killed = self.guard.check()  # a close that began before the switch was finished above: no leg is left alone
+        if killed:
             event.note = f"halted: {killed.message}"
         elif new != self.side:
-            try:
-                if self.side != 0.0:  # close what is open: the reverse of the entry, same amounts
-                    event.action, (event.amount_a, event.amount_b) = "close", self.amounts
-                    if self.dry_run:
-                        self.side, self.amounts = 0.0, (0.0, 0.0)
-                    else:
-                        self._close(event)
+            if self.side != 0.0:  # close what is open: the reverse of the entry, same amounts
+                event.action, (event.amount_a, event.amount_b) = "close", self.amounts
+                if self.dry_run:
+                    self.side, self.amounts = 0.0, (0.0, 0.0)
                 else:
-                    want = (self.stake / (1 + beta) / pa, self.stake * beta / (1 + beta) / pb)
-                    event.action = "open long" if new > 0 else "open short"
-                    event.amount_a, event.amount_b = want
-                    if self.dry_run:
-                        self.side, self.amounts = new, want
-                    else:
-                        self._open(new, want, event)
-            except PairStateError as exc:
-                self.halted = str(exc)
-                log.critical("%s", exc)
-                notify.notify("error", f"Pair bot halted: {self.name}", str(exc))
-                raise
+                    self._or_halt(self._close, event)
+            else:
+                want = (self.stake / (1 + beta) / pa, self.stake * beta / (1 + beta) / pb)
+                event.action = "open long" if new > 0 else "open short"
+                event.amount_a, event.amount_b = want
+                if self.dry_run:
+                    self.side, self.amounts = new, want
+                else:
+                    self._or_halt(self._open, new, want, event)
+        if unread is not None and event.action == "hold":  # a close has read it again by itself
+            log.warning("%s: can't check the open pair against the account (%r)", self.name, unread)
+            event.note = f"{event.note}; the account can't be read" if event.note else "the account can't be read"
+            notify.notify("error", f"Pair bot: can't read the account ({self.name})",
+                          "The open pair wasn't checked. See the log; the bot looks again at the next candle.")
+        return self._done(event)
+
+    def _or_halt(self, trade: Callable, *args) -> None:
+        try:
+            trade(*args)
+        except PairStateError as exc:
+            self.halted = str(exc)
+            log.critical("%s", exc)
+            notify.notify("error", f"Pair bot halted: {self.name}", str(exc))
+            raise
+
+    def _done(self, event: PairEvent) -> PairEvent:
         self.events.append(event)
-        log.info("%s %s z=%+.2f β=%.2f%s%s", self.name, event.action, z, beta, " (dry run)" if self.dry_run else "",
+        log.info("%s %s z=%+.2f β=%.2f%s%s", self.name, event.action, event.z, event.beta, " (dry run)" if self.dry_run else "",
                  f" [{event.note}]" if event.note else "")
         if self.on_event:
             self.on_event(event)

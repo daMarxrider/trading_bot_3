@@ -97,8 +97,12 @@ missing (locked in another order, sold or moved), the bot closes neither leg, se
 at every attempt and keeps the pair until the coins are free, or until you stop it, close the pair by hand and run
 `pair-state --forget`.
 
-The check happens when the bot closes, not at every candle: after a liquidation the other leg stays open until the next
-close signal.
+**Checking the account.** While a pair is open, a `--live` bot reads both positions at every candle, before it looks at the
+prices, so the check also runs when the data source is down. When a leg is missing, or a contract is smaller than the pair
+bought, it looks a second time a few seconds later. If that confirms it, the bot notifies you and closes the rest right away,
+without waiting for a signal. An account that can't be read gets no order, only a notification. When part of the coins of a
+spot leg is gone, the bot notifies you and sends nothing. While the kill switch is on, it only notifies: the lone leg stays
+open until you close it.
 
 **One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
 ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and
@@ -106,7 +110,7 @@ ends, also in a crash. A second `--live` bot on the same broker and legs is refu
 nothing and needs no lock.
 
 **Kill switch.** The pair bot reads the [kill switch](live-trading.md#risk-guards-and-the-kill-switch) before each step, as
-`bot run` does: it opens no pair and leaves an open one as it is, both legs, until you switch it off and restart the bot.
+`bot run` does: it opens no pair and leaves an open one as it is, also when the exchange has liquidated one of its legs, until you switch it off and restart the bot.
 A trade that already began is finished, including the rest of a partly filled close, so no leg is left alone.
 
 See [Brokers and live trading](live-trading.md).
