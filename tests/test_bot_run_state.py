@@ -64,7 +64,7 @@ def run(algos, account):  # noqa: F811
 
 def cli(*args, exit_code=0):
     res = CliRunner().invoke(main.app, list(args))
-    assert res.exit_code == exit_code, (res.output, res.exception)
+    assert res.exit_code == exit_code, res.output[-700:]
     return re.sub(r"\s+", " ", re.sub(r"\x1b\[[0-9;]*m", "", res.output))
 
 
@@ -87,7 +87,7 @@ def test_a_restart_after_the_kill_switch_does_not_buy_again(run, account):
 
 def test_another_strategy_takes_the_position_over(run, account):
     run(1.0)
-    cli("bot", "run", "ETH/USDT", "zscore_reversion", "--tf", "1d", "--once", "--no-journal", "--live", "--stake", "20")
+    cli("bot", "run", "ETH/USDT", "rsi_threshold", "--tf", "1d", "--once", "--no-journal", "--live", "--stake", "20")
     assert account.sides == [Side.BUY]
 
 
