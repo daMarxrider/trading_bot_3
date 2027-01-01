@@ -470,6 +470,18 @@ def test_a_leg_that_shrank_is_closed_as_far_as_it_is_there(tmp_path, broker, sig
     assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0 and len(alerts) == 1
 
 
+def test_a_contract_order_is_never_larger_than_the_position(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    amounts = bot.amounts
+    broker.pos[LEGS[1]] *= 0.995  # too little for an alarm
+    broker.fail[(LEGS[1], "buy")] = ccxt.InsufficientFunds("rejected")
+    with pytest.raises(ccxt.InsufficientFunds):
+        bot.step()
+    assert bot.amounts == amounts and not bot.closing, "nothing was closed"
+    bot.step()
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0 and alerts == []
+
+
 def test_more_on_the_account_than_the_pair_stays_there(tmp_path, broker, signal, alerts):
     bot = opened(broker, tmp_path / "pair.json", signal)
     broker.pos[LEGS[0]] += 5

@@ -16,7 +16,8 @@ the bot writes the pair (side, amount in each leg) to a JSON file, atomically, a
 Every trade is written ahead: the file records the trade as *pending* before the first order and after each
 fill, and only a finished trade clears it. A restart that finds a pending trade (a crash mid-trade, or an undo
 that failed) refuses to trade until someone has looked at the account and run ``tradebot bot pair-state``
-with ``--keep`` or ``--forget``. One process per state file (#469): :func:`lock_pair`. On start the saved pair is also checked against the broker's positions
+with ``--keep`` or ``--forget``. One process per state file (#469): :func:`lock_pair`. On start the saved pair is
+also checked against the broker's positions
 (:meth:`~tradebot.brokers.base.BaseBroker.leg_position`) where the broker can report them.
 
 Fills: an order still open is polled (``get_order``) for ``fill_timeout`` seconds, then the rest is cancelled
@@ -396,8 +397,9 @@ class PairBot:
         event.amount_a, event.amount_b = fills
         self._save()
 
-    def _still_held(self) -> list[float]:
-        """What the account still holds of each leg, at most what the pair bought (#479). Raises when it can't be read."""
+    def _still_held(self) -> tuple[list[float], bool]:
+        """What the account still holds of each leg, at most what the pair bought, and whether a leg (or much of it) is
+        gone (#479). Raises when the account can't be read."""
         left, lost = list(self.amounts), []
         for i, (leg, want) in enumerate(zip(self.legs, self.expected())):
             if abs(want) <= EPS or (want < 0 and ":" not in leg):  # a balance of coins can't show a short
@@ -412,13 +414,13 @@ class PairBot:
                 continue
             if there < left[i] * (1 - FEE_TOLERANCE):
                 lost.append(f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}")
-                left[i] = there
+            left[i] = min(left[i], there)  # never more than there is, also when it is only a little less
         if lost:
             text = (f"{'; '.join(lost)}. It was closed or liquidated outside this bot, which now closes only what is left "
                     "of the pair.")
             log.error("%s: %s", self.name, text)
             notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
-        return left
+        return left, bool(lost)
 
     def _free(self, leg: str) -> float | None:
         """The coins of a spot ``leg`` that can be sold; None for a contract, or when the broker doesn't say."""
@@ -457,19 +459,18 @@ class PairBot:
         return sent - filled
 
     def _close(self, event: PairEvent) -> None:
-        left = self._still_held()  # before anything is written or sent
+        left, lost = self._still_held()  # before anything is written or sent
         sell_leg = 0 if self.side > 0 else 1
         send = list(left)
         if left[sell_leg] > EPS:
             send[sell_leg] = self._sellable(self.legs[sell_leg], left[sell_leg])
-        lost = tuple(left) != tuple(self.amounts)
         event.amount_a, event.amount_b = send
         if lost:
             event.note = "closed or liquidated outside the bot; only the rest is closed"
             self.amounts, self.closing = (left[0], left[1]), True  # what is left is no pair: close it whatever the signal says
         buy_leg = 1 if self.side > 0 else 0  # long gap = long A / short B, so closing buys B back
         pending = self._begin("close")
-        error = None
+        error, closed = None, False
         for leg, side in ((buy_leg, Side.BUY), (1 - buy_leg, Side.SELL)):
             if left[leg] <= EPS:
                 continue
@@ -482,12 +483,14 @@ class PairBot:
                 break  # the other leg stays open as well: still hedged when nothing was closed
             event.orders.append(order)
             if f > 0:
+                closed = True
                 left[leg] = self._unsold(order, f, send[leg])
         if max(left) <= EPS:
             self.side, self.amounts, self.closing, self.opened = 0.0, (0.0, 0.0), False, None
         else:
-            changed = tuple(left) != tuple(self.amounts)
-            self.amounts, self.closing = (left[0], left[1]), self.closing or changed
+            self.closing = self.closing or closed
+            if self.closing:
+                self.amounts = (left[0], left[1])
             event.note = (f"closed partly; {left[0]:.8g} {self.legs[0]} / {left[1]:.8g} {self.legs[1]} left, "
                           "closed at the next candle") if self.closing else "close failed; the pair stays open"
         self._save()
