@@ -28,7 +28,8 @@ execution mode:
 
 `tradebot list brokers` shows what your installation has. Credentials go under `[brokers.<name>]` in `config.toml` (or
 [Settings](settings.md), stored in plain text), or in the environment as `TRADEBOT_<BROKER>_<KEY>`, for example
-`TRADEBOT_BINANCE_SECRET`; the environment wins. Use API keys **without withdrawal rights**.
+`TRADEBOT_BINANCE_SECRET`; the environment wins. When the app saves `config.toml`,
+it keeps the file readable by your user only. Use API keys **without withdrawal rights**.
 
 ```toml
 [brokers.binance]

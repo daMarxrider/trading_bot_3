@@ -5,6 +5,8 @@ broken file is never made worse."""
 
 import json
 import logging
+import os
+import sys
 
 import pytest
 
@@ -237,3 +239,30 @@ def test_every_text_file_is_read_and_written_as_utf8():
 def test_a_non_ascii_watchlist_is_stored_as_utf8(config_file):
     save_watchlist("Dépôt €", ["SAP.DE"])
     assert "Dépôt €".encode("utf-8") in config_file.read_bytes()
+
+
+# -- permissions: the file can hold API keys ---------------------------------------------------------------------
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX modes")
+@pytest.mark.parametrize("before, after", [(None, 0o600), (0o600, 0o600), (0o400, 0o400), (0o644, 0o600)])
+def test_a_saved_config_is_readable_by_its_owner_only(config_file, before, after):
+    if before is not None:
+        config_file.write_text('[brokers.binance]\nsecret = "x"\n')
+        config_file.chmod(before)
+    umask = os.umask(0o022)
+    try:
+        assert save_config_value("theme", "paper")
+    finally:
+        os.umask(umask)
+    assert config_file.stat().st_mode & 0o777 == after
+
+
+def test_a_failed_save_leaves_the_file_and_no_temporary_one(config_file, monkeypatch):
+    config_file.write_text('theme = "graphite"\n')
+
+    def full(fd, *_a, **_k):
+        os.close(fd)
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tradebot.config.os.fdopen", full)
+    assert save_config_value("theme", "paper") is False
+    assert config_file.read_text() == 'theme = "graphite"\n' and list(config_file.parent.iterdir()) == [config_file]
