@@ -3,7 +3,8 @@
 """Broker interface.
 
 Every broker exposes the same five calls - ``get_ticker``, ``get_klines``,
-``place_order``, ``cancel_order``, ``get_balance`` - plus an
+``place_order``, ``cancel_order``, ``get_balance`` (amounts are coins or
+shares everywhere, never contracts) - plus an
 :class:`~tradebot.core.models.ExecutionMode`:
 
 * ``LIVE``: orders go to the venue's API (Binance, KuCoin, any ccxt exchange).
@@ -55,6 +56,10 @@ class ReadOnlyBrokerError(RuntimeError):
     pass
 
 
+class OrderNotSent(ValueError):
+    """The broker class refused an order itself; nothing was sent."""
+
+
 class BaseBroker(ABC):
     name: ClassVar[str]
     title: ClassVar[str] = ""  #: display name, e.g. "KuCoin" (default: ``name`` capitalised)
@@ -92,6 +97,11 @@ class BaseBroker(ABC):
         (prices are assumed identical across venues)."""
         end = pd.Timestamp.now(tz="UTC")
         return self.data.get_ohlc(symbol, timeframe, start=end - limit * to_timedelta(timeframe), end=end).tail(limit)
+
+    def contract_size(self, symbol: str) -> float:
+        """Coins per contract; 1 where amounts are coins or shares anyway. Raises :class:`OrderNotSent` for a contract
+        whose size in coins isn't certain."""
+        return 1.0
 
     @abstractmethod
     def place_order(

@@ -428,7 +428,7 @@ Automated trading bots.
 
 ## `tradebot bot run`
 
-Run an algorithm live against a broker (dry run unless --live or --paper). Limits are off at 0; `bot kill` stops it.
+Run an algorithm live against a broker (dry run unless --live or --paper). Limits are off at 0; `bot kill` stops it. With --live the position is saved and picked up after a restart, one per broker and symbol.
 
 Arguments: `SYMBOL`, `ALGO`
 
@@ -457,6 +457,19 @@ Arguments: `SYMBOL`, `ALGO`
 | `--paper`, `--no-paper` |  | Trade a simulated account that survives restarts (see `tradebot paper`) |
 | `--journal`, `--no-journal` | `True` | Store every order in the trade journal (`tradebot journal`) |
 | `--stream`, `--no-stream` | `True` | Watch the price between closes over a websocket (polling as the fallback): intrabar stops, take-profits and risk halts act at once |
+
+## `tradebot bot checked`
+
+After an order of `bot run --live` whose outcome it couldn't tell: you looked at the account, this is what it holds.
+
+Arguments: `SYMBOL`
+
+| Option | Default | Description |
+|---|---|---|
+| `--position` |  | How much the bot holds now, in coins (0: nothing) |
+| `--entry` |  | The price it was bought at (default: the saved one) |
+| `--broker` | `binance` | Registered broker name |
+| `--sandbox`, `--no-sandbox` |  | The bot on the exchange testnet |
 
 ## `tradebot bot kill`
 

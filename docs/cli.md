@@ -137,6 +137,7 @@ tradebot bot run ETH/USDT sma_cross --tf 1h --stake 50 --paper                  
 tradebot bot run ETH/USDT sma_cross --stake 50 --max-daily-loss 20 --max-drawdown 10 --cooldown-losses 3
 tradebot bot pair-run BTC/USDT:USDT ETH/USDT:USDT --once
 tradebot bot pair-state BTC/USDT:USDT ETH/USDT:USDT   # the open pair a --live pair bot saved (--keep / --forget)
+tradebot bot checked ETH/USDT --position 0.02   # after a live order whose outcome is unknown: what the bot really holds
 tradebot bot kill                   # every running bot stops at its next check
 tradebot bots add eth-trend ETH/USDT sma_cross --tf 1h --stake 200   # several bots at once: the set in bots.toml
 tradebot bots limits --max-total-exposure 1500 --max-open-positions 3

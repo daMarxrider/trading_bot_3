@@ -2,6 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 """Pairs: spread symbols and the gap statistics (#117)."""
 
+import ccxt
 import numpy as np
 import pandas as pd
 import pytest
@@ -336,7 +337,7 @@ def stub_broker(data, fail_on=None):
 
         def place_order(self, symbol, side, amount, type=OrderType.MARKET, price=None):
             if symbol == fail_on and side.value == "sell":
-                raise RuntimeError("can't short on spot")
+                raise ccxt.InvalidOrder("can't short on spot")
             self.orders.append((symbol, side.value, amount))
             return Order(str(len(self.orders)), symbol, side, type, amount, price, OrderStatus.CLOSED)
 
@@ -352,7 +353,8 @@ def stub_broker(data, fail_on=None):
     return Stub()
 
 
-def test_pair_bot_follows_the_backtest_and_trades_both_legs():
+def test_pair_bot_follows_the_backtest_and_trades_both_legs(monkeypatch):
+    monkeypatch.setattr("tradebot.live.pairs.check_candles", lambda *a: None)  # the made-up candles are from 2020
     from tradebot.backtest.pairs import pair_backtest
     from tradebot.live import PairBot
 
@@ -378,7 +380,8 @@ def test_pair_bot_follows_the_backtest_and_trades_both_legs():
     assert broker.orders[0][:2] == (("AAA", "buy") if first.action == "open long" else ("BBB", "buy"))  # the long leg
 
 
-def test_pair_bot_dry_run_places_nothing_and_a_failed_short_is_undone():
+def test_pair_bot_dry_run_places_nothing_and_a_failed_short_is_undone(monkeypatch):
+    monkeypatch.setattr("tradebot.live.pairs.check_candles", lambda *a: None)  # the made-up candles are from 2020
     from tradebot.live import PairBot
 
     a, b = synthetic_pair(n=700, seed=11)
@@ -392,7 +395,7 @@ def test_pair_bot_dry_run_places_nothing_and_a_failed_short_is_undone():
 
     spot = stub_broker(data, fail_on="BBB")  # shorting BBB isn't possible; AAA short works but BBB short doesn't
     live = PairBot(spot, ("AAA", "BBB"), "1d", window=60, dry_run=False)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ccxt.InvalidOrder):
         for k in range(100, len(a) + 1):
             data.upto = k
             live.step()

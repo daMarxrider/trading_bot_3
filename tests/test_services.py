@@ -45,11 +45,18 @@ def test_bot_follows_target_and_ignores_forming_candle():
     assert bot.step().action == "hold"
     algo.next = 0.0
     ev = bot.step()  # FakeExchange reports 0.5 BTC free -> sells only what is available
-    assert ev.action == "sell" and ev.amount == pytest.approx(0.5) and bot.holding == 0
+    assert ev.action == "sell" and ev.amount == pytest.approx(0.5)
+    assert bot.holding == pytest.approx(1.5), "the rest is still the bot's (#473)"
+
+
+def flat_days(n):
+    """The last ``n`` closed days at price 1."""
+    today = int(pd.Timestamp.now(tz="UTC").floor("1D").timestamp() * 1000)
+    return [[today - (n - i) * 86_400_000, 1, 1, 1, 1, 1] for i in range(n)]
 
 
 def test_dry_run_places_nothing():
-    ex = FakeExchange([[i * 86_400_000, 1, 1, 1, 1, 1] for i in range(5)])
+    ex = FakeExchange(flat_days(5))
     algo = Scripted()
     algo.next = 1.0
     bot = TradingBot(BinanceBroker(exchange=ex), algo, "BTC/USDT", "1d")
@@ -57,7 +64,7 @@ def test_dry_run_places_nothing():
 
 
 def test_bot_scales_out_like_the_backtest():
-    ex = FakeExchange([[i * 86_400_000, 1, 1, 1, 1, 1] for i in range(5)])
+    ex = FakeExchange(flat_days(5))
     algo = Scripted()
     algo.next = 1.0
     bot = TradingBot(BinanceBroker(exchange=ex), algo, "BTC/USDT", "1d", stake=10.0)

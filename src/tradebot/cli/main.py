@@ -1476,9 +1476,13 @@ def bot_run(
     stream: Annotated[bool, typer.Option(help="Watch the price between closes over a websocket (polling as the "
                                               "fallback): intrabar stops, take-profits and risk halts act at once")] = True,
 ):
-    """Run an algorithm live against a broker (dry run unless --live or --paper). Limits are off at 0; `bot kill` stops it."""
+    """Run an algorithm live against a broker (dry run unless --live or --paper). Limits are off at 0; `bot kill` stops it.
+
+    With --live the position is saved and picked up after a restart, one per broker and symbol."""
+    from dataclasses import asdict
+
     from tradebot.journal import Journal
-    from tradebot.live import RiskLimits, TradingBot
+    from tradebot.live import BotSpec, RiskLimits, TradingBot
 
     from tradebot.live.risk import check_stake, check_tradable
 
@@ -1497,6 +1501,16 @@ def bot_run(
     b = create_broker(broker, **kwargs)
     if live and not b.can_trade:
         raise typer.BadParameter(f"{broker} is read-only")
+    if live and not getattr(b, "simulated", False):
+        make_algo(algo, param, members, entry, exit, fills, sizing)  # a wrong strategy is a usage error
+        try:
+            spec = BotSpec("single", symbol, algo, broker, tf, stake, "live", parse_kv(param),
+                           members.split(",") if members else None, entry, exit, fills, sizing, sandbox,
+                           risk={k: v for k, v in asdict(limits).items() if v})
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
+        _run_live_bot(spec, b, once, journal, stream)
+        return
     bot = TradingBot(b, make_algo(algo, param, members, entry, exit, fills, sizing), symbol, tf, stake,
                      dry_run=not (live or broker == "paper"), risk=limits, journal=Journal() if journal else None, on_risk=lambda e: console.print(f"[red]risk guard {e.kind}:[/] {e.message}"),
                      on_event=lambda e: console.print(
@@ -1519,6 +1533,91 @@ def bot_run(
         bot.run(max_steps=1 if once else None)
     except KeyboardInterrupt:
         console.print("stopped")
+
+
+def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None:
+    """`bot run --live`: a bot set of one, so its position and an order on its way survive a restart (#480)."""
+    from tradebot.journal import Journal
+    from tradebot.live.manager import BotManager, BotSet, single_bot
+
+    spec, folder = single_bot(spec)
+
+    def show(_name, e):
+        console.print(f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.symbol} target={e.target:.2f} "
+                      f"price={e.price:.6g} → [bold]{e.action}[/] {e.amount:.6g}"
+                      + (f" order {e.order.id} {e.order.status.value}" if e.order else "")
+                      + (f" ({e.note})" if e.note else ""))
+
+    def prices(spec, broker):
+        from tradebot.data.stream import open_stream
+
+        try:
+            s = open_stream(spec.symbol, spec.timeframe, broker=broker)
+        except ValueError as exc:
+            console.print(f"[yellow]no price stream: {exc}; acting at the closes only[/]")
+            return None
+        s.on_state(lambda state, note: console.print(f"[dim]price stream: {state}" + (f" ({note})" if note else "") + "[/]"))
+        return s
+
+    m = BotManager(BotSet([spec]), broker_factory=lambda *_: broker, allow_live=True, state_path=folder,
+                   journal_factory=Journal if journal else None, on_event=show,
+                   on_risk=lambda e: console.print(f"[red]risk guard {e.kind}:[/] {e.message}"),
+                   stream_factory=prices if stream and not once else None,
+                   check_command=f"tradebot bot checked {spec.symbol} --broker {spec.broker}"
+                                 + (" --sandbox" if spec.sandbox else ""))
+    first = not m.state_path(spec.name).exists()
+    try:
+        m.start(spec.name)
+    except ValueError as e:
+        console.print(f"[bold red]not starting:[/] {escape(str(e))}")
+        raise typer.Exit(1) from None
+    console.print(f"bot {spec.algorithm} on {spec.broker}:{spec.symbol} {spec.timeframe}, stake {spec.stake} · "
+                  f"[red]LIVE[/] · {broker.execution_mode.value}")
+    row = m.snapshot()[0]
+    if row.position > 0:
+        console.print(f"resumed the position: {row.position:.8g} bought at {row.entry:.6g}")
+    elif first:
+        _warn_about_held_coins(spec, broker)
+    try:
+        m.run(max_ticks=1 if once else None, poll=0.2)
+    except KeyboardInterrupt:
+        console.print("stopped")
+    finally:
+        m.shutdown()
+
+
+def _warn_about_held_coins(spec, broker) -> None:
+    """The first live run on a symbol: coins already on the account are not the bot's (it may have bought them before
+    it kept its state)."""
+    base = spec.symbol.split("/")[0]
+    try:
+        held = broker.get_balance().get(base)
+    except Exception as exc:
+        console.print(f"[yellow]couldn't look up what the account holds: {escape(str(exc))}[/]")
+        return
+    if held and held.total > 0:
+        console.print(f"[yellow]the account holds {held.total:.8g} {base}. The bot has no saved position, so it leaves "
+                      "them alone and may buy more.[/]")
+
+
+@bot_app.command("checked")
+def bot_checked(
+    symbol: Symbol,
+    position: Annotated[float, typer.Option(help="How much the bot holds now, in coins (0: nothing)")],
+    entry: Annotated[Optional[float], typer.Option(help="The price it was bought at (default: the saved one)")] = None,
+    broker: Broker = "binance",
+    sandbox: Annotated[bool, typer.Option(help="The bot on the exchange testnet")] = False,
+):
+    """After an order of `bot run --live` whose outcome it couldn't tell: you looked at the account, this is what it holds."""
+    from tradebot.live.manager import BotManager, BotSet, BotSpec, single_bot
+
+    try:
+        spec, folder = single_bot(BotSpec("single", symbol, "-", broker, mode="live", sandbox=sandbox))
+        BotManager(BotSet([spec]), state_path=folder).checked(spec.name, position, entry)
+    except ValueError as exc:
+        console.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    console.print(f"the bot on {spec.name} holds {position:g}; it can be started again")
 
 
 @bot_app.command("kill")

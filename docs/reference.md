@@ -8,7 +8,7 @@
 | `combos.toml` (saved combos) | next to `config.toml` | same | same |
 | `bots.toml` (the [bot set](bots.md)) | next to `config.toml` | same | same |
 | `plugins/`, `themes/` | `~/.config/tradebot/plugins/`, `.../themes/` | same | same |
-| `settings.json`, `paper_account.json`, `journal.sqlite`, `alerts.json`, `pair_bots/`, `bots/` (bot state), `KILL` (kill switch) | `$XDG_CONFIG_HOME/tradebot/` (usually `~/.config/tradebot/`) | `~/Library/Application Support/tradebot/` | `%APPDATA%\tradebot\` |
+| `settings.json`, `paper_account.json`, `journal.sqlite`, `alerts.json`, `pair_bots/`, `bots/`, `bot_run/` (bot state), `KILL` (kill switch) | `$XDG_CONFIG_HOME/tradebot/` (usually `~/.config/tradebot/`) | `~/Library/Application Support/tradebot/` | `%APPDATA%\tradebot\` |
 | Cache (candles, symbol lists) | `$XDG_CACHE_HOME/tradebot/` (usually `~/.cache/tradebot/`) | `~/Library/Caches/tradebot/` | `%LOCALAPPDATA%\tradebot\Cache\` |
 | Shell completion lookups | in the cache folder | same | same |
 

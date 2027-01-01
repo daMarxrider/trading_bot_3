@@ -4,10 +4,11 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import ClassVar
 
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import BaseBroker, OrderNotSent
 from tradebot.core.models import AssetClass, Balance, Order, OrderStatus, OrderType, Side, Ticker, to_ohlc_frame
 
 _STATUS = {"open": OrderStatus.OPEN, "closed": OrderStatus.CLOSED, "canceled": OrderStatus.CANCELED}
@@ -17,6 +18,9 @@ class CcxtBroker(BaseBroker):
     """Live-trading adapter for any ccxt exchange. Subclasses only set ``name``/``exchange_id``."""
 
     exchange_id: ClassVar[str]
+    #: ccxt counts contract amounts of this exchange in contracts, in orders and in fills (read in its code). Without
+    #: that, only contracts of one coin are traded: there both ways of counting agree.
+    counts_contracts: ClassVar[bool] = False
     asset_classes = frozenset({AssetClass.CRYPTO})
     credential_keys = ("api_key", "secret")
 
@@ -48,12 +52,28 @@ class CcxtBroker(BaseBroker):
         type, side = OrderType(type), Side(side)
         if type is OrderType.LIMIT and price is None:
             raise ValueError("limit orders need a price")
-        self.exchange.load_markets()
-        amount = float(self.exchange.amount_to_precision(symbol, amount))
+        size = self.contract_size(symbol)
+        # the 12 digits keep 0.003 / 0.001 from being cut to 2 contracts
+        amount = float(self.exchange.amount_to_precision(symbol, amount if size == 1 else float(f"{amount / size:.12g}")))
         if price is not None:
             price = float(self.exchange.price_to_precision(symbol, price))
         raw = self.exchange.create_order(symbol, type.value, side.value, amount, price)
-        return self._order(raw, symbol, side, type, amount, price)
+        return self._order(raw, symbol, side, type, amount, price, size)
+
+    def contract_size(self, symbol: str) -> float:
+        self.exchange.load_markets()
+        market = self.exchange.market(symbol)
+        if not market.get("contract"):
+            return 1.0
+        if market.get("option") or market.get("linear") is not True or market.get("settle") != market.get("quote"):
+            raise OrderNotSent(f"{symbol}: only linear futures and perpetuals (settled in the quote currency) are traded; "
+                               "an inverse contract or an option isn't worth a fixed number of coins")
+        size = float(market.get("contractSize") or 0)
+        if not (math.isfinite(size) and size > 0):
+            raise OrderNotSent(f"{symbol}: {self.name} doesn't say how many coins a contract is")
+        if size != 1 and not self.counts_contracts:
+            raise OrderNotSent(f"{symbol}: a contract is {size:g} coins, and it isn't verified how {self.name} counts them")
+        return size
 
     def cancel_order(self, order_id: str, symbol: str | None = None) -> bool:
         self.exchange.cancel_order(order_id, symbol)
@@ -65,7 +85,9 @@ class CcxtBroker(BaseBroker):
         raw = self.exchange.fetch_order(order_id, symbol)
         side = Side(raw.get("side") or "buy")
         type = OrderType(raw.get("type") if raw.get("type") in ("market", "limit") else "market")
-        return self._order(raw, symbol, side, type, float(raw.get("amount") or 0), raw.get("price"))
+        known = symbol or raw.get("symbol")
+        size = self.contract_size(known) if known else 1.0
+        return self._order(raw, symbol, side, type, float(raw.get("amount") or 0), raw.get("price"), size)
 
     def leg_position(self, symbol: str) -> float | None:
         """Contracts (futures, perpetuals): the open position, signed, in base units; spot: the base balance."""
@@ -94,17 +116,18 @@ class CcxtBroker(BaseBroker):
         }
 
     @staticmethod
-    def _order(raw, symbol, side, type, amount, price) -> Order:
+    def _order(raw, symbol, side, type, amount, price, size=1.0) -> Order:
+        """``size``: coins per contract; ``raw`` and ``amount`` count contracts, the result coins."""
         ts = raw.get("timestamp")
         return Order(
             id=str(raw["id"]),
             symbol=raw.get("symbol") or symbol,
             side=side,
             type=type,
-            amount=float(raw.get("amount") or amount),
+            amount=float(raw.get("amount") or amount) * size,
             price=raw.get("average") or raw.get("price") or price,
             status=_STATUS.get(raw.get("status"), OrderStatus.OPEN),
-            filled=float(raw.get("filled") or 0),
+            filled=float(raw.get("filled") or 0) * size,
             timestamp=datetime.fromtimestamp(ts / 1000, timezone.utc) if ts else None,
             raw=raw,
         )
@@ -112,12 +135,14 @@ class CcxtBroker(BaseBroker):
 
 class BinanceBroker(CcxtBroker):
     name = "binance"
+    counts_contracts = True
     exchange_id = "binance"
 
 
 class KucoinBroker(CcxtBroker):
     name = "kucoin"
     title = "KuCoin"
+    counts_contracts = True
     exchange_id = "kucoin"
     credential_keys = ("api_key", "secret", "password")  # KuCoin API passphrase
 

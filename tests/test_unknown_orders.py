@@ -4,14 +4,19 @@
 Offline, with fake brokers."""
 
 import json
+from types import SimpleNamespace
 
+import ccxt
 import pytest
+import requests
 from typer.testing import CliRunner
 
+from tradebot.brokers.base import ReadOnlyBrokerError
+from tradebot.brokers.crypto import BinanceBroker
 from tradebot.cli.main import app
 from tradebot.core.models import Order, OrderStatus, OrderType, Side
 from tradebot.live.manager import BotManager, BotSet, BotSpec, save_bots
-from tradebot.live.orders import OrderUnknown, ambiguous, settle
+from tradebot.live.orders import OrderUnknown, refused, settle
 
 from .test_bot_manager import NOON, FakeBroker, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -101,7 +106,7 @@ def test_a_timed_out_sale_is_not_sent_again_inside_the_candle(tmp_path, algos): 
 
 
 def test_a_refused_order_is_tried_again(tmp_path, algos):  # noqa: F811
-    broker = Exchange(fails=ValueError("insufficient funds"))
+    broker = Exchange(fails=ccxt.InsufficientFunds("insufficient funds"))
     m, bot = desk(tmp_path, broker)
     assert step(m, algos, 1.0) is None and bot.pending == ""
     assert step(m, algos, 1.0).action == "buy" and bot.holding == 1.0
@@ -154,11 +159,119 @@ def test_the_checked_command(tmp_path, config_dir):  # noqa: F811
     assert again.exit_code == 1 and "no order to check" in again.output
 
 
-@pytest.mark.parametrize("error, unknown", [("RequestTimeout", True), ("BadResponse", True), ("InsufficientFunds", False),
-                                            ("InvalidOrder", False)])
-def test_which_exchange_errors_leave_the_order_open(error, unknown):
-    ccxt = pytest.importorskip("ccxt")
-    assert ambiguous(getattr(ccxt, error)("x")) is unknown
+@pytest.mark.parametrize("error, is_refused", [
+    ("InsufficientFunds", True), ("InvalidOrder", True), ("BadSymbol", True), ("PermissionDenied", True),
+    ("MarketClosed", True), ("RequestTimeout", False), ("BadResponse", False), ("OperationFailed", False),
+    ("ExchangeError", False), ("DuplicateOrderId", False), ("OrderNotFound", False)])
+def test_only_a_known_refusal_means_that_nothing_was_placed(error, is_refused):
+    assert refused(getattr(ccxt, error)("x")) is is_refused
+
+
+@pytest.mark.parametrize("exc", [TimeoutError(), ConnectionError(), KeyError("id"), ValueError("?"), RuntimeError("?")])
+def test_a_failure_of_unknown_kind_is_no_refusal(exc):
+    assert not refused(exc)
+
+
+def test_brokers_that_never_send_an_order_always_refuse():
+    class Paper:
+        simulated = True
+
+    assert refused(ReadOnlyBrokerError("read-only")) and refused(ValueError("not enough cash"), Paper())
+
+
+class Response(SimpleNamespace):
+    """What ``requests`` returns, as far as ccxt looks at it."""
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.exceptions.HTTPError(str(self.status_code), response=self)
+
+
+def binance(status, body, sent):
+    """The real ccxt class, its HTTP requests answered with ``body``."""
+    ex = ccxt.binance({"apiKey": "k", "secret": "s"})
+    ex.set_markets([ex.safe_market_structure({
+        "id": "ETHUSDT", "symbol": "ETH/USDT", "base": "ETH", "quote": "USDT", "baseId": "ETH", "quoteId": "USDT",
+        "type": "spot", "spot": True, "active": True, "precision": {"amount": 0.0001, "price": 0.01},
+        "info": {"orderTypes": ["MARKET", "LIMIT"]}})])
+
+    def request(method, url, **_kw):
+        sent.append(method)
+        return Response(status_code=status, reason="", text=body, content=body.encode(), url=url,
+                        headers={"Content-Type": "application/json"})
+
+    ex.session.request = request
+    return BinanceBroker(exchange=ex)
+
+
+@pytest.mark.parametrize("status, body, orders", [
+    (500, '{"code":-1006,"msg":"An unexpected response was received. Execution status unknown."}', 1),
+    (500, '{"code":-1001,"msg":"Internal error; unable to process your request."}', 1),
+    (504, '{"code":-1007,"msg":"Timeout waiting for response from backend server."}', 1),
+    (200, "{}", 1),
+    (400, '{"code":-2010,"msg":"Account has insufficient balance for requested action."}', 2),
+], ids=["-1006", "-1001", "-1007", "unreadable", "refused"])
+def test_binance_answers_that_leave_the_order_open_are_not_followed_by_another(tmp_path, algos, status, body, orders):  # noqa: F811
+    sent = []
+    broker = binance(status, body, sent)
+    broker.get_klines = FakeBroker().get_klines
+    m, bot = desk(tmp_path, broker)
+    step(m, algos, 1.0)
+    step(m, algos, 1.0)
+    assert sent.count("POST") == orders and bool(bot.pending) is (orders == 1)
+
+
+# -- what the bot holds is always written down (#467, #481) ------------------------------------------------------------
+STATE_LOST = [("", "can't be read"), ("{", "can't be read"), ("[]", "not a JSON object"),
+              ('{"mode": "live", "symbol": "ETH/USDT"}', "doesn't say what the bot holds"),
+              ('{"mode": "live", "position": "many"}', "can't be read"), ('{"mode": "live", "position": NaN}', "not a number")]
+
+
+@pytest.mark.parametrize("text, reason", STATE_LOST)
+def test_a_live_bot_does_not_start_on_a_damaged_state(tmp_path, algos, text, reason):  # noqa: F811
+    m, _ = desk(tmp_path, Exchange())
+    step(m, algos, 1.0)
+    m.shutdown()
+    path = tmp_path / "state" / "x.json"
+    path.write_text(text)
+    broker = Exchange()
+    with pytest.raises(ValueError, match=f"{reason}.*Check the account on binance"):
+        desk(tmp_path, broker)
+    assert broker.orders == [] and path.read_text() == text
+
+
+def test_a_dry_bot_starts_over_on_a_damaged_state(tmp_path, algos, caplog):  # noqa: F811
+    path = tmp_path / "state" / "x.json"
+    path.parent.mkdir()
+    path.write_text("{")
+    m = BotManager(BotSet([BotSpec("x", "ETH/USDT", "x")]), broker_factory=lambda n, sb: FakeBroker(),
+                   state_path=tmp_path / "state")
+    m.start("x")
+    assert m.running() == ["x"] and "it starts without a position" in caplog.text
+
+
+def full(*_a):
+    raise OSError(28, "No space left on device")
+
+
+def test_a_live_order_that_cant_be_written_down_is_not_sent(tmp_path, algos, alerts, monkeypatch):  # noqa: F811
+    broker = Exchange()
+    m, bot = desk(tmp_path, broker)
+    monkeypatch.setattr("tradebot.live.state.os.replace", full)
+    assert step(m, algos, 1.0) is None
+    assert broker.orders == [] and bot.pending == "" and bot.holding == 0
+    assert alerts == ["Bot step failed: x"] and "No space left" in m._runners["x"].error
+    monkeypatch.undo()
+    m.stop("x")
+
+
+def test_a_live_bot_whose_state_cant_be_saved_does_not_start(tmp_path, algos, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("tradebot.live.state.os.replace", full)
+    m = BotManager(BotSet([SPEC]), broker_factory=lambda n, sb: Exchange(), allow_live=True,
+                   state_path=tmp_path / "state")
+    with pytest.raises(ValueError, match="state can't be saved"):
+        m.start("x")
+    assert m.running() == []
 
 
 # -- how much filled ---------------------------------------------------------------------------------------------------

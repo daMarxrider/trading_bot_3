@@ -4,6 +4,7 @@
 
 import json
 
+import ccxt
 import pytest
 
 import tradebot.live.pairs as lp
@@ -19,6 +20,7 @@ LEGS = ("AAA/USDT:USDT", "BBB/USDT:USDT")
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
     monkeypatch.setattr(lp.notify, "notify", lambda *a, **k: 0)
+    monkeypatch.setattr(lp, "check_candles", lambda *a: None)  # the made-up candles are from 2020
 
 
 @pytest.fixture
@@ -181,9 +183,9 @@ def test_partial_close_keeps_closing_the_rest_whatever_the_signal(tmp_path, brok
     signal["side"] = -1.0  # short the gap: long B, short A
     bot.step()
     amt_a, amt_b = bot.amounts
-    broker.fail[(LEGS[1], "sell")] = RuntimeError("rejected")  # A bought back, selling B fails
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("rejected")  # A bought back, selling B fails
     signal["side"] = 0.0
-    with pytest.raises(RuntimeError, match="rejected"):
+    with pytest.raises(ccxt.InsufficientFunds, match="rejected"):
         bot.step()
     assert bot.side == -1.0 and bot.closing and bot.amounts == (0.0, pytest.approx(amt_b))
     restarted = make(broker, path)
@@ -196,14 +198,14 @@ def test_partial_close_keeps_closing_the_rest_whatever_the_signal(tmp_path, brok
 def test_rejected_short_is_undone_and_a_failed_undo_halts(tmp_path, broker, signal):
     path = tmp_path / "pair.json"
     bot = make(broker, path)
-    broker.fail[(LEGS[1], "sell")] = RuntimeError("can't short")
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("can't short")
     signal["side"] = 1.0
-    with pytest.raises(RuntimeError, match="can't short"):
+    with pytest.raises(ccxt.InsufficientFunds, match="can't short"):
         bot.step()
     assert bot.side == 0.0 and broker.pos[LEGS[0]] == pytest.approx(0.0) and saved(path)["pending"] is None
 
-    broker.fail[(LEGS[1], "sell")] = RuntimeError("can't short")
-    broker.fail[(LEGS[0], "sell")] = RuntimeError("exchange down")  # the undo fails as well
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("exchange down")  # the undo fails as well
     with pytest.raises(PairStateError, match="undoing the purchase failed"):
         bot.step()
     assert bot.halted and saved(path)["pending"]["problem"]
@@ -223,8 +225,8 @@ def test_a_timeout_while_placing_halts_because_the_order_may_exist(tmp_path, bro
     assert saved(path)["pending"]["orders"][0]["filled"] is None
 
     other = make(broker, tmp_path / "other.json")  # a plain rejection is no doubt: nothing is pending
-    broker.fail[(LEGS[0], "buy")] = RuntimeError("insufficient margin")
-    with pytest.raises(RuntimeError, match="margin"):
+    broker.fail[(LEGS[0], "buy")] = ccxt.InsufficientFunds("insufficient margin")
+    with pytest.raises(ccxt.InsufficientFunds, match="margin"):
         other.step()
     assert saved(tmp_path / "other.json")["pending"] is None and other.side == 0.0
 
@@ -284,7 +286,7 @@ def test_ccxt_futures_positions_and_open_market_orders():
 
         def market(self, symbol):
             return {"symbol": symbol, "base": symbol.split("/")[0], "contract": symbol.endswith(":USDT"),
-                    "contractSize": 1}
+                    "linear": True, "quote": "USDT", "settle": "USDT", "contractSize": 1}
 
         def amount_to_precision(self, symbol, amount):
             return f"{amount:.3f}"
@@ -385,10 +387,20 @@ def test_a_half_finished_close_is_completed_despite_the_kill_switch(tmp_path, br
     signal["side"] = 1.0
     bot.step()
     signal["side"] = 0.0
-    broker.fail[(LEGS[0], "sell")] = RuntimeError("rejected")  # the short leg is bought back, the long one stays
-    with pytest.raises(RuntimeError):
+    broker.fail[(LEGS[0], "sell")] = ccxt.InsufficientFunds("rejected")  # the short leg is bought back, the long one stays
+    with pytest.raises(ccxt.InsufficientFunds):
         bot.step()
     assert broker.pos[LEGS[0]] > 0 and broker.pos[LEGS[1]] == pytest.approx(0)
     kill["on"] = True
     bot.step()
     assert broker.pos[LEGS[0]] == pytest.approx(0) and bot.side == 0
+
+
+def test_a_failure_of_unknown_kind_halts_the_pair_too(tmp_path, broker, signal):
+    path = tmp_path / "pair.json"
+    bot = make(broker, path)
+    broker.fail[(LEGS[0], "buy")] = ccxt.OperationFailed("-1006 execution status unknown")
+    signal["side"] = 1.0
+    with pytest.raises(PairStateError, match="may have gone through"):
+        bot.step()
+    assert saved(path)["pending"]["orders"][0]["filled"] is None and broker.orders == []

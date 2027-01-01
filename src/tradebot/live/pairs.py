@@ -37,7 +37,6 @@ import json
 import logging
 import os
 import re
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -54,14 +53,15 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.orders import ambiguous, settle
+from tradebot.live.candles import check_candles
+from tradebot.live.orders import FEE_TOLERANCE, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
+from tradebot.live.state import write_json_atomic
 
 log = logging.getLogger(__name__)
 STATE_VERSION = 1
 EPS = 1e-12
 FULL = 1 - 1e-3  #: a fill this close to the order counts as complete (exchange rounding)
-TOLERANCE = 0.01  #: the account may hold this much less than the saved pair (fees taken in the asset)
 
 
 class PairStateError(RuntimeError):
@@ -83,21 +83,6 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def write_json_atomic(path: Path, data: dict) -> None:
-    """Temp file in the same folder, fsync, then rename: a crash leaves the old file or the new one."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=1)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 def read_pair_state(path: Path | str) -> dict | None:
@@ -213,12 +198,19 @@ class PairBot:
                 "`tradebot bot pair-state` with --keep (the saved pair is right) or --forget (these legs are flat)")
         self.side, self.amounts, self.closing = s["side"], tuple(s["amounts"]), s["closing"]
         self.opened = s.get("opened")
+        if self.side and "unit" not in s and any(":" in leg for leg in self.legs):
+            try:  # older versions booked what the exchange reported: contracts (#465)
+                sizes = [self.broker.contract_size(leg) for leg in self.legs]
+            except Exception as exc:
+                raise PairStateError(f"{self.name}: an older version saved the pair in contracts, and how many coins that "
+                                     f"is can't be told ({exc})") from exc
+            self.amounts = (self.amounts[0] * sizes[0], self.amounts[1] * sizes[1])
         if self.side:
             log.info("%s: resumed the open pair %s (%.8g / %.8g) from %s", self.name,
                      "long" if self.side > 0 else "short", *self.amounts, self.state_path)
 
     def state(self, pending: dict | None = None) -> dict:
-        return {"version": STATE_VERSION, "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
+        return {"version": STATE_VERSION, "unit": "coins", "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
                 "closing": self.closing, "opened": self.opened, "updated": _now(), "pending": pending}
 
     def _save(self, pending: dict | None = None) -> None:
@@ -259,7 +251,7 @@ class PairBot:
             elif not want:
                 if abs(held) > EPS:
                     notes.append(f"{leg}: the account holds {held:+.8g} although this bot has no open pair")
-            elif held * want <= 0 or abs(held) < abs(want) * (1 - TOLERANCE):
+            elif held * want <= 0 or abs(held) < abs(want) * (1 - FEE_TOLERANCE):
                 problems.append(f"{leg}: the saved pair holds {want:+.8g}, the account {held:+.8g}")
         for n in notes:
             log.warning("%s: %s", self.name, n)
@@ -288,7 +280,7 @@ class PairBot:
         try:
             order = self.broker.place_order(symbol, side, amount)
         except Exception as exc:
-            if ambiguous(exc):
+            if not refused(exc, self.broker):
                 raise self._halt(pending, f"{side.value} {amount:.8g} {symbol} failed with {exc!r}; "
                                           "the order may have gone through") from exc
             rec["filled"], rec["error"] = 0.0, str(exc)
@@ -313,6 +305,8 @@ class PairBot:
     def _open(self, new: float, want: tuple[float, float], event: PairEvent) -> None:
         buy_leg = 0 if new > 0 else 1
         buy, sell = self.legs[buy_leg], self.legs[1 - buy_leg]
+        for leg in self.legs:
+            self.broker.contract_size(leg)  # raises when one can't be traded, before the other is bought
         pending = self._begin(event.action)
         try:
             first, f1 = self._place(buy, Side.BUY, want[buy_leg], pending)
@@ -393,11 +387,14 @@ class PairBot:
     def closed_closes(self) -> tuple[pd.Series, pd.Series]:
         """Close prices of both legs (the second in the first's currency), without the candle still forming."""
         a, b = self.broker.data.pair_legs(self.legs, self.timeframe, bars=self.history)
+        for leg, df in zip(self.legs, (a, b)):
+            check_candles(df, leg, self.timeframe)
         ca, cb = a["close"], b["close"]
         step = to_timedelta(self.timeframe)
         if len(ca) and ca.index[-1] + step > pd.Timestamp.now(tz="UTC"):
             ca, cb = ca.iloc[:-1], cb.iloc[:-1]
         both = pd.concat([ca, cb], axis=1, join="inner").dropna()
+        check_candles(both, self.legs, self.timeframe)  # the newest candle both legs have
         return both.iloc[:, 0], both.iloc[:, 1]
 
     def step(self) -> PairEvent:
@@ -463,6 +460,7 @@ class PairBot:
                 raise
             except Exception:
                 log.exception("pair bot step failed for %s; retrying next candle", self.name)
+                notify.notify("error", f"Pair bot step failed: {self.name}", "See the log; retrying next candle.")
             n += 1
             if max_steps is not None and n >= max_steps:
                 break

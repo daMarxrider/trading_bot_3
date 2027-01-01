@@ -276,11 +276,19 @@ def run_bot(**kw):
     return bot
 
 
+@pytest.fixture
+def old_candles_are_fine(monkeypatch):
+    """The made-up candles are from 2020."""
+    monkeypatch.setattr("tradebot.live.pairs.check_candles", lambda *a: None)
+
+
+@pytest.mark.usefixtures("old_candles_are_fine")
 def test_the_bot_reports_the_chance_with_every_candle_once_it_is_known():
     bot = run_bot()
     assert not math.isnan(bot.events[-1].probability)
 
 
+@pytest.mark.usefixtures("old_candles_are_fine")
 def test_the_bot_follows_the_filtered_backtest():
     a, b = synthetic_pair(n=700, seed=11)
     bot = run_bot(min_probability=0.7)
@@ -288,6 +296,7 @@ def test_the_bot_follows_the_filtered_backtest():
     assert bot.side == ref.iloc[-1]
 
 
+@pytest.mark.usefixtures("old_candles_are_fine")
 def test_the_bot_says_when_the_filter_kept_it_out():
     notes = [e.note for e in run_bot(min_probability=0.99).events if e.note.startswith("not opened")]
     assert any(re.fullmatch(r"not opened: the gap closes before the stop with \d+\.\d% chance in 30 candles, "
