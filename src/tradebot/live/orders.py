@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import time
 
-from tradebot.brokers.base import BaseBroker, ReadOnlyBrokerError
+from tradebot.brokers.base import BaseBroker, OrderNotSent, ReadOnlyBrokerError
 from tradebot.core.models import Order, OrderStatus
 
 log = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ def refused(exc: BaseException, broker: BaseBroker | None = None) -> bool:
     """Whether a failure to place an order means for certain that nothing was placed: the exchange said why it
     refused it, or the broker never sends any. Every other failure leaves the outcome open (#464), also one nobody
     has seen before, such as an answer that can't be read."""
-    if isinstance(exc, ReadOnlyBrokerError) or getattr(broker, "simulated", False):
+    if isinstance(exc, (OrderNotSent, ReadOnlyBrokerError)) or getattr(broker, "simulated", False):
         return True
     try:
         import ccxt

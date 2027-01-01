@@ -89,6 +89,21 @@ fee = 0.001
 
 The app's [Bots page](bots.md#in-the-app-the-bots-page) runs dry-run and paper bots and shows their positions and P&L.
 
+## Futures and perpetuals
+
+Amounts are coins everywhere: in the stake, the limits, the saved position and the journal. Exchanges count futures in
+contracts, for example 0.001 BTC each, and the bot converts. It rounds down to whole contracts, so a stake below one
+contract is refused, and a scale-out sells a little less than asked or, below one contract, nothing.
+
+The bots trade linear contracts only (settled in the quote currency, `BTC/USDT:USDT`), on Binance and KuCoin. On other
+exchanges a contract must be exactly one coin, as it isn't verified how they count. Inverse contracts
+(`BTC/USD:BTC`) and options are refused.
+
+A single bot on a contract goes long only. Before it sells, it looks up the position on the account and never sells more
+than that, so it doesn't open a short after you closed the position by hand or it was liquidated.
+
+Older versions counted contracts as coins. A position they saved is converted when the bot starts.
+
 ## Risk guards and the kill switch
 
 All limits are optional and off at 0. Money is in the quote currency; drawdown is measured in percent of the stake on

@@ -180,7 +180,7 @@ class TradingBot:
             event.note = f"{event.note}, " if event.note else ""
             event.note += f"{filled:.6g} of {event.order.amount:.6g} filled"
             event.amount = filled
-        elif side is Side.BUY:
+        else:  # also a sale: on futures it is rounded to whole contracts (#465)
             event.amount = filled
         return True
 
@@ -191,13 +191,30 @@ class TradingBot:
         event.action, event.amount, event.note = "hold", 0.0, f"halted: {self.pending}; check the account"
         return False
 
+    @property
+    def is_contract(self) -> bool:
+        """A future or perpetual, as ccxt writes them: ``BTC/USDT:USDT``."""
+        return ":" in self.symbol
+
+    def _sellable(self) -> float | None:
+        """How much of the symbol the account can sell, None when it doesn't say."""
+        if self.is_contract:  # a position, not coins on the account
+            held = self.broker.leg_position(self.symbol)
+            return None if held is None else max(held, 0.0)
+        held = self.broker.get_balance().get(self.base_asset)
+        return held.free if held else None
+
     def _sell(self, event: BotEvent, target: float = 0.0) -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
-        available = self.broker.get_balance().get(self.base_asset) if not self.dry_run else None
+        free = self._sellable() if not self.dry_run else None
         fraction = self.fraction if self.fraction > 0 else 1.0
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
-        event.amount = min(share, available.free) if available else share
+        event.amount = share if free is None else min(share, free)
+        if free == 0 and self.is_contract:  # closed by hand or liquidated: a sale would open a short
+            event.action, event.amount = "hold", 0.0
+            event.note = f"nothing sold: the account has no long position in {self.symbol}"
+            return
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):

@@ -198,12 +198,19 @@ class PairBot:
                 "`tradebot bot pair-state` with --keep (the saved pair is right) or --forget (these legs are flat)")
         self.side, self.amounts, self.closing = s["side"], tuple(s["amounts"]), s["closing"]
         self.opened = s.get("opened")
+        if self.side and "unit" not in s and any(":" in leg for leg in self.legs):
+            try:  # older versions booked what the exchange reported: contracts (#465)
+                sizes = [self.broker.contract_size(leg) for leg in self.legs]
+            except Exception as exc:
+                raise PairStateError(f"{self.name}: an older version saved the pair in contracts, and how many coins that "
+                                     f"is can't be told ({exc})") from exc
+            self.amounts = (self.amounts[0] * sizes[0], self.amounts[1] * sizes[1])
         if self.side:
             log.info("%s: resumed the open pair %s (%.8g / %.8g) from %s", self.name,
                      "long" if self.side > 0 else "short", *self.amounts, self.state_path)
 
     def state(self, pending: dict | None = None) -> dict:
-        return {"version": STATE_VERSION, "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
+        return {"version": STATE_VERSION, "unit": "coins", "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
                 "closing": self.closing, "opened": self.opened, "updated": _now(), "pending": pending}
 
     def _save(self, pending: dict | None = None) -> None:
@@ -298,6 +305,8 @@ class PairBot:
     def _open(self, new: float, want: tuple[float, float], event: PairEvent) -> None:
         buy_leg = 0 if new > 0 else 1
         buy, sell = self.legs[buy_leg], self.legs[1 - buy_leg]
+        for leg in self.legs:
+            self.broker.contract_size(leg)  # raises when one can't be traded, before the other is bought
         pending = self._begin(event.action)
         try:
             first, f1 = self._place(buy, Side.BUY, want[buy_leg], pending)

@@ -285,7 +285,7 @@ def test_ccxt_futures_positions_and_open_market_orders():
 
         def market(self, symbol):
             return {"symbol": symbol, "base": symbol.split("/")[0], "contract": symbol.endswith(":USDT"),
-                    "contractSize": 1}
+                    "linear": True, "quote": "USDT", "settle": "USDT", "contractSize": 1}
 
         def amount_to_precision(self, symbol, amount):
             return f"{amount:.3f}"

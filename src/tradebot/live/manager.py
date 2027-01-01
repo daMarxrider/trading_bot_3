@@ -580,6 +580,13 @@ class BotManager:
             broker = self._brokers[key]
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
+            coins = 1.0
+            if held > 0 and same and spec.mode == "live" and ":" in spec.symbol and "unit" not in saved:
+                try:  # older versions booked what the exchange reported: contracts (#465)
+                    coins = broker.contract_size(spec.symbol)
+                except Exception as exc:
+                    raise ValueError(f"{name}: an older version saved its position in contracts, and how many coins that "
+                                     f"is can't be told ({exc})") from None
             try:
                 algo = spec.build_algorithm()
             except (KeyError, ValueError, TypeError) as exc:
@@ -589,7 +596,7 @@ class BotManager:
                              journal=self._journal_factory() if self._journal_factory else None)
             r.events.clear()
             if saved and same is not False:  # resume
-                bot.holding, bot.fraction = float(saved.get("position", 0)), float(saved.get("fraction", 0))
+                bot.holding, bot.fraction = float(saved.get("position", 0)) * coins, float(saved.get("fraction", 0))
                 bot.entry_price, bot.realized = float(saved.get("entry", 0)), float(saved.get("realized", 0))
                 bot.last_price = float(saved.get("last", 0))
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
@@ -834,7 +841,7 @@ class BotManager:
             entry = entry or float(saved.get("entry") or 0) or float(saved.get("last") or 0)
             if position > 0 and not entry:
                 raise ValueError("say at what price it was bought with --entry")
-            saved.update(position=position, entry=entry if position else 0.0, pending="", open_pnl=0.0,
+            saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="", open_pnl=0.0,
                          fraction=(float(saved.get("fraction") or 0) or 1.0) if position else 0.0)
             write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
@@ -871,7 +878,7 @@ class BotManager:
         data = {"name": r.started.name, "symbol": r.started.symbol, "mode": r.started.mode, "broker": broker,
                 "sandbox": sandbox, "pid": os.getpid(), "day": day, "day_pnl": day_pnl,
                 "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
-                "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
+                "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
                 "open_pnl": open_, "pending": bot.pending, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
             write_json_atomic(self.state_path(r.started.name), data)
