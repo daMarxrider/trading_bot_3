@@ -17,7 +17,8 @@ With a :class:`~tradebot.data.cache.DiskCache` (#63), candles also survive resta
 cached series and asks the providers only for what's missing, plus the last two cached candles again (the
 newest may have been incomplete; the one before shows whether a stock's history was split- or
 dividend-adjusted since, which makes the engine fetch it again in full). Offline, the cached candles are
-returned with ``df.attrs["offline"] = True``.
+returned with ``df.attrs["offline"] = True``. ``df.attrs["stale"]`` is stricter: True only when no provider gave the
+newest candles, so live bots don't trade on them (#466); one failing provider of several is no harm.
 
 Every candle remembers which provider it came from (#273), also on disk. ``df.attrs["sources"]`` names them,
 most candles first. Where a provider's candles meet another provider's, the engine asks for a few candles of
@@ -211,8 +212,11 @@ class MarketDataEngine:
             fetch = self._fetch(symbol, timeframe, asset_class, start, end, step, None, None, None, False)
             result, errors, fetched = fetch.candles, fetch.errors, fetch.fetched
         origin = fetch.origin
+        stale = False
         if errors and cached is not None:  # offline or failing: fill in what the cache has
             part = cached[(cached.index >= start) & (cached.index < end)]
+            # no source gave the newest candles: they are as old as the cache, the last one perhaps half finished
+            stale = not part.empty and (result is None or result.empty or part.index[-1] > result.index[-1])
             result = part if result is None else result.combine_first(part)
             origin = _merge_origin(origin, cached_origin, result.index)
         if result is None or result.empty:
@@ -224,6 +228,7 @@ class MarketDataEngine:
         result = result.copy()
         if errors and cached is not None:
             result.attrs["offline"] = True
+        result.attrs["stale"] = stale
         result.attrs["sources"] = _sources(origin, result.index)
         result.attrs["disagree"] = fetch.disagree
         if self._cache is not None and keep and not errors:
@@ -233,7 +238,9 @@ class MarketDataEngine:
     def pair_legs(self, legs, timeframe="1d", start=None, end=None, asset_class=None, bars=None):
         """Candles of both legs of a pair, the second one in the first one's currency."""
         a, b = (self.get_ohlc(leg, timeframe, start, end, asset_class, bars) for leg in legs)
-        return a, self._in_currency_of(legs, b, timeframe, start, end, bars)
+        converted = self._in_currency_of(legs, b, timeframe, start, end, bars)
+        converted.attrs["stale"] = bool(b.attrs.get("stale") or converted.attrs.get("stale"))  # a stale rate counts too
+        return a, converted
 
     def _in_currency_of(self, legs, b, timeframe, start, end, bars) -> pd.DataFrame:
         """The second leg's candles in the first leg's currency, so the gap isn't partly an exchange rate.
@@ -272,6 +279,7 @@ class MarketDataEngine:
         out = b.copy()
         for col in ("open", "high", "low", "close"):
             out[col] = b[col] * rate * fb / fa
+        out.attrs["stale"] = bool(fx.attrs.get("stale"))
         return out
 
     def _fetch(self, symbol, timeframe, asset_class, start, end, step, cached, cached_origin, listed,

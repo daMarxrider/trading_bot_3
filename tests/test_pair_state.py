@@ -19,6 +19,7 @@ LEGS = ("AAA/USDT:USDT", "BBB/USDT:USDT")
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
     monkeypatch.setattr(lp.notify, "notify", lambda *a, **k: 0)
+    monkeypatch.setattr(lp, "check_candles", lambda *a: None)  # the made-up candles are from 2020
 
 
 @pytest.fixture

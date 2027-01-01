@@ -119,6 +119,10 @@ A bot resumes where it stopped: after every step it saves its position, entry pr
 coins it didn't buy there. A **live** bot whose saved position comes from a version that didn't record the account does
 not start: the message says which two fields to add to the file (the bot bought it there) or to delete the file.
 
+Two processes never run the same bot: the one that runs it holds a lock (`bots/<name>.lock`), which the system releases
+when the process ends, also after a crash. The file itself stays; you can ignore it. Don't share the config folder between
+two computers, as not every network drive passes locks on.
+
 Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
 order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 

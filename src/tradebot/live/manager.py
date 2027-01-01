@@ -27,8 +27,8 @@ reboot: ``tradebot bots run`` starts every enabled bot again (run it from a syst
 
 Every running bot writes its state (position, P&L, the last events, a heartbeat) to ``bots/<name>.json`` in the config
 folder after each step and once a minute, so a dashboard in another process can show it, a restarted bot resumes its
-position, and the same bot is never run by two processes. A ``<name>.stop`` file next to it asks the process running
-the bot to stop it (``tradebot bots stop``).
+position. ``<name>.lock`` is locked while a process runs the bot, so no second one does; the lock ends with its process.
+A ``<name>.stop`` file asks the process running the bot to stop it (``tradebot bots stop``).
 
 One scheduler thread steps all bots, each just after its candle closes, so bots that share a broker (the paper account)
 never trade at the same time.
@@ -55,6 +55,7 @@ from tradebot import notify
 from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
+from tradebot.live.lock import FileLock, Locked
 from tradebot.live.risk import RiskLimits, check_limit, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
@@ -463,6 +464,7 @@ class _Runner:
         self.error = ""
         self.events: deque[dict] = deque(maxlen=EVENTS_KEPT)
         self.stepping = False
+        self.lock: FileLock | None = None  #: held while ``bot`` runs, so no other process runs it
         self.stopping = False  #: stopped in the middle of a step: the scheduler's thread finishes and saves it
 
     @property
@@ -541,6 +543,43 @@ class BotManager:
     def start(self, name: str) -> None:
         """Start one bot; raises ValueError (with the reason) when it may not or can't."""
         with self._lock:
+            try:
+                self._start(name)
+            except BaseException:
+                r = self._runners.get(name)
+                if r is not None and r.bot is None:
+                    self._unlock(r)
+                raise
+
+    def _take_lock(self, name: str, needed: bool) -> FileLock | None:
+        """The right to run ``name``, for this process alone (#468). ``needed``: raise when the system can't lock
+        files, instead of relying on the heartbeat (None)."""
+        other = self.elsewhere(name)
+        taken = f"{name} already runs in another process" + (f" (pid {other.get('pid')})" if other else "")
+        try:
+            lock = FileLock(self.state_dir / f"{_slug(name)}.lock")
+        except Locked:
+            raise ValueError(taken) from None
+        except OSError as exc:
+            if needed:
+                raise ValueError(f"{name}: can't make sure that no other process runs it ({exc})") from None
+            log.warning("bot %s: no lock (%s); another process running it is noticed by its heartbeat only", name, exc)
+            if other:
+                raise ValueError(taken) from None
+            return None
+        if other and not other.get("lock"):  # a version without the lock runs it; one with it would hold the lock
+            lock.release()
+            raise ValueError(taken)
+        return lock
+
+    @staticmethod
+    def _unlock(r: _Runner) -> None:
+        if r.lock is not None:
+            r.lock.release()
+            r.lock = None
+
+    def _start(self, name: str) -> None:
+        with self._lock:
             r = self._runners.get(name)
             if r is None:
                 raise ValueError(f"no bot named {name!r}")
@@ -552,9 +591,7 @@ class BotManager:
             if spec.mode == "live" and not self.allow_live:
                 raise ValueError(f"{name} is a live bot: live bots run from the terminal with "
                                  f"`tradebot bots run --live`")
-            other = self.elsewhere(name)
-            if other:
-                raise ValueError(f"{name} already runs in another process (pid {other.get('pid')})")
+            r.lock = self._take_lock(name, needed=spec.mode == "live")  # before the state is read
             if spec.mode != "dry":
                 for o in self._all():
                     if o.bot and o.started.mode == spec.mode and o.started.broker_name == spec.broker_name \
@@ -629,6 +666,7 @@ class BotManager:
     def _finish_stop(self, r: _Runner) -> None:
         self._write_state(r, "stopped")
         bot, r.bot, r.stopping = r.bot, None, False
+        self._unlock(r)
         self.guard.leave(r.started.name, bot)
         self._leaving = [o for o in self._leaving if o is not r]
         log.info("bot %s stopped", r.started.name)
@@ -794,11 +832,21 @@ class BotManager:
             raise ValueError("the position must be 0 or a positive amount")
         if entry is not None and not (math.isfinite(entry) and entry > 0):
             raise ValueError("the entry price must be a positive number")
+        try:
+            lock = self._take_lock(name, needed=True)
+        except ValueError as exc:
+            raise ValueError(f"{exc}; stop it first") from None
+        try:
+            self._checked(name, position, entry)
+        finally:
+            lock.release()
+
+    def _checked(self, name: str, position: float, entry: float | None) -> None:
         with self._lock:
             saved = self._read_state(name)
             if not saved or not saved.get("pending"):
                 raise ValueError(f"{name} has no order to check")
-            if self.elsewhere(name) or (name in self._runners and self._runners[name].bot is not None):
+            if name in self._runners and self._runners[name].bot is not None:
                 raise ValueError(f"{name} is still running; stop it first")
             held = float(saved.get("position") or 0)
             entry = entry or float(saved.get("entry") or 0) or float(saved.get("last") or 0)
@@ -838,7 +886,7 @@ class BotManager:
         broker, sandbox = _account(r.started)
         day, day_pnl = self.guard.today(bot)
         data = {"name": r.started.name, "symbol": r.started.symbol, "mode": r.started.mode, "broker": broker,
-                "sandbox": sandbox, "pid": os.getpid(), "day": day, "day_pnl": day_pnl,
+                "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
                 "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
                 "open_pnl": open_, "pending": bot.pending, "error": r.error, "next_check": r.next_due, "events": list(r.events)}

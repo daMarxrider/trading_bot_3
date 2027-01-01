@@ -42,6 +42,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
+from tradebot.live.candles import check_candles
 from tradebot.live.orders import ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
@@ -117,6 +118,7 @@ class TradingBot:
         step = to_timedelta(self.timeframe)
         if len(df) and df.index[-1] + step > pd.Timestamp.now(tz="UTC"):
             df = df.iloc[:-1]  # the last candle is still forming
+        check_candles(df, self.symbol, self.timeframe)
         return df
 
     @property

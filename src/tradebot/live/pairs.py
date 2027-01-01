@@ -54,6 +54,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
+from tradebot.live.candles import check_candles
 from tradebot.live.orders import ambiguous, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake
 
@@ -393,11 +394,14 @@ class PairBot:
     def closed_closes(self) -> tuple[pd.Series, pd.Series]:
         """Close prices of both legs (the second in the first's currency), without the candle still forming."""
         a, b = self.broker.data.pair_legs(self.legs, self.timeframe, bars=self.history)
+        for leg, df in zip(self.legs, (a, b)):
+            check_candles(df, leg, self.timeframe)
         ca, cb = a["close"], b["close"]
         step = to_timedelta(self.timeframe)
         if len(ca) and ca.index[-1] + step > pd.Timestamp.now(tz="UTC"):
             ca, cb = ca.iloc[:-1], cb.iloc[:-1]
         both = pd.concat([ca, cb], axis=1, join="inner").dropna()
+        check_candles(both, self.legs, self.timeframe)  # the newest candle both legs have
         return both.iloc[:, 0], both.iloc[:, 1]
 
     def step(self) -> PairEvent:
@@ -463,6 +467,7 @@ class PairBot:
                 raise
             except Exception:
                 log.exception("pair bot step failed for %s; retrying next candle", self.name)
+                notify.notify("error", f"Pair bot step failed: {self.name}", "See the log; retrying next candle.")
             n += 1
             if max_steps is not None and n >= max_steps:
                 break

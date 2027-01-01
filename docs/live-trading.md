@@ -15,6 +15,12 @@ a target of 0 sells everything.
 One difference from the backtest: the bot acts at the close. A combo's intrabar stop, which the backtest fills inside a
 candle, is sold by the bot at that candle's close.
 
+The bot only acts on candles that are up to date, in every mode. When the data source doesn't answer, or the newest closed
+candle is older than it can be, the step fails with an `error` notification and nothing is bought or sold, until fresh
+candles arrive. A new candle may come up to 15 minutes late (one candle on shorter timeframes), so on `1m` a coin that
+hardly trades can fail often. Stock markets close for nights, weekends and holidays, which no source announces: for stocks
+a source that fails is noticed at once, but one that keeps answering with old prices only after five days.
+
 ## Brokers
 
 Every broker has the same `get_ticker`, `get_klines`, `place_order`, `cancel_order` and `get_balance` methods plus an
