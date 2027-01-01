@@ -166,12 +166,120 @@ def test_todays_result_of_a_removed_bot_in_another_currency_is_not_added_up(fund
     fund.m.start("a")
 
 
-def test_switching_a_money_limit_on_stops_running_bots_it_cant_add_up(fund):
-    bots = [bot("a", "dry"), bot("b", "dry", symbol="ETH/BTC"), bot("c", "paper")]
-    fund.open(*bots)
+@pytest.fixture
+def told(monkeypatch, config_dir):  # noqa: F811 (after config_dir, which mutes the notifications)
+    sent = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text="": sent.append(title))
+    return sent
+
+
+MIXED = [bot("a"), bot("b", symbol="ETH/BTC")]
+
+
+def watch_stop(fund, stop=95.0):
+    """What the intrabar stop of ``a`` does at 90."""
+    b = fund.m._runners["a"].bot
+    b.levels = {"stop": stop}
+    return b.on_price(90.0)
+
+
+@pytest.mark.parametrize("how", ["restart", "reload"])
+def test_a_bot_with_a_position_keeps_its_exits_in_a_mixed_set(fund, told, how):
+    fund.open(*MIXED)
+    fund.m.start("a")
+    fund.step("a")
+    limits = {"max_daily_loss": 5, "max_total_exposure": 1000, "close_on_halt": True}
+    if how == "restart":
+        fund.m.shutdown()
+        fund.open(*MIXED, **limits)
+        failed = fund.m.start_all()
+        assert set(failed) == {"b"} and "different currencies" in failed["b"]
+        assert told == ["No entries: a"]
+    else:
+        fund.m.start("b")
+        fund.m.reload(BotSet(MIXED, AccountLimits(**limits)))
+        assert fund.m.running() == ["a", "b"]
+        assert "different currencies" in fund.step("b").note and fund.m._runners["b"].bot.holding == 0
+    ev = fund.step("a", price=90.0)
+    assert (ev.action, ev.note) == ("hold", ""), "10 lost, but in which currency? No shared halt, no sale"
+    assert watch_stop(fund).action == "sell" and fund.m._runners["a"].bot.holding == 0
+    ev = fund.step("a")
+    assert ev.action == "hold" and "rejected: the live bots trade in different currencies (USD (a); BTC (b))" in ev.note
+
+
+def test_the_exit_signal_and_the_bots_own_limit_work_in_a_mixed_set(fund):
+    for target, price, own in ((0.0, 100.0, {}), (1.0, 80.0, {"max_drawdown": 15, "close_on_halt": True})):
+        fund.open(bot("a", risk=own), MIXED[1])
+        fund.m.start("a")
+        fund.step("a", price=100.0)
+        fund.m.shutdown()
+        fund.open(bot("a", risk=own), MIXED[1], max_daily_loss=5)
+        fund.m.start("a")
+        assert fund.step("a", target, price=price).action == "sell"
+        fund.m.shutdown()
+
+
+def test_an_unchecked_order_still_refuses_the_start_in_a_mixed_set(fund):
+    fund.save("a", position=1, fraction=1, entry=100, last=100, pending="sell 1 A/USDT was sent at noon")
+    fund.open(*MIXED, max_daily_loss=5)
+    with pytest.raises(ValueError, match="checked a"):
+        fund.m.start("a")
+
+
+def test_a_halt_from_before_the_set_was_mixed_stays(fund):
+    fund.open(MIXED[0], bot("c"), max_daily_loss=5)
     fund.m.start_all()
-    fund.m.reload(BotSet(bots, AccountLimits(max_daily_loss=50)))
-    assert fund.m.running() == ["c"]
+    fund.step("a")
+    assert "halted: all live bots lost 10.00" in fund.step("a", price=90.0).note
+    fund.m.reload(BotSet([MIXED[0], bot("c"), MIXED[1]], AccountLimits(max_daily_loss=5)))
+    assert "halted: all live bots lost 10.00" in fund.step("c").note
+
+
+def test_entries_and_the_daily_limit_come_back_without_a_restart(fund):
+    fund.open(*MIXED, max_daily_loss=5)
+    fund.save("a", position=1, fraction=1, entry=100, last=100)
+    fund.m.start("a")
+    fund.step("a", price=90.0)
+    fund.m.reload(BotSet([MIXED[0]], AccountLimits(max_daily_loss=20)))
+    assert fund.step("a", 0.0).action == "sell" and fund.step("a").action == "buy"
+    assert "halted: all live bots lost 21" in fund.step("a", price=80.1).note
+
+
+@pytest.mark.parametrize("ends", ["midnight", "checked"])
+def test_a_change_from_outside_is_noticed_within_a_minute(fund, ends):
+    if ends == "midnight":
+        fund.save("old", symbol="ETH/BTC", day_pnl=-0.08)
+    else:
+        fund.save("old", symbol="ETH/BTC", pending="buy 1 ETH/BTC was sent at noon", day="2020-01-01")
+    fund.save("a", position=1, fraction=1, entry=100, last=100)
+    fund.open(MIXED[0], max_daily_loss=5)
+    fund.m.start("a")
+    guard = fund.m.guards["live"]
+    assert guard.blocked
+    if ends == "midnight":
+        fund.now[0] += DAY
+    else:
+        other = BotManager(BotSet([]), state_path=fund.folder)
+        other.checked("old", 0.0)
+        fund.now[0] += 61
+    fund.m._runners["a"].next_due = fund.now[0] + DAY  # no candle: only the clock
+    fund.m.tick()
+    assert guard.blocked == ""
+
+
+def test_prices_do_not_read_the_state_files(fund, monkeypatch):
+    fund.save("a", position=1, fraction=1, entry=100, last=100)
+    fund.open(*MIXED, max_daily_loss=5)
+    fund.m.start("a")
+    monkeypatch.setattr(BotManager, "_states", lambda self: pytest.fail("read the files"))
+    assert fund.m.guards["live"].check(fund.m._runners["a"].bot) is None
+
+
+def test_a_result_left_in_another_mode_keeps_its_currency(fund):
+    fund.save("old", symbol="ETH/BTC", mode="dry", day_others={"live": -0.08})
+    fund.open(MIXED[0], max_daily_loss=5)
+    with pytest.raises(ValueError, match="BTC .old"):
+        fund.m.start("a")
 
 
 def test_a_mixed_set_still_loads_from_the_file(tmp_path):
@@ -384,3 +492,17 @@ def test_no_change_of_a_bot_forgets_its_live_position(fund, change, state):
     with pytest.raises(ValueError, match="still has a live position saved|from an older version"):
         fund.m.start("a")
     assert fund.saved("a") == before and len(fund.broker.orders) == sent
+
+
+def test_a_bot_with_a_position_starts_although_an_older_result_cant_be_converted(fund, told):
+    fund.save("old", symbol="BTC/USDT:USDT", day_pnl=-3, pnl_unit="contracts")
+    fund.save("a", position=1, fraction=1, entry=100, last=100)
+    fund.broker.contract_size = lambda symbol: 1 / 0
+    fund.open(bot("a"), max_daily_loss=5, close_on_halt=True)
+    fund.m.start("a")
+    assert told == ["No entries: a"]
+    assert fund.step("a", price=90.0).note == "" and watch_stop(fund).action == "sell"
+    assert "today's result of old in contracts" in fund.step("a").note
+    fund.broker.contract_size = lambda symbol: 1.0  # the exchange answers again
+    fund.step("a")
+    assert "halted: all live bots lost 13.00" in fund.step("a").note

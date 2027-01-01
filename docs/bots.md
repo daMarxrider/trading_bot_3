@@ -71,11 +71,16 @@ the full limits. A bot that changes its mode leaves the day's result in the old 
   filled, a sale as not, in both the exposure and the number of positions, also while its bot is stopped. If a state file
   of an older version doesn't say how much was ordered, no live bot buys under `max_total_exposure` until then.
 * **One currency:** `max_total_exposure` and `max_daily_loss` add up amounts of money and convert nothing. While one of
-  them is on, a bot doesn't start when the enabled and running bots of its mode have different quote currencies (say
+  them is on, a bot without a position doesn't start when the enabled and running bots of its mode have different quote currencies (say
   `ETH/USDT` and `ETH/BTC`); the message names them. US dollars and dollar stablecoins (USDT, USDC, FDUSD, …) count as one
   currency. A stock without a suffix (`AAPL`) counts as USD, one from a euro exchange (`SAP.DE`) as EUR. Of other stocks
   the currency is only known if the portfolio has looked it up; if not, they can't be mixed with another symbol under
   these two limits. `max_open_positions` works with any mix.
+  **A bot that holds a position still starts**, but only sells: its exits, stop, take-profits and own limits work, and its
+  entries are rejected until the currencies match again. You get one notification at its start. If you switch a limit on
+  while bots with different currencies run, they go on in the same way. Meanwhile the shared daily loss halts and sells
+  nothing, as its sum would mean nothing; a halt from earlier that day stays. No restart is needed afterwards. The same
+  happens when the result of a futures bot from an older version can't be converted from contracts.
 * The [kill switch](live-trading.md#risk-guards-and-the-kill-switch) stops every bot, as before.
 
 A rejected entry shows up in the bot's events as `rejected: …`, a halt as `halted: …`, and both are sent to the `risk`

@@ -339,13 +339,18 @@ class AccountGuard:
 
     The day's profit is the sum of what each bot made since 00:00 UTC. A bot that joins brings only what it made
     earlier today (never its older profit), one that leaves leaves its result of the day behind, so neither changes
-    the total. The manager calls :meth:`join` and :meth:`leave`; a bot it didn't announce joins at its first check."""
+    the total. The manager calls :meth:`join` and :meth:`leave`; a bot it didn't announce joins at its first check.
+
+    While :attr:`blocked` says why the bots' money can't be added up, nobody enters and the sum halts nobody, so what is
+    held keeps its exits (#472)."""
 
     def __init__(self, limits: AccountLimits, bots: Callable[[], list[TradingBot]],
                  clock: Callable[[], float] = time.time, group: str = "",
-                 unchecked: Callable[[], list[tuple[str, float]]] = list):
+                 unchecked: Callable[[], list[tuple[str, float]]] = list, refresh: Callable[[], object] = lambda: None):
         self.limits, self._bots, self._clock = limits, bots, clock
         self._unchecked = unchecked  # (name, value) of the bots that don't run and have an order of unknown outcome
+        self._refresh = refresh  # brings ``blocked`` up to date, before an entry
+        self.blocked = ""  #: set by the manager; checks read it on every price, so they only look at this
         self._all = f"all {GROUPS[group]} bots" if group else "all bots"
         self._lock = threading.RLock()  # bots start and stop in the GUI thread, and check in the scheduler's
         self._day = None
@@ -356,6 +361,13 @@ class AccountGuard:
     @property
     def close_on_halt(self) -> bool:
         return self.limits.close_on_halt
+
+    def update(self, limits: AccountLimits, blocked: str) -> None:
+        """Both at once: a check in between could halt on a sum of different currencies."""
+        with self._lock:
+            if blocked and not self.blocked:
+                log.warning("account guard: no entries: %s", blocked)
+            self.limits, self.blocked = limits, blocked
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), timezone.utc)
@@ -418,7 +430,7 @@ class AccountGuard:
                 return "the bots' profit is not a number (bad price data); no trading until prices are valid again"
             lost = -(sum(self._left.values()) + sum(t.result() for t in self._running.values()))
             lim = self.limits.max_daily_loss
-            new = self.halted is None and bool(lim) and lost >= lim
+            new = self.halted is None and not self.blocked and bool(lim) and lost >= lim
             if new:
                 self.halted = f"{self._all} lost {lost:.2f} today (shared limit {lim:g})"
             halted = self.halted
@@ -430,6 +442,9 @@ class AccountGuard:
     def check_entry(self, bot: TradingBot, value: float) -> str | None:
         """Why ``bot`` may not buy for ``value`` now, or None. An order of unknown outcome counts at its worst: a buy as
         filled, a sale as not (#484)."""
+        self._refresh()
+        if self.blocked:
+            return self.blocked
         running = [b for b in self._bots() if b is not bot and (b.holding > 0 or b.pending)]
         saved = self._unchecked()  # after the running ones: a bot that stops in between counts twice rather than never
         lim, count = self.limits, len(running) + len(saved)
@@ -595,7 +610,9 @@ class BotManager:
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
         self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g,
-                                       lambda g=g: self._unchecked_orders(g)) for g in GROUPS}
+                                       lambda g=g: self._unchecked_orders(g), lambda g=g: self._before_entry(g))
+                       for g in GROUPS}
+        self._refreshed = 0.0  # when the guards' ``blocked`` was last worked out
         self._contracts: dict[str, dict] = {}  # states whose result of today isn't in the guards yet: it is in contracts
         for s in self._states():
             if not self._runs_elsewhere(s):  # a bot removed since then still counts
@@ -609,25 +626,53 @@ class BotManager:
     def _bots_of(self, group: str) -> list[TradingBot]:
         return [b for r in self._all() if (b := r.bot) and _group(r.started.mode, r.started.sandbox) == group]
 
-    def _check_currencies(self, spec: BotSpec) -> None:
-        """Refuse a start that would make the shared limits add up different currencies (#472): with the enabled and the
-        running bots of its mode, and with what others left in today's result."""
-        if not self.bots.limits.money():
-            return
-        group = _group(spec.mode, spec.sandbox)
-        found = [(b.name, b.symbol) for b in (spec, *(b for b in self.bots.bots if b.enabled), *(r.started for r in self._all() if r.bot))
-                 if _group(b.mode, b.sandbox) == group]
-        found += [(s["name"], str(s.get("symbol"))) for s in self._states() if _group(s.get("mode"), s.get("sandbox")) == group
-                  and (s.get("pending") or self._is_today(s) and _day_pnl(s) and not self._runs_elsewhere(s))]
-        mixed = _currencies(found)
+    def _blocked(self, group: str, *starting: BotSpec) -> str:
+        """Why the shared limits can't add up the money of ``group``, "" when they can: its enabled, running and
+        ``starting`` bots, its unchecked orders and today's results are in different currencies (#472), or a result is
+        in contracts of unknown size (#492). Reads the state files, see :meth:`_refresh`."""
+        limits = self.bots.limits.money()
+        if not limits:
+            return ""
+        try:
+            bots = (*starting, *(b for b in self.bots.bots if b.enabled), *(r.started for r in self._all() if r.bot))
+            found = [(b.name, b.symbol) for b in bots if _group(b.mode, b.sandbox) == group]
+            found += [(s["name"], str(s.get("symbol"))) for s in self._states() if self._counts_in(s, group)]
+            mixed = _currencies(found)
+        except Exception as exc:  # not known is not the same as one currency
+            log.exception("can't tell the currencies of the %s bots", GROUPS[group])
+            return f"the currencies of the {GROUPS[group]} bots can't be told ({exc})"
         if len(mixed) > 1:
             listed = "; ".join(f"{currency} ({', '.join(names)})" for currency, names in mixed.items())
-            raise ValueError(
-                f"{spec.name}: the {GROUPS[group]} bots trade in different currencies "
-                f"({listed}), which the shared limits "
-                f"{' and '.join(self.bots.limits.money())} can't add up. Use one quote currency per mode, disable the "
-                "other bots (today's results count until midnight UTC), or switch these limits off; "
-                "max_open_positions works with any currency")
+            return (f"the {GROUPS[group]} bots trade in different currencies ({listed}), which the shared limits "
+                    f"{' and '.join(limits)} can't add up. Use one quote currency per mode, disable the other bots (today's "
+                    "results count until midnight UTC), or switch these limits off; max_open_positions works with any currency")
+        for name, saved in self._contracts.items() if self.bots.limits.max_daily_loss else ():
+            if self._is_today(saved) and _group(saved["mode"], saved.get("sandbox")) == group:
+                return (f"an older version saved today's result of {name} in contracts, and how much money that is can't be "
+                        f"told ({saved.get('why', 'not looked up yet')}), so the shared daily limit can't count it. Start "
+                        f"{name} first, or wait until midnight UTC")
+        return ""
+
+    def _counts_in(self, s: dict, group: str) -> bool:
+        """Whether a saved state has money in the sums of ``group``: an unchecked order, or a result of today."""
+        today = self._is_today(s) and not self._runs_elsewhere(s)
+        if _group(s.get("mode"), s.get("sandbox")) == group:
+            return bool(s.get("pending") or today and _day_pnl(s))
+        others = s.get("day_others")
+        return bool(today and isinstance(others, dict) and _finite(others.get(group)))
+
+    def _refresh(self) -> None:
+        """Work out again whether the guards can add up their bots' money: at every start, stop and reload, before an
+        entry, and once a minute for what changes without them (a new day, `bots checked`, another process)."""
+        with self._lock:
+            self._refreshed = self.clock()
+            for group, guard in self.guards.items():
+                guard.update(self.bots.limits, self._blocked(group))
+
+    def _before_entry(self, group: str) -> None:
+        with self._lock:
+            self._convert_results(group)
+            self._refresh()
 
     def _guard(self, spec: BotSpec) -> AccountGuard:
         return self.guards[_group(spec.mode, spec.sandbox)]
@@ -650,14 +695,7 @@ class BotManager:
                     self._leaving.append(self._runners[name])
             self._runners = new
             self.bots = bots
-            for guard in self.guards.values():
-                guard.limits = bots.limits
-            for group in GROUPS if bots.limits.money() else ():
-                running = [r for r in new.values() if r.running and _group(r.started.mode, r.started.sandbox) == group]
-                if len(_currencies((r.started.name, r.started.symbol) for r in running)) > 1:
-                    log.warning("the %s bots stop: the shared limits can't add up their currencies", GROUPS[group])
-                    for r in running:  # a limit was switched on while they ran; starting them again says why (#472)
-                        self.stop(r.started.name)
+            self._refresh()
 
     def names(self) -> list[str]:
         return list(self._runners)
@@ -676,6 +714,8 @@ class BotManager:
                 if r is not None and r.bot is None:
                     self._unlock(r)
                 raise
+            finally:
+                self._refresh()
 
     def _take_lock(self, name: str, needed: bool) -> FileLock | None:
         """The right to run ``name``, for this process alone (#468). ``needed``: raise when the system can't lock
@@ -723,7 +763,6 @@ class BotManager:
                 raise ValueError(f"{name} is a live bot: live bots run from the terminal with "
                                  f"`tradebot bots run --live`")
             r.lock = self._take_lock(name, needed=spec.mode == "live")  # before the state is read
-            self._check_currencies(spec)
             if spec.mode != "dry":
                 for o in self._all():
                     if o.bot and o.started.mode == spec.mode and o.started.broker_name == spec.broker_name \
@@ -789,8 +828,14 @@ class BotManager:
             # another process ran it since this one started, or its result was in contracts until now
             if today and (self._contracts.pop(name, None) or saved.get("pid") != os.getpid()):
                 self._restore(name, saved)
-            if self.bots.limits.max_daily_loss:
-                self._convert_results(spec)
+            group = _group(spec.mode, spec.sandbox)
+            self._convert_results(group)
+            if blocked := self._blocked(group, spec):
+                if bot.holding <= 0:
+                    raise ValueError(f"{name}: {blocked}")
+                log.warning("bot %s starts without entries, for the exits of its position: %s", name, blocked)
+                notify.notify("risk", f"No entries: {name}", f"It starts for the exits of its position only: {blocked}")
+            self.guards[group].update(self.bots.limits, blocked)  # before the bot joins the sum
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      pnl(bot)[1] - _day_pnl(saved))
@@ -836,6 +881,7 @@ class BotManager:
             r.ticks = None
         self._guard(r.started).leave(r.started.name, bot)
         self._leaving = [o for o in self._leaving if o is not r]
+        self._refresh()
         log.info("bot %s stopped", r.started.name)
 
     def start_all(self, enabled_only: bool = True) -> dict[str, str]:
@@ -862,6 +908,8 @@ class BotManager:
         """Step every bot whose candle has closed; handle stop requests and heartbeats. Returns the new events."""
         now = self.clock()
         out = []
+        if now - self._refreshed >= HEARTBEAT:
+            self._refresh()
         for name, r in list(self._runners.items()):
             if r.running and self.stop_request_path(name).exists():
                 try:
@@ -1133,20 +1181,19 @@ class BotManager:
             if group in self.guards:
                 self.guards[group].restore({name: _finite(value)})
 
-    def _convert_results(self, spec: BotSpec) -> None:
-        """Before ``spec`` starts under the shared daily limit: today's results an older version saved in contracts, as
-        money (#492). They count with the bots of their mode, whether or not their own bot starts."""
-        for name, saved in list(self._contracts.items()):
+    def _convert_results(self, group: str) -> None:
+        """Under the shared daily limit: today's results of ``group`` an older version saved in contracts, as money (#492).
+        They count with the bots of their mode, whether or not their own bot starts. One that can't be converted stays
+        in ``_contracts`` and blocks the entries; it is looked up again at the next start or entry."""
+        for name, saved in list(self._contracts.items()) if self.bots.limits.max_daily_loss else ():
             if not self._is_today(saved):
                 del self._contracts[name]
-            elif _group(saved["mode"], saved.get("sandbox")) == _group(spec.mode, spec.sandbox):
+            elif _group(saved["mode"], saved.get("sandbox")) == group:
                 try:
                     size = self._broker(saved["broker"], bool(saved.get("sandbox"))).contract_size(saved["symbol"])
                 except Exception as exc:
-                    raise ValueError(
-                        f"{spec.name}: an older version saved today's result of {name} in contracts, and how much money that "
-                        f"is can't be told ({type(exc).__name__}: {exc}), so the shared daily limit can't count it. Start "
-                        f"{name} first, or wait until midnight UTC") from None
+                    self._contracts[name] = {**saved, "why": f"{type(exc).__name__}: {exc}"}
+                    continue
                 del self._contracts[name]
                 self._restore(name, {**saved, "day_pnl": _day_pnl(saved) * size, "pnl_unit": "coins"})
 
