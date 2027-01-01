@@ -26,9 +26,13 @@ the bot can't know (a timeout while placing an order, a failed undo, an order th
 the bot with the pending trade kept in the file.
 
 Closing (#479): the account is read before the first order of a close. A leg that is gone or reversed (closed by hand,
-liquidated) gets no order, one that shrank is closed as far as it is there, and the other leg is closed: alone it is no
+liquidated) gets no order, a contract that shrank is closed as far as it is there, and the other leg is closed: alone it is no
 pair. Closing orders on contracts are reduce-only. When the account can't be read, nothing is sent and the next candle
-tries again. A broker that can't report positions is trusted to hold the saved pair.
+that says close tries again. A broker that can't report positions is trusted to hold the saved pair.
+
+Fees taken in the coin (#478): the account then holds a little less than a spot leg bought. Closing it, or undoing it,
+sells the free balance when that is at most ``FEE_TOLERANCE`` short. When more is missing, :class:`CloseRefused`: nothing
+is sent for either leg, and the pair stays saved.
 
 Kill switch: read before each step, as the single-symbol bots do. While it is on (and until the bot is restarted)
 no pair is opened and an open one is left alone, both legs. It never splits a trade: one that already began is
@@ -73,6 +77,11 @@ FULL = 1 - 1e-3  #: a fill this close to the order counts as complete (exchange 
 class PairStateError(RuntimeError):
     """The pair bot can't trust what it holds (state file unreadable, a trade interrupted, broker disagrees):
     it refuses to trade until the account has been checked."""
+
+
+class CloseRefused(RuntimeError):
+    """The pair can't be closed now: coins of a leg are missing or locked in other orders. Nothing was sent; the bot
+    tries again at the next candle that says close."""
 
 
 def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -> Path:
@@ -358,14 +367,21 @@ class PairBot:
         except Exception as exc:
             log.error("%s: selling %s failed (%s), undoing the purchase of %.8g %s", self.name, sell, exc, f1, buy)
             try:
-                undo, fu = self._place(buy, Side.SELL, f1, pending, "undo", closes=True)
+                sell_back = f1
+                try:
+                    free = self._free(buy)
+                    if free is not None and f1 * (1 - FEE_TOLERANCE) <= free < f1:  # the fee was taken in the coin (#478)
+                        sell_back = free
+                except Exception as exc1:  # try the whole amount: the exchange refuses more than there is
+                    log.warning("%s: can't read the balance of %s (%s)", self.name, buy, exc1)
+                undo, fu = self._place(buy, Side.SELL, sell_back, pending, "undo", closes=True)
             except PairStateError:
                 raise
             except Exception as exc2:
                 raise self._halt(pending, f"selling {sell} failed ({exc}) and undoing the purchase failed too "
                                           f"({exc2}): the account holds {f1:.8g} {buy}") from exc2
             event.orders.append(undo)
-            if fu < f1 * FULL:
+            if fu <= 0 or self._unsold(undo, fu, sell_back) > 0:
                 raise self._halt(pending, f"selling {sell} failed ({exc}) and the undo sold only {fu:.8g} of "
                                           f"{f1:.8g} {buy}: the account holds the rest") from exc
             self._save()  # back to flat
@@ -392,6 +408,8 @@ class PairBot:
             there = max(held if want > 0 else -held, 0.0)
             if there <= (EPS if ":" in leg else left[i] * FEE_TOLERANCE):  # selling coins by hand may leave some dust
                 there = 0.0
+            elif ":" not in leg:  # part of the coins is missing: _sellable decides (#478)
+                continue
             if there < left[i] * (1 - FEE_TOLERANCE):
                 lost.append(f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}")
                 left[i] = there
@@ -402,10 +420,50 @@ class PairBot:
             notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
         return left
 
+    def _free(self, leg: str) -> float | None:
+        """The coins of a spot ``leg`` that can be sold; None for a contract, or when the broker doesn't say."""
+        if ":" in leg:
+            return None
+        balance = self.broker.get_balance()
+        held = balance.get(leg.split("/")[0])
+        return held.free if held else 0.0 if balance else None  # brokers leave out what the account doesn't have
+
+    def _sellable(self, leg: str, amount: float) -> float:
+        """What to sell to close ``amount`` of a leg: less when its fee was taken in the coin (#478)."""
+        if self.broker.leg_position(leg) is None:  # its balance doesn't follow the orders either: trust the saved pair
+            return amount
+        free = self._free(leg)
+        if free is None or free >= amount:
+            return amount
+        if free < amount * (1 - FEE_TOLERANCE):
+            raise CloseRefused(f"the pair can't be closed: {amount:.8g} {leg} to sell, but only {free:.8g} are free. The rest "
+                               "is locked in another order, or was sold or moved. Nothing was sent, the bot tries again at "
+                               "the next close signal. Free the coins, or stop the bot, close the pair by hand and run "
+                               "`tradebot bot pair-state` with --forget")
+        return free
+
+    def _unsold(self, order: Order, filled: float, sent: float) -> float:
+        """What is left of a closing order for ``sent``. When all of it filled that the exchange's step size allows, the
+        cut-off part doesn't count: no order can sell it (#478)."""
+        if filled >= sent * FULL:
+            return 0.0
+        if order.amount > 0 and filled >= order.amount * FULL:
+            if sent - filled > sent * FEE_TOLERANCE:
+                text = (f"{sent - filled:.8g} {order.symbol} stay on the account: less than the exchange's smallest step. "
+                        "The bot no longer counts them.")
+                log.warning("%s: %s", self.name, text)
+                notify.notify("error", f"Pair bot: a rest can't be sold ({self.name})", text)
+            return 0.0
+        return sent - filled
+
     def _close(self, event: PairEvent) -> None:
         left = self._still_held()  # before anything is written or sent
+        sell_leg = 0 if self.side > 0 else 1
+        send = list(left)
+        if left[sell_leg] > EPS:
+            send[sell_leg] = self._sellable(self.legs[sell_leg], left[sell_leg])
         lost = tuple(left) != tuple(self.amounts)
-        event.amount_a, event.amount_b = left
+        event.amount_a, event.amount_b = send
         if lost:
             event.note = "closed or liquidated outside the bot; only the rest is closed"
             self.amounts, self.closing = (left[0], left[1]), True  # what is left is no pair: close it whatever the signal says
@@ -416,14 +474,15 @@ class PairBot:
             if left[leg] <= EPS:
                 continue
             try:
-                order, f = self._place(self.legs[leg], side, left[leg], pending, closes=True)
+                order, f = self._place(self.legs[leg], side, send[leg], pending, closes=True)
             except PairStateError:
                 raise
             except Exception as exc:
                 error = exc
                 break  # the other leg stays open as well: still hedged when nothing was closed
             event.orders.append(order)
-            left[leg] = 0.0 if f >= left[leg] * FULL else left[leg] - f
+            if f > 0:
+                left[leg] = self._unsold(order, f, send[leg])
         if max(left) <= EPS:
             self.side, self.amounts, self.closing, self.opened = 0.0, (0.0, 0.0), False, None
         else:
@@ -511,9 +570,11 @@ class PairBot:
                 self.step()
             except PairStateError:
                 raise
-            except Exception:
+            except Exception as exc:
                 log.exception("pair bot step failed for %s; retrying next candle", self.name)
-                notify.notify("error", f"Pair bot step failed: {self.name}", "See the log; retrying next candle.")
+                # other errors stay in the log: an exchange's may hold the signed address of the request
+                notify.notify("error", f"Pair bot step failed: {self.name}",
+                              str(exc) if isinstance(exc, CloseRefused) else "See the log; retrying next candle.")
             n += 1
             if max_steps is not None and n >= max_steps:
                 break

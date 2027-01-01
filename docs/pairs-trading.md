@@ -83,12 +83,18 @@ first leg shrinks the second to keep the hedge; a partly filled close is finishe
 outcome the bot can't know (a timeout placing an order, a failed undo) halts the bot with the pending trade kept.
 
 **Closing.** Before a close the bot reads the positions from the account. A leg that is gone or reversed (closed by hand,
-liquidated) gets no order, a leg that shrank is closed as far as it is still there, and the other leg is closed too, because
+liquidated) gets no order, a contract that shrank is closed as far as it is still there, and the other leg is closed too, because
 alone it is an open bet and no pair. You get an `error` notification with both amounts. Closing orders on contracts are
 *reduce-only*, so the exchange itself refuses one that would open the opposite position. When the account can't be read,
-the bot sends no order, notifies you and tries again at the next candle. Some positions can't be checked: brokers that don't
+the bot sends no order, notifies you and tries again at the next candle that says close. Some positions can't be checked: brokers that don't
 report them, and a short leg on a spot market. There the bot trusts its saved pair, so stop it before you close such a
 pair by hand, and run `pair-state --forget` afterwards.
+
+On a spot market the fee is often taken from the coins bought, so the account holds slightly less than the order. A spot leg
+is then sold up to the free balance when at most 1 % is missing, in a close and when the bot undoes a first leg. When more is
+missing (locked in another order, sold or moved), the bot closes neither leg, sends an `error` notification with the amounts
+at every attempt and keeps the pair until the coins are free, or until you stop it, close the pair by hand and run
+`pair-state --forget`.
 
 The check happens when the bot closes, not at every candle: after a liquidation the other leg stays open until the next
 close signal.
