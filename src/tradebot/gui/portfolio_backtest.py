@@ -28,20 +28,23 @@ from tradebot.backtest.portfolio import ALLOCATIONS, BASKET, REBALANCE, portfoli
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.config import Settings
 from tradebot.gui.chart import PlotAutoFit
-from tradebot.gui.common import DataFrameModel, card, flow_row, run_async
+from tradebot.gui.common import DataFrameModel, SymbolCompleter, card, flow_row, run_async, split_entries
 from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager, plot_background, qcolor
+from tradebot.symbols import SymbolSearch
 
 
 class PortfolioBacktestView(QWidget):
     status = pyqtSignal(str)
 
-    def __init__(self, engine, themes: ThemeManager, watchlist: list[str], app_settings: Settings | None = None):
+    def __init__(self, engine, themes: ThemeManager, watchlist: list[str], app_settings: Settings | None = None,
+                 symbol_search: SymbolSearch | None = None):
         super().__init__()
         self.engine, self.themes = engine, themes
         self.result = None
         self.symbols = QLineEdit(", ".join(watchlist[:5]) or "AAPL, MSFT, KO, JNJ",
                                  placeholderText="symbols, comma-separated")
+        self.completer = SymbolCompleter(self.symbols, symbol_search or SymbolSearch(lambda: watchlist), multi=True)
         self.algo = QComboBox()
         self.algo.addItems([n for n in algorithm_names() if n not in ("vote", "pool", "combo")])
         if self.algo.findText("sma_cross") >= 0:
@@ -136,7 +139,7 @@ class PortfolioBacktestView(QWidget):
                 "initial_capital": self.capital.value()}
 
     def run(self):
-        symbols = list(dict.fromkeys(s.strip() for s in self.symbols.text().split(",") if s.strip()))
+        symbols = split_entries(self.symbols.text())
         if not symbols:
             self.status.emit("portfolio backtest: enter some symbols")
             return

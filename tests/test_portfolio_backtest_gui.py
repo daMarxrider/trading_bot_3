@@ -69,3 +69,13 @@ def test_reports_missing_symbols(view):
     view.symbols.setText("BAD")
     view.run()
     assert view.result is None and "none of the symbols" in messages[-1]
+
+
+def test_symbols_are_completed_at_the_caret_and_a_pasted_list_works(view):
+    view.symbols.setText("A, b, C")
+    view.symbols.setCursorPosition(4)
+    view.completer._chosen("B")
+    assert view.symbols.text() == "A, B, C"
+    view.symbols.setText("A\nB, A")
+    view.run()
+    assert list(view.symbols_model.df["symbol"]) == ["A", "B"]

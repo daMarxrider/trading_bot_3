@@ -150,3 +150,31 @@ def test_side_panel_never_scrolls_sideways(lab):
         wide = [f"{type(w).__name__} {w.objectName()} {w.minimumSizeHint().width()}"  # what to look at when it fails
                 for w in scroll.widget().findChildren(QWidget) if w.isVisible() and w.minimumSizeHint().width() > 250]
         assert scroll.widget().minimumSizeHint().width() <= scroll.viewport().width(), (lab.algo.itemText(i), wide)
+
+
+def test_the_combo_rules_complete_the_word_at_the_caret(lab):
+    from tradebot.algorithms.combo import check
+
+    entry, exit_ = lab.combo.words
+    offered = lambda c: [c.model.index(r, 0).data() for r in range(c.model.rowCount())]  # noqa: E731
+    lab.combo.entry.setText("macd_c & close > sma(200)")
+    lab.combo.entry.setCursorPosition(6)
+    entry._edited("")
+    assert offered(entry) == ["macd_cross"]
+    entry._chosen("macd_cross")
+    assert lab.combo.entry.text() == "macd_cross & close > sma(200)"
+    lab.combo.entry.setText("macd_cross & limit_p")
+    entry._edited("")
+    entry._chosen("limit_pct")
+    lab.combo.exit.setText("macd_cross | stop_")
+    exit_._edited("")
+    assert offered(exit_) == ["stop_pct", "stop_atr"]
+    exit_._chosen("stop_atr")
+    assert lab.combo.exit.text() == "macd_cross | stop_atr(2)"
+    check(lab.combo.entry.text(), lab.combo.exit.text())  # what was picked is a valid rule
+    lab.combo.entry.setText("stop_")  # a risk exit has no place in the entry rule
+    entry.model.clear()
+    entry._edited("")
+    assert offered(entry) == []
+    for words in (entry, exit_):
+        words.popup.hide()

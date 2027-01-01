@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import re
 import traceback
+from dataclasses import dataclass
 from html import escape
 from typing import Callable
 
@@ -40,17 +42,20 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QSplitterHandle,
     QStackedWidget,
+    QStyledItemDelegate,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from tradebot.core.models import canonical_symbol, split_pair
 from tradebot.gui.icons import icon, pixmap
 from tradebot.gui.plot_menus import install as install_lazy_plot_menus
 from tradebot.gui.symbol_cell import SymbolDelegate
 from tradebot.gui.theme import figures_font
 from tradebot.names import NAMES
-from tradebot.symbols import SymbolSearch, share_class
+from tradebot.symbols import SymbolMatch, SymbolSearch, rank, share_class
+from tradebot.universes import split_group
 
 install_lazy_plot_menus()  # every page with a plot imports this module first (#354)
 
@@ -535,97 +540,265 @@ class DateRange(QWidget):
         return start, end + pd.Timedelta(days=1) if end is not None else None
 
 
-class SymbolCompleter(QObject):
+#: what separates the entries of a field for several symbols; a pasted list may have line breaks
+ENTRY_SEPARATORS = re.compile(r"[,\r\n\u2028\u2029]")
+
+
+def split_entries(text: str) -> list[str]:
+    """The entries of a comma- or line-separated list, each once. Spaces separate too, except in a ratio
+    (``BTC/USDT / ETH/USDT``) or the name of an index or watchlist."""
+    out: dict[str, None] = {}
+    for part in (p.strip() for p in ENTRY_SEPARATORS.split(text)):
+        if split_pair(part) or split_group(part):
+            out[canonical_symbol(part) if split_group(part) is None else part] = None
+        else:
+            out.update(dict.fromkeys(part.split()))
+    return list(out)
+
+
+def entry_key(entry: str) -> str:
+    """What makes two entries the same one: a symbol however it is capitalised, a watchlist by its exact name."""
+    return entry if split_group(entry) else entry.upper()
+
+
+class _FieldCompleter(QObject):
+    """The popup of suggestions under a field whose text holds several entries; the subclass's ``_chosen`` puts a
+    pick into the text. Qt's own completer would replace all of it."""
+
+    TEXT_ROLE = Qt.ItemDataRole.UserRole + 1  #: the first line of a row
+    NAME_ROLE = Qt.ItemDataRole.UserRole + 2  #: the muted line under it
+    ENTRY_ROLE = Qt.ItemDataRole.UserRole + 4  #: what a pick is
+
+    def __init__(self, edit: QLineEdit, width: int):
+        super().__init__(edit)
+        self.edit = edit
+        self.model = QStandardItemModel(self)
+        self.completer = QCompleter(self.model, self)
+        # the rows are filtered and ranked already, so show them as they are
+        self.completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self.completer.setCompletionRole(self.ENTRY_ROLE)
+        self.popup = self.completer.popup()
+        self.popup.setObjectName("SymbolPopup")
+        self.popup.setMinimumWidth(width)
+        self.completer.activated[str].connect(self._chosen)
+
+    def _attach(self):
+        self.completer.setWidget(self.edit)  # not setCompleter: that would replace the whole text on a choice
+        self.popup.installEventFilter(self)
+
+    def _picked_with_enter(self, obj, event) -> bool:
+        """Enter on a highlighted row is that pick and nothing else: Qt would also report Enter in the field, which
+        still holds the half-typed text."""
+        if obj is not self.popup or event.type() != QEvent.Type.KeyPress \
+                or event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            return False
+        index = self.popup.currentIndex()
+        if not self.popup.isVisible() or not index.isValid():
+            return False
+        self.popup.hide()
+        self._chosen(str(index.data(self.ENTRY_ROLE)))
+        return True
+
+
+class SymbolCompleter(_FieldCompleter):
     """Autocompletion for a symbol field: local matches while typing, network matches after a pause.
 
     The popup lists ``symbol — name · exchange · type``; choosing a row inserts the plain
-    symbol and emits :attr:`chosen`. With ``multi`` the field holds comma-separated symbols:
-    only the last one is searched for and replaced.
+    symbol and emits :attr:`chosen`. With ``multi`` the field holds comma-separated symbols: the one at the
+    caret is searched for and replaced, and the dialog shows all of them ticked (#448); ``chosen`` then has the
+    field's text when the pick came from the dialog. ``multi`` and ``ratios`` may be changed later.
+
+    ``groups`` also offers whole indices and watchlists (``index:sp500``, ``list:Main``), ``ratios=False`` leaves
+    ratios out. ``on_entry`` is for a field that adds to a list elsewhere: it gets each entry picked, entered or
+    pasted, and the field is emptied. ``weights`` is for ``AAPL=40, MSFT=60``: a pick leaves the caret behind
+    ``AAPL=``. The symbols ``first`` returns are offered before all others.
     """
 
     chosen = pyqtSignal(str)
-    SYMBOL_ROLE = Qt.ItemDataRole.UserRole + 1
-    NAME_ROLE = Qt.ItemDataRole.UserRole + 2
+    SYMBOL_ROLE = _FieldCompleter.TEXT_ROLE
     META_ROLE = Qt.ItemDataRole.UserRole + 3
     DEBOUNCE_MS = 250
     MIN_REMOTE_CHARS = 2
 
-    def __init__(self, edit: QLineEdit, search: SymbolSearch, multi: bool = False):
-        super().__init__(edit)
-        self.edit, self.search, self.multi = edit, search, multi
-        self.model = QStandardItemModel(self)
-        self.completer = QCompleter(self.model, self)
-        # the search already filters and ranks, so show the rows as they are
-        self.completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
-        self.completer.setCompletionRole(self.SYMBOL_ROLE)  # what gets inserted: the plain symbol
-        self.completer.popup().setObjectName("SymbolPopup")
-        self.completer.popup().setMinimumWidth(440)
-        self.completer.activated[str].connect(self._chosen)
-        if multi:
-            self.completer.setWidget(edit)  # not setCompleter: that would replace the whole text on a choice
+    def __init__(self, edit: QLineEdit, search: SymbolSearch, multi: bool = False, *, groups: bool = False,
+                 ratios: bool = True, on_entry: Callable[[str], None] | None = None, weights: bool = False,
+                 first: Callable[[], list[str]] = list):
+        super().__init__(edit, 440)
+        self.search, self.multi, self.groups, self.ratios = search, multi, groups, ratios
+        self.on_entry, self.weights, self.first = on_entry, weights, first
+        self._typed = False  # the entry at the caret was typed, and not finished with Enter or a pick
+        self._separators = re.compile(r"[,;\r\n\u2028\u2029]") if weights else ENTRY_SEPARATORS
+        self._inline = multi or on_entry is not None  # a pick replaces one entry of the text, or none
+        if self._inline:
+            self._attach()
         else:
             edit.setCompleter(self.completer)
         # after setCompleter, which resets the popup's delegate; ticker over name, exchange and type
         # at the right (#310)
         self.rows = SymbolDelegate(
-            parent=self.completer.popup(), symbol_role=self.SYMBOL_ROLE, name_of=lambda i, _: i.data(self.NAME_ROLE) or "",
-            meta_of=lambda i, _: i.data(self.META_ROLE) or "")
-        self.completer.popup().setItemDelegate(self.rows)
+            parent=self.popup, symbol_role=self.SYMBOL_ROLE, name_of=lambda i, _: i.data(self.NAME_ROLE) or "",
+            meta_of=lambda i, _: i.data(self.META_ROLE) or "",
+            plain_of=lambda i: split_group(i.data(self.ENTRY_ROLE) or "") is not None)
+        self.popup.setItemDelegate(self.rows)
         self._timer = QTimer(self, singleShot=True, interval=self.DEBOUNCE_MS, timeout=self._search_remote)
         self._pending: str | None = None  # query of the network search whose results are still wanted
         edit.textEdited.connect(self._edited)
         edit.editingFinished.connect(self._cancel)  # Enter or leaving the field: no late popup
+        edit.returnPressed.connect(self._entered)
         # the symbol dialog (#220): the search icon opens it; so does a click into a one-symbol field. Typing into
         # the field (reached with Tab) still completes inline. A multi field keeps its click for editing the list.
         self.dialog_action = edit.addAction(icon("search", "#8a877e", 16), QLineEdit.ActionPosition.LeadingPosition)
-        self.dialog_action.setToolTip("Search all symbols…")
+        self.dialog_action.setToolTip("Search all symbols… (Alt+Down)")
         self.dialog_action.triggered.connect(lambda: self.open_dialog())
         self.dialog = None
-        if not multi:
-            edit.installEventFilter(self)
+        edit.installEventFilter(self)
 
     def eventFilter(self, obj, event):
+        if self._picked_with_enter(obj, event):
+            return True
         if obj is self.edit and event.type() == QEvent.Type.KeyPress:
             from tradebot.gui.symbol_dialog import forward_key
 
             if forward_key(self.dialog, event):
                 return True  # typed while the dialog opens: it gets the keys (#230)
-        if (obj is self.edit and event.type() == QEvent.Type.MouseButtonPress
-                and event.button() == Qt.MouseButton.LeftButton and self.edit.isEnabled() and not self.edit.isReadOnly()):
+            if event.key() == Qt.Key.Key_Down and event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                self.open_dialog()
+                return True
+        if (obj is self.edit and not self.multi and self.on_entry is None
+                and event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
+                and self.edit.isEnabled() and not self.edit.isReadOnly()):
             self.open_dialog()
             return True
         return super().eventFilter(obj, event)
 
+    # -- the text's entries ------------------------------------------------------------------------------------
+    def _parts(self) -> tuple[list[str], int]:
+        """The text's entries as written, and which of them the caret is in."""
+        text = self.edit.text()
+        before = self._separators.findall(text[:self.edit.cursorPosition()])
+        return [p.strip() for p in self._separators.split(text)], len(before)
+
+    def _name(self, part: str) -> tuple[str, str]:
+        """An entry's symbol, and with ``weights`` its ``=40`` (``=`` alone while the number is missing)."""
+        if self.weights:
+            head, eq, value = part.replace(":", "=").rpartition("=")
+            if eq and re.fullmatch(r"[\d.\s]*%?\s*", value):  # not "GC=F"
+                return head.strip(), f"={value.strip()}"
+        return part, ""
+
+    def _query(self) -> str:
+        """What is searched for: the field's text, or the entry at the caret when there may be several."""
+        if not self._inline:
+            return self.edit.text()
+        parts, at = self._parts()
+        name, weight = self._name(parts[at])
+        return "" if weight else name
+
+    def _write(self, parts: list[str], at: int):
+        """``parts`` as the field's text, the caret behind the one at ``at``."""
+        self._typed = False
+        self.edit.setText(", ".join(parts))
+        self.edit.setCursorPosition(len(", ".join(parts[:at + 1])))
+
+    def _known(self, text: str) -> bool:
+        """Whether ``text`` is a whole symbol as it is written, as opposed to one being typed."""
+        from tradebot.gui.symbol_dialog import context_for
+
+        ctx = context_for(self.edit)
+        return (split_pair(text) is not None or split_group(text) is not None or bool(NAMES.name(text))
+                or text in self.search.local_symbols() or text in self.first() or (ctx is not None and text in ctx.recent()))
+
+    # -- the dialog --------------------------------------------------------------------------------------------
     def open_dialog(self, initial: str = ""):
-        """Show the symbol dialog; what it picks goes into the field (with ``multi``: is added to it)."""
+        """Show the symbol dialog; what it picks goes into the field. With ``multi`` it opens with the field's
+        symbols ticked, and a half-typed one becomes its search text."""
         from tradebot.gui.symbol_dialog import open_symbol_dialog
 
         self._cancel()
-        self.completer.popup().hide()
-        self.dialog = open_symbol_dialog(self.search, self.edit, self._from_dialog, initial, self.multi)
+        self.popup.hide()
+        options = dict(groups=self.groups, ratios=self.ratios, first=self.first())
+        if self.on_entry is not None:
+            self.dialog = open_symbol_dialog(self.search, self.edit, None, initial or self.edit.text().strip(), True,
+                                             on_done=self._add_entries, **options)
+        elif not self.multi:
+            self.dialog = open_symbol_dialog(self.search, self.edit, self._from_dialog, initial, **options)
+        else:
+            parts, at = self._parts()
+            name, weight = self._name(parts[at])
+            half = parts[at] if self._typed and name and not weight and not self._known(name) else ""
+            chosen: dict[str, str] = {}  # entry -> as it is written in the field
+            after = 0  # how many are in front of the half-typed one
+            for i, part in enumerate(parts):
+                if i == at:
+                    after = len(chosen)
+                if part and not (half and i == at):
+                    name, weight = self._name(part)
+                    if weight:
+                        chosen[name] = f"{name}{weight}"
+                    else:
+                        chosen.update({e: e for e in split_entries(name)})
+            self.dialog = open_symbol_dialog(
+                self.search, self.edit, None, initial or half, True, chosen=list(chosen),
+                on_done=lambda entries: self._selected(entries, chosen, half, after), **options)
         return self.dialog
 
     def _from_dialog(self, symbol: str):
-        if self.multi:
-            have = [s.strip() for s in self.edit.text().split(",") if s.strip()]
-            if symbol not in have:
-                self.edit.setText(", ".join([*have, symbol]))
-        else:
-            self.edit.setText(symbol)
+        self.edit.setText(symbol)
         self.chosen.emit(symbol)
 
-    def _query(self) -> str:
-        """What is searched for: the field's text, or with ``multi`` the symbol after the last comma."""
-        text = self.edit.text()
-        return text.rpartition(",")[2].strip() if self.multi else text
+    def _add_entries(self, entries: list[str]):
+        if entries:
+            self.edit.clear()
+        for entry in entries:
+            self.on_entry(entry)
 
-    def _edited(self, _text: str):
+    def _selected(self, entries: list[str], before: dict[str, str], half: str, after: int):
+        """The dialog's selection into the field. What is new takes the place of the half-typed entry, which was
+        behind ``after`` others; that stays when nothing new was picked."""
+        self.edit.setFocus()
+        if entries == list(before):
+            return
+        kept = [before[e] for e in entries if e in before]
+        new = [f"{e}=" if self.weights else e for e in entries if e not in before]
+        if not new and half and kept:
+            new = [half]
+        at = sum(1 for e in list(before)[:after] if e in entries) if half else len(kept)
+        parts = kept[:at] + new + kept[at:]
+        self._write(parts, at if self.weights and new else len(parts) - 1)
+        self.chosen.emit(self.edit.text())
+
+    # -- completing --------------------------------------------------------------------------------------------
+    def _edited(self, text: str):
+        self._typed = True
+        if self.on_entry is not None and self._separators.search(text):  # a comma typed, or a list pasted
+            self._enter(self._parts()[0])
+            return
         text = self._query()
         self._show(self.search.local(text))  # instant and offline
         if len(text.strip()) >= self.MIN_REMOTE_CHARS:
             self._timer.start()  # restarts while typing: one network search per pause
         else:
             self._timer.stop()
+
+    def _entered(self):
+        self._typed = False
+        if self.on_entry is not None:
+            self._enter([self.edit.text().strip()])
+
+    def _enter(self, parts: list[str]):
+        from tradebot.gui.symbol_dialog import named_group
+
+        self._cancel()
+        self.popup.hide()
+        self.edit.clear()
+        for part in dict.fromkeys(p for p in parts if p):
+            self.on_entry((self.groups and named_group(part, self._lists())) or canonical_symbol(part))
+
+    def _lists(self) -> dict[str, list[str]]:
+        from tradebot.gui.symbol_dialog import context_for
+
+        ctx = context_for(self.edit)
+        return ctx.lists() if ctx is not None else {}
 
     def _search_remote(self):
         query = self._pending = self._query()
@@ -641,27 +814,184 @@ class SymbolCompleter(QObject):
 
     def _chosen(self, symbol: str):
         self._cancel()
+        if self.on_entry is not None:
+            self.edit.clear()
+            self.on_entry(symbol)
+            return
         if self.multi:
-            head = self.edit.text().rpartition(",")[0].strip()
-            self.edit.setText(f"{head}, {symbol}" if head else symbol)
+            parts, at = self._parts()
+            listed = next((i for i, p in enumerate(parts) if i != at
+                           and entry_key(self._name(p)[0]) == entry_key(symbol)), None)
+            if listed is None:
+                parts[at] = f"{symbol}{self._name(parts[at])[1] or '='}" if self.weights else symbol
+                listed = at
+            else:
+                parts[at] = ""  # there already: only the half-typed one goes
+            self._write([p for p in parts if p], sum(1 for p in parts[:listed] if p))
         else:
             self.edit.setText(symbol)  # this slot runs before QLineEdit's own one, so the field still holds the query
         self.chosen.emit(symbol)
 
     def _show(self, matches):
+        from tradebot.gui.symbol_dialog import entry_text, with_groups
+
+        matches = [m for m in matches if self.ratios or split_pair(m.symbol) is None]
+        if self._inline:
+            query, first = self._query(), {entry_key(s) for s in self.first()}
+            if first:  # what the field is about leads, also when it is no local symbol
+                own = [SymbolMatch(s, kind="watchlist") for s in self.first() if rank(query, SymbolMatch(s)) is not None]
+                known = {entry_key(m.symbol): m for m in matches}
+                matches = [known.pop(entry_key(m.symbol), m) for m in own] + [m for m in matches
+                                                                             if entry_key(m.symbol) not in first]
+            if self.groups:
+                matches = with_groups(matches, query, self._lists())
         self.model.clear()
         for m in matches:
-            NAMES.learn(m.symbol, m.name)  # the rows of lists that show this symbol get its name too
+            group = split_group(m.symbol) is not None
+            if not group:
+                NAMES.learn(m.symbol, m.name)  # the rows of lists that show this symbol get its name too
+            text = entry_text(m.symbol, self._lists())[0] if group else m.symbol
             item = QStandardItem(m.label)
-            item.setData(m.symbol, self.SYMBOL_ROLE)
+            item.setData(m.symbol, self.ENTRY_ROLE)
+            item.setData(text, self.SYMBOL_ROLE)
             item.setData(f"{m.name} · {m.via}" if m.name and m.via else m.name or m.via, self.NAME_ROLE)
             item.setData(" · ".join(p for p in (m.exchange, m.kind, share_class(m)) if p), self.META_ROLE)
-            item.setToolTip(m.label)
+            item.setToolTip(f"{text}: {m.name}" if group else m.label)
             self.model.appendRow(item)
         if matches:
             self.completer.complete()
         else:
-            self.completer.popup().hide()
+            self.popup.hide()
+
+
+@dataclass(frozen=True)
+class Word:
+    """A suggestion of a :class:`WordCompleter`."""
+
+    text: str
+    detail: str = ""  #: one muted line under it
+    insert: str = ""  #: what a pick writes, when that is more than the word: ``fast=10``
+    select: int = 0  #: how many characters at the end of ``insert`` are selected, to be typed over
+
+
+class WordCompleter(_FieldCompleter):
+    """Suggestions for the word at the caret of a plain text field (#448): parameters, rule blocks, tags.
+
+    ``words`` returns what there is. ``chars`` is a character class: what a word is made of. Nothing is suggested
+    where the text before the word matches ``not_after`` (behind ``fast=`` comes a number). ``once``: a word that is
+    in the text already isn't offered again. With ``joint`` (what goes between two words) the field gets a button
+    that lists every word and adds the pick at the end; without, a pick from that list replaces the text.
+    Arrow down opens the list too, and so does a click into the empty field."""
+
+    chosen = pyqtSignal(str)
+
+    def __init__(self, edit: QLineEdit, words: Callable[[], list[Word]], chars: str = r"[\w.]", *,
+                 not_after: str = "", once: bool = False, joint: str | None = None, button: bool = True):
+        super().__init__(edit, 260)
+        self.words, self.once, self.joint = words, once, joint
+        self._word = re.compile(f"{chars}*")
+        self._head = re.compile(f"{chars}*$")
+        self._not_after = re.compile(f"(?:{not_after})$") if not_after else None
+        self._adding = False  # the list shown is the whole one: a pick is added, not put in place of a word
+        self._button = button
+        self._attach()
+        self._details = SymbolDelegate(parent=self.popup, symbol_role=self.TEXT_ROLE,
+                                       name_of=lambda i, _: i.data(self.NAME_ROLE) or "", plain_of=lambda i: True)
+        self._plain = QStyledItemDelegate(self.popup)
+        edit.textEdited.connect(self._edited)
+        edit.installEventFilter(self)
+        if button:
+            self.list_action = edit.addAction(icon("chev", "#8a877e", 16), QLineEdit.ActionPosition.TrailingPosition)
+            self.list_action.setToolTip("Show all (arrow down)")
+            self.list_action.triggered.connect(self.show_all)
+
+    def eventFilter(self, obj, event):
+        if self._picked_with_enter(obj, event):
+            return True
+        if obj is self.edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Down \
+                and not self.popup.isVisible():
+            self.show_all()
+            return True
+        if obj is self.edit and event.type() == QEvent.Type.MouseButtonRelease and self._button \
+                and event.button() == Qt.MouseButton.LeftButton and not self.edit.text():
+            self.show_all()
+        return super().eventFilter(obj, event)
+
+    def _span(self) -> tuple[int, int]:
+        """Where the word at the caret is, without the spaces around it."""
+        text, caret = self.edit.text(), self.edit.cursorPosition()
+        start = self._head.search(text[:caret]).start()
+        end = self._word.match(text, caret).end()
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        return start, end
+
+    def _offers(self, start: int, end: int) -> list[Word]:
+        words = self.words()
+        if self.once:
+            text = self.edit.text()
+            used = {w.strip().lower() for w in self._word.findall(f"{text[:start]}\n{text[end:]}")}
+            words = [w for w in words if w.text.lower() not in used]
+        return words
+
+    def _edited(self, _text: str):
+        start, end = self._span()
+        text = self.edit.text()
+        word = text[start:end].lower()
+        if not word or (self._not_after and self._not_after.search(text[:start])):
+            self.popup.hide()
+            return
+        found = [w for w in self._offers(start, end) if word in w.text.lower()]
+        if [w.text.lower() for w in found] == [word]:
+            found = []  # written in full: nothing left to complete
+        self._adding = False
+        self._show(sorted(found, key=lambda w: not w.text.lower().startswith(word)))
+
+    def show_all(self):
+        """Every word; a pick is added behind the text, or replaces the one word the field takes."""
+        self.edit.setFocus()
+        self._adding = True
+        end = len(self.edit.text())
+        self._show(self._offers(end, end))
+
+    def _show(self, words: list[Word]):
+        self._shown = {w.text: w for w in words}
+        self.model.clear()
+        for w in words:
+            item = QStandardItem(w.text)
+            item.setData(w.text, self.TEXT_ROLE)
+            item.setData(w.text, self.ENTRY_ROLE)
+            item.setData(w.detail, self.NAME_ROLE)
+            item.setToolTip(tooltip(w.detail))
+            self.model.appendRow(item)
+        self.popup.setItemDelegate(self._details if any(w.detail for w in words) else self._plain)
+        if words:
+            self.completer.complete()
+        else:
+            self.popup.hide()
+
+    def _chosen(self, name: str):
+        word = self._shown.get(name) or Word(name)
+        text = self.edit.text()
+        if not self._adding:
+            start, end = self._span()
+        elif self.joint is None:
+            start, end = 0, len(text)
+        else:
+            text = text.rstrip(f"{self.joint} ")
+            text += self.joint if text else ""
+            start = end = len(text)
+        insert, select = word.insert or word.text, word.select
+        if insert != word.text and text[end:end + 1] in ("=", "("):  # its value or arguments are there already
+            insert, select = word.text, 0
+        self.edit.setText(text[:start] + insert + text[end:])
+        caret = start + len(insert)
+        self.edit.setCursorPosition(caret)
+        if select:
+            self.edit.setSelection(caret - select, select)
+        self.chosen.emit(name)
 
 
 def shortfall(df: pd.DataFrame, bars: int, start) -> str:

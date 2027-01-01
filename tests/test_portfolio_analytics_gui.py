@@ -180,3 +180,22 @@ def test_the_status_line_names_what_the_total_leaves_out(view, monkeypatch):
     assert said[-1] == "portfolio: 1 holdings. No price for GONE.DE, BTC: left out of the total."
     view._loaded(PortfolioSummary([holding]))
     assert said[-1] == "portfolio: 1 holdings"
+
+
+def test_target_allocation_offers_the_holdings_and_leaves_the_number_to_type(view, tmp_path, monkeypatch):
+    from tradebot.config import load_config
+    from tradebot.gui.views import held_symbols
+
+    monkeypatch.setenv("TRADEBOT_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setattr("tradebot.gui.symbol_dialog.run_async", lambda *a, **k: None)
+    held = held_symbols(view._pf)
+    assert held
+    view.targets.setText("KO=40")
+    d = view.target_symbols.open_dialog()
+    QApplication.processEvents()
+    assert list(d.chosen) == ["KO"] and not d.ratios
+    assert [m.symbol for m in d.model.rows][: len(held)] == held
+    d.pick(held[0])
+    d.use()
+    assert view.targets.text() == f"KO=40, {held[0]}=" and view.targets.cursorPosition() == len(view.targets.text())
+    assert load_config()["portfolio"]["targets"] == view.targets.text()

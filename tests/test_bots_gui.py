@@ -267,3 +267,22 @@ def test_main_window_has_the_page_and_the_chip_names_the_bots(app, tmp_path, mon
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_the_parameters_of_the_chosen_strategy_are_offered_with_their_defaults(view, monkeypatch):
+    from tradebot.algorithms import ALGORITHMS
+
+    monkeypatch.setattr(BotSpec, "build_algorithm", lambda spec: ALGORITHMS.get(spec.algorithm)())
+    view.new_bot()
+    view.f_algo.setCurrentText("sma_cross")
+    space = ALGORITHMS.get("sma_cross")().param_space()
+    words = view._param_words()
+    assert [w.text for w in words] == list(space)
+    assert parse_params(", ".join(w.insert for w in words)) == {k: float(p.default) for k, p in space.items()}
+    assert all(w.detail.startswith("default ") for w in words)
+    view.param_words.show_all()
+    view.param_words._chosen(words[0].text)
+    assert view.f_params.text() == words[0].insert and view.f_params.selectedText() == f"{space[words[0].text].default:g}"
+    view.param_words.popup.hide()
+    view.f_algo.setCurrentText("rsi_threshold")
+    assert [w.text for w in view._param_words()] == list(ALGORITHMS.get("rsi_threshold")().param_space())

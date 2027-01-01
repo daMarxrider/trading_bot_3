@@ -48,3 +48,22 @@ def test_shows_trades_and_saves_notes(view):
     view.tags.setText("swing")
     view.save_annotation()
     assert view.model.df.iloc[0]["note"] == "trimmed" and view.model.df.iloc[0]["tags"] == "swing"
+
+
+def test_the_tags_used_so_far_are_offered_in_both_fields(view):
+    for row, tags in ((0, "swing, break out"), (1, "swing")):
+        view.table.selectRow(row)
+        view.tags.setText(tags)
+        view.save_annotation()
+    offered = lambda c: [c.model.index(r, 0).data() for r in range(c.model.rowCount())]  # noqa: E731
+    view.tag_word.show_all()
+    assert offered(view.tag_word) == ["break out", "swing"]
+    view.tag_word._chosen("break out")  # filters at once
+    assert view.tag.text() == "break out" and len(view.model.df) == 1
+    view.tags.setText("swing")
+    view.tags_words.show_all()
+    assert offered(view.tags_words) == ["break out"]
+    view.tags_words._chosen("break out")
+    assert view.tags.text() == "swing, break out"
+    for words in (view.tag_word, view.tags_words):
+        words.popup.hide()

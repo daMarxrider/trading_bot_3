@@ -439,6 +439,11 @@ QFrame#SymbolSearchBar {{ border: none; border-bottom: 1px solid {panel_border};
 QLineEdit#SymbolQuery {{ background: transparent; border: none; padding: 0; font-size: 15px; font-weight: 500; }}
 QFrame#RatioToken {{ background: {selection}; border-radius: {radius_sm}px; }}
 QFrame#RatioToken QLabel {{ background: transparent; font-weight: 600; }}
+QFrame#SymbolChips {{ border: none; border-bottom: 1px solid {panel_border}; }}
+QScrollArea#SymbolChipScroll, QWidget#SymbolChipBody {{ background: transparent; border: none; }}
+QFrame#SymbolChip {{ background: {nav_hover}; border: 1px solid {panel_border}; border-radius: {radius_sm}px; }}
+QFrame#SymbolChip QLabel {{ background: transparent; font-weight: 500; }}
+QFrame#SymbolChip QLabel#Muted {{ font-weight: 400; font-size: 12px; }}
 QToolButton#SymbolIconButton {{ background: transparent; border: none; border-radius: {radius_sm}px; padding: 4px; }}
 QToolButton#SymbolIconButton:hover {{ background: {nav_hover}; }}
 QLabel#RatioNote {{ background: {selection}; color: {text}; padding: 7px 14px; }}

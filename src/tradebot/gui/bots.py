@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
 from tradebot.config import Settings
 from tradebot.core.timeframes import TIMEFRAMES
 from tradebot.gui import dialogs
-from tradebot.gui.common import DataFrameModel, Kpi, Panes, SymbolCompleter, TableWithEmpty, kpi_strip, up_down_mark
+from tradebot.gui.common import DataFrameModel, Kpi, Panes, SymbolCompleter, TableWithEmpty, Word, WordCompleter, kpi_strip, up_down_mark
 from tradebot.gui.icons import bind_icon
 from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager, qcolor
@@ -247,6 +247,7 @@ class BotsView(QWidget):
         self.f_algo.addItems(sorted(cls.name for cls in ALGORITHMS))
         self.f_params = QLineEdit(placeholderText="defaults; e.g. fast=10, slow=30",
                                   toolTip="The strategy's parameters as name=value, as -p in the CLI")
+        self.param_words = WordCompleter(self.f_params, self._param_words, not_after=r"=\S*", once=True, joint=", ")
         self.f_tf = QComboBox()
         self.f_tf.addItems(list(TIMEFRAMES))
         self.f_tf.setCurrentText("1h")
@@ -286,6 +287,17 @@ class BotsView(QWidget):
         lay.addLayout(buttons)
         lay.addStretch()
         return page
+
+    def _param_words(self) -> list[Word]:
+        """The parameters of the chosen strategy, with their defaults."""
+        name = self.f_algo.currentText()
+        old = next((b for b in self.bots.bots if b.name == self._editing and b.algorithm == name), None)
+        try:  # a composite's depend on its members or rules, which the bot's file may give
+            space = (old or BotSpec("new", "AAPL", name)).build_algorithm().param_space()
+        except (ValueError, KeyError):  # a rule or member that is gone: the save says so
+            return []
+        return [Word(key, f"default {spec.default:g}" + (f" · {spec.description}" if spec.description else ""),
+                     f"{key}={spec.default:g}", len(f"{spec.default:g}")) for key, spec in space.items()]
 
     def _limits_form(self) -> QWidget:
         self.l_exposure = QDoubleSpinBox(maximum=1e12, decimals=2, specialValueText="off",

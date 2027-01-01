@@ -20,8 +20,8 @@ from tradebot import heatmap as hm
 from tradebot.config import Settings
 from tradebot.gui import heatmap as g
 from tradebot.gui.scanner import ScannerView
+from tradebot.gui.screener import Named, ScreenerView
 from tradebot.gui.theme import ThemeManager
-from tradebot.gui.views import ScreenerView
 from tradebot.treemap import squarify
 
 from .conftest import assert_usable
@@ -330,7 +330,7 @@ def test_the_screener_gets_the_symbols(app, world, tmp_path):
     p = world.page()
     got = emitted(p.open_screener)
     p.to_screener.click()
-    screener = ScreenerView(None, ThemeManager(user_dir=tmp_path / "themes"), ["KO"])
+    screener = ScreenerView(None, ThemeManager(user_dir=tmp_path / "themes"), lists=lambda: {"Main": ["KO"]})
     screener.show_symbols(*got[0])
-    assert screener.symbols.toPlainText() == "AAA, BBB, CCC, DDD, EEE"
+    assert screener.entries == [Named(p.name(), ("AAA", "BBB", "CCC", "DDD", "EEE"))]
     screener.deleteLater()

@@ -54,6 +54,7 @@ from tradebot.gui.common import (
     StateOverlay,
     run_async,
     shortfall,
+    split_entries,
     toolbar_group,
 )
 from tradebot.gui.drawings import (
@@ -970,8 +971,11 @@ class ChartView(QWidget):
         self.type_box.currentTextChanged.connect(self._type_changed)
         self.versus = QLineEdit(placeholderText="vs: ETH/USDT, SOL/USDT", toolTip="Symbols to compare with, or the "
                                 "second symbol of a ratio (comma separated)")
-        self.versus.setFixedWidth(190)
+        self.versus.setFixedWidth(216)
         self.versus.returnPressed.connect(self.load)
+        # Compare takes several symbols, Ratio one: _type_changed switches it over (#448)
+        self.versus_symbols = SymbolCompleter(self.versus, self.symbols.search, multi=True)
+        self.versus_symbols.chosen.connect(lambda _: self.load())
         self.versus.setVisible(False)
         self.compare: dict[str, pd.DataFrame] = {}  # the other symbols' candles in Compare mode
 
@@ -1272,11 +1276,12 @@ class ChartView(QWidget):
         run_async(lambda: self.engine.get_ohlc(symbol, tf, start=start, end=end, bars=bars), loaded, failed)
 
     def _others(self) -> list[str]:
-        return [t for t in (p.strip() for p in self.versus.text().split(",")) if t]
+        return split_entries(self.versus.text())
 
     def _type_changed(self, kind: str):
         old, self._type = self._type, kind
         self.versus.setVisible(kind in ("Compare", "Ratio"))
+        self.versus_symbols.multi = self.versus_symbols.ratios = kind != "Ratio"
         if self.settings is not None and kind not in ("Compare", "Ratio"):
             self.settings.set("chart.type", kind)
         if "Ratio" in (old, kind) or kind == "Compare" and self._others():
