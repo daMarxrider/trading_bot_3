@@ -40,13 +40,14 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import signal
 import threading
 import time
 import tomllib
 from collections import deque
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -55,7 +56,7 @@ from tradebot import notify
 from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
-from tradebot.live.risk import RiskLimits, check_limit, check_stake, check_tradable
+from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
 from tradebot.live.state import write_json_atomic
 
 log = logging.getLogger(__name__)
@@ -464,6 +465,7 @@ class _Runner:
         self.error = ""
         self.events: deque[dict] = deque(maxlen=EVENTS_KEPT)
         self.stepping = False
+        self.ticks: queue.Queue | None = None  #: the prices of the bot's stream, not handled yet
         self.stopping = False  #: stopped in the middle of a step: the scheduler's thread finishes and saves it
 
     @property
@@ -490,16 +492,23 @@ class BotManager:
 
     ``broker_factory(name, sandbox)`` builds brokers (default :func:`tradebot.brokers.create_broker`); one instance
     per name is shared by the bots, so the paper account is loaded once. ``allow_live``: live-mode bots may start.
+    ``stream_factory(spec, broker)`` gives a bot a price stream (or None), so it also acts inside the candle; ``on_risk``
+    hears every risk trigger; ``check_command``: what the user runs after an order of unknown outcome.
+
+    ``tradebot bot run --live`` is a set of one bot with its own ``state_path`` (:func:`single_bot`, #480).
     """
 
     def __init__(self, bots: BotSet, broker_factory: Callable | None = None, allow_live: bool = False,
                  state_path: Path | None = None, journal_factory: Callable | None = None,
-                 clock: Callable[[], float] = time.time, on_event: Callable[[str, BotEvent], None] | None = None):
+                 clock: Callable[[], float] = time.time, on_event: Callable[[str, BotEvent], None] | None = None,
+                 stream_factory: Callable | None = None, on_risk: Callable[[RiskEvent], None] | None = None,
+                 check_command: str = "tradebot bots checked {name}"):
         self.bots, self.allow_live = bots, allow_live
         self._broker_factory = broker_factory or _default_broker
         self._journal_factory = journal_factory
         self.state_dir = state_path or state_dir()
         self.clock, self.on_event = clock, on_event
+        self._stream_factory, self.on_risk, self.check_command = stream_factory, on_risk, check_command
         self._brokers: dict = {}
         self._lock = threading.RLock()
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
@@ -573,7 +582,7 @@ class BotManager:
                     f"{self.state_path(name)}; if not, delete that file and the bot starts without a position")
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
-                                 f"`tradebot bots checked {name} --position AMOUNT` (0: nothing)")
+                                 f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
             key = (spec.broker_name, spec.sandbox)
             if key not in self._brokers:
                 self._brokers[key] = self._broker_factory(spec.broker_name, spec.sandbox)
@@ -586,7 +595,7 @@ class BotManager:
                 raise ValueError(f"{name}: {exc}") from None
             bot = TradingBot(broker, algo, spec.symbol, spec.timeframe, spec.stake, dry_run=spec.mode == "dry",
                              risk=spec.limits(), account=self.guard,
-                             journal=self._journal_factory() if self._journal_factory else None)
+                             journal=self._journal_factory() if self._journal_factory else None, on_risk=self.on_risk)
             r.events.clear()
             if saved and same is not False:  # resume
                 bot.holding, bot.fraction = float(saved.get("position", 0)), float(saved.get("fraction", 0))
@@ -617,6 +626,10 @@ class BotManager:
                 r.bot = None
                 self.guard.leave(name, bot)
                 raise ValueError(f"{name}: its state can't be saved ({exc}), so it may not place live orders") from None
+            if self._stream_factory and (stream := self._stream_factory(spec, broker)) is not None:
+                bot.stream, r.ticks = stream, queue.Queue()
+                stream.on_tick(r.ticks.put)
+                stream.start()
             log.info("bot %s started (%s %s %s, %s)", name, spec.symbol, spec.algorithm, spec.timeframe, spec.mode)
 
     def stop(self, name: str) -> None:
@@ -635,6 +648,10 @@ class BotManager:
     def _finish_stop(self, r: _Runner) -> None:
         self._write_state(r, "stopped")
         bot, r.bot, r.stopping = r.bot, None, False
+        if r.ticks is not None:
+            bot.stream.off_tick(r.ticks.put)
+            bot.stream.stop()
+            r.ticks = None
         self.guard.leave(r.started.name, bot)
         self._leaving = [o for o in self._leaving if o is not r]
         log.info("bot %s stopped", r.started.name)
@@ -677,8 +694,35 @@ class BotManager:
                 ev = self._step(r)
                 if ev is not None:
                     out.append((name, ev))
-            elif now - r.last_beat >= HEARTBEAT:
+                continue
+            out += [(name, ev) for ev in self._handle_ticks(r)]
+            if now - r.last_beat >= HEARTBEAT:
                 self._write_state(r)
+        return out
+
+    def _handle_ticks(self, r: _Runner) -> list[BotEvent]:
+        """Act on the prices that came in since the last tick; a sale is saved like a step's."""
+        out = []
+        while r.ticks is not None and not r.ticks.empty():
+            with self._lock:
+                bot, name = r.bot, r.started.name
+                if bot is None or bot.stopped:
+                    return out
+                r.stepping = True
+            try:
+                ev = bot._on_tick(r.ticks.get())
+                if ev is not None:
+                    r.events.append(event_dict(ev))
+                    out.append(ev)
+                    if self.on_event:
+                        self.on_event(name, ev)
+            finally:
+                with self._lock:
+                    r.stepping = False
+                    if r.stopping:
+                        self._finish_stop(r)
+                    elif out:
+                        self._write_state(r)
         return out
 
     def _step(self, r: _Runner) -> BotEvent | None:
@@ -935,6 +979,12 @@ def _day_pnl(state: dict) -> float:
 
 def _hhmm(epoch: float) -> str:
     return datetime.fromtimestamp(epoch).strftime("%H:%M") if epoch else ""
+
+
+def single_bot(spec: BotSpec) -> tuple[BotSpec, Path]:
+    """What ``tradebot bot run --live`` runs: ``spec`` under the name of its account and symbol, and the folder of its
+    state. One state per symbol, whatever the strategy: the coins are the same (#480)."""
+    return replace(spec, name=f"{_place_name(spec.broker, spec.sandbox)} {spec.symbol}"), os_config_dir() / "bot_run"
 
 
 def _default_broker(name: str, sandbox: bool = False):

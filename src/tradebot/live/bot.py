@@ -320,15 +320,18 @@ class TradingBot:
             self.levels = None
         return self._finish(event)
 
-    def _on_tick(self, tick) -> None:
+    def _on_tick(self, tick) -> BotEvent | None:
+        """Handle one price of the stream; returns the event when something was done about it."""
         current = self._levels_for is not None and tick.candle[0] == self._levels_for
         low, high = (tick.candle[3], tick.candle[2]) if current else (None, None)  # a later candle: its price only
         try:
             ev = self.on_price(tick.price, low, high)
             if ev is not None:
                 notify.bot_event(ev)
+            return ev
         except Exception:
             log.exception("intrabar check failed for %s", self.symbol)
+            return None
 
     def _wait(self, until: float, ticks: "queue.Queue | None") -> None:
         """Sleep until ``until`` (epoch seconds), handling the stream's prices meanwhile."""

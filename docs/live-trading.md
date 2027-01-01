@@ -59,9 +59,21 @@ tradebot bot run ETH/USDT sma_cross --once                                      
 
 The first `--live` run shows the risk notice and asks you to accept it; your answer is saved as
 `live_risk_accepted = "<date>"` in `config.toml`, so it asks only once. Parameters, `--members`, `--entry`/`--exit` and
-`--fills` work as in `backtest`. A single-symbol `bot run` doesn't remember an open position across a restart: check the broker's positions
-before starting again. To run several bots at once, with shared limits and a set that starts again after a reboot, see
+`--fills` work as in `backtest`. To run several bots at once, with shared limits and a set that starts again after a reboot, see
 [Bots: several at once](bots.md).
+
+With `--live` the bot remembers its position. After every step, and before every order, it saves what it holds to the
+`bot_run` folder next to the other [app files](reference.md), one file per broker and symbol, and the next `bot run --live`
+on that symbol picks it up, also with another strategy. So a restart after the kill switch or a crash doesn't buy again,
+and only one `bot run --live` can trade a symbol at a time. Coins it finds on its first start are left alone, with a
+warning. If nobody knows whether an order went through, the bot halts and doesn't start again until you have looked at the
+account and told it what it holds:
+
+```sh
+tradebot bot checked ETH/USDT --position 0.02 --entry 3150   # 0: it holds nothing; with --broker and --sandbox as in the run
+```
+
+`bot run --live` and a live bot of a [bot set](bots.md) don't know of each other: don't let both trade the same coin.
 
 Between two closes the bot watches the price over a websocket (polling when there is none; `--no-stream` turns it
 off). With a combo that fills intrabar (`--fills intrabar`) it sells as soon as the candle reaches a stop or a
