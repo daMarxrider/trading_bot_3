@@ -32,7 +32,7 @@ class Fund:
         self.algos[name].next = target
         return self.m._step(r)
 
-    def save(self, name, **state):
+    def save(self, name, /, **state):
         self.folder.mkdir(exist_ok=True)
         today = datetime.fromtimestamp(self.now[0], timezone.utc).date().isoformat()
         data = {"name": name, "symbol": f"{name.upper()}/USDT", "mode": "live", "broker": "binance", "sandbox": False,
@@ -251,3 +251,52 @@ def test_an_order_of_another_mode_does_not_count(fund):
     fund.open(bot("b"), max_total_exposure=160, max_open_positions=1)
     fund.m.start("b")
     assert fund.step("b").action == "buy"
+
+
+# -- one state file per bot (#482) ------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", ["my_bot", "My bot", "my/bot", "my bot."])
+def test_a_name_that_leads_to_the_file_of_another_bot_is_refused(name):
+    s = BotSet([bot("my bot", symbol="A/USDT"), bot("b")])
+    with pytest.raises(ValueError, match="'my bot': both bots would keep their state in the file"):
+        s.put(bot(name, symbol="C/USDT"))
+    with pytest.raises(ValueError, match="'my bot': both"):
+        s.put(bot(name, symbol="C/USDT"), old_name="b")
+    s.put(bot(name, symbol="A/USDT"), old_name="my bot")  # its own file
+    assert [b.name for b in s.bots] == [name, "b"]
+
+
+def two_names(fund, saved_as=None):
+    if saved_as:
+        fund.save("my_bot", name=saved_as, symbol="A/USDT", position=1, fraction=1, entry=100, last=100)
+    return fund.open(bot("my bot", symbol="A/USDT"), bot("my_bot", symbol="B/USDT"), bot("c"))
+
+
+def test_a_file_with_two_such_names_loads_and_the_other_bots_run(fund, tmp_path):
+    s = load_bots(save_bots(two_names(fund).bots, tmp_path / "bots.toml"))
+    s.put(bot("my_bot", symbol="D/USDT"))  # can still be edited
+    failed = fund.m.start_all()
+    assert set(failed) == {"my bot", "my_bot"} and fund.m.running() == ["c"]
+    assert "same file (my_bot.json)" in failed["my bot"]
+
+
+def test_of_two_such_names_the_one_with_the_saved_position_goes_on(fund):
+    m = two_names(fund, saved_as="my bot")
+    failed = m.start_all()
+    assert set(failed) == {"my_bot"} and "the saved state is the one of my bot" in failed["my_bot"]
+    assert fund.step("my bot", 0.0).action == "sell"
+    m.stop("my bot")
+    with pytest.raises(ValueError, match="no saved live position"):
+        m.checked("my_bot", 5.0)
+    assert {r.name: r.realized for r in m.snapshot()}["my_bot"] == 0
+
+
+def test_the_command_line_refuses_such_a_name(config_dir):  # noqa: F811
+    from typer.testing import CliRunner
+
+    from tradebot.cli.main import app
+
+    save_bots(BotSet([bot("my bot", symbol="A/USDT")]))
+    for extra in ([], ["--replace"]):
+        out = CliRunner().invoke(app, ["bots", "add", "My_Bot", "B/USDT", "rsi_threshold", *extra])
+        assert out.exit_code == 2 and "too close to" in out.output
+    assert [b.name for b in load_bots().bots] == ["my bot"]

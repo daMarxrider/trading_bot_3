@@ -84,6 +84,11 @@ def _slug(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._") or "bot"
 
 
+def _same_file(a: str, b: str) -> bool:
+    """Whether two bots of these names keep their state in one file (#482); Windows and macOS ignore the case."""
+    return _slug(a).casefold() == _slug(b).casefold()
+
+
 # --- definitions -----------------------------------------------------------------------------------------
 @dataclass
 class BotSpec:
@@ -225,15 +230,26 @@ class BotSet:
         raise KeyError(f"no bot named {name!r}")
 
     def put(self, spec: BotSpec, old_name: str | None = None) -> None:
-        """Add ``spec`` or replace the bot named ``old_name`` (default: its own name), keeping its place."""
+        """Add ``spec`` or replace the bot named ``old_name`` (default: its own name), keeping its place. A new name must
+        have its own state file (#482); a bot that shares one already can still be edited."""
         key = old_name or spec.name
-        if spec.name != key and any(b.name == spec.name for b in self.bots):
+        names = [b.name for b in self.bots]
+        if spec.name != key and spec.name in names:
             raise ValueError(f"there already is a bot named {spec.name!r}")
+        if spec.name not in names:
+            for other in names:
+                if other != key and _same_file(other, spec.name):
+                    raise ValueError(f"the name {spec.name!r} is too close to {other!r}: both bots would keep their state "
+                                     f"in the file {_slug(spec.name)}.json. Use other letters or digits")
         for i, b in enumerate(self.bots):
             if b.name == key:
                 self.bots[i] = spec
                 return
         self.bots.append(spec)
+
+    def sharing(self, name: str) -> list[str]:
+        """The other bots whose state would be in the file of ``name`` (written by hand or by an older version)."""
+        return [b.name for b in self.bots if b.name != name and _same_file(b.name, name)]
 
     def remove(self, name: str) -> None:
         self.get(name)
@@ -241,7 +257,8 @@ class BotSet:
 
 
 def load_bots(path: Path | None = None) -> BotSet:
-    """The bot set from ``bots.toml``; a missing file is an empty set. Raises ValueError on a broken file."""
+    """The bot set from ``bots.toml``; a missing file is an empty set. Raises ValueError on a broken file. Names that lead
+    to one state file are loaded, so they can be changed and the other bots run; :meth:`BotManager.start` refuses them."""
     path = path or bots_path()
     if not path.is_file():
         return BotSet()
@@ -708,6 +725,13 @@ class BotManager:
                         raise ValueError(f"{name} and {o.started.name} would trade {spec.symbol.split('/')[0]} on the "
                                          f"same {spec.broker_name} account; run one of them")
             saved = self._load_state(name, spec)
+            others = self.bots.sharing(name)
+            if others and not self._owns(name, saved):  # the owner goes on: its position needs a way out
+                raise ValueError(
+                    f"{name} and {', '.join(others)} would keep their state in the same file ({self.state_path(name).name}), "
+                    f"and each would forget its position. Rename {name}"
+                    + (f"; the saved state is the one of {saved['name']}. If {name} ran before, check what it bought"
+                       if saved and saved.get("name") else ""))
             same = _same_account(saved, spec) if saved else False
             held = float(saved.get("position") or 0) if saved else 0.0
             if same is None and held > 0:  # neither sell coins that may not be the bot's, nor buy them a second time
@@ -992,6 +1016,10 @@ class BotManager:
         except (OSError, ValueError):
             return None
 
+    def _owns(self, name: str, saved: dict | None) -> bool:
+        """Whether ``saved``, read from the file of ``name``, is its own state and not of a bot sharing that file (#482)."""
+        return bool(saved) and (saved.get("name") == name or not self.bots.sharing(name))
+
     def _load_state(self, name: str, spec: BotSpec) -> dict | None:
         """The state ``name`` resumes, None without a file. A damaged one is no empty one (#467): a live bot doesn't
         start on it, as it may hold a position; a dry or paper bot starts over."""
@@ -1035,7 +1063,7 @@ class BotManager:
     def _checked(self, name: str, position: float, entry: float | None) -> None:
         with self._lock:
             saved = self._read_state(name)
-            if not saved or saved.get("mode") != "live":
+            if not saved or saved.get("mode") != "live" or not self._owns(name, saved):
                 raise ValueError(f"{name} has no saved live position")
             if name in self._runners and self._runners[name].bot is not None:
                 raise ValueError(f"{name} is still running; stop it first")
@@ -1143,7 +1171,7 @@ class BotManager:
                 row.next_check = _hhmm(r.next_due)
             else:
                 s = self.elsewhere(name) or self._read_state(name)
-                if s and _same_account(s, spec) is not False:
+                if s and self._owns(name, s) and _same_account(s, spec) is not False:
                     if self.elsewhere(name):
                         row.state = "elsewhere"
                         row.next_check = _hhmm(float(s.get("next_check") or 0))

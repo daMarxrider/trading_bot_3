@@ -162,6 +162,8 @@ def test_editor_adds_edits_and_deletes(view, tmp_path):
     view.f_name.setText("ada")
     view.f_symbol.setText("X")
     assert not view.save_bot()  # names are unique
+    view.f_name.setText("ADA.")
+    assert not view.save_bot()  # and lead to their own state file (#482)
     view._select("ada")
     view.f_name.setText("ada2")
     view.f_mode.setCurrentIndex(view.f_mode.findData("paper"))

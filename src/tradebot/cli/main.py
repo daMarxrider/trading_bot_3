@@ -1725,7 +1725,10 @@ def bots_add(
     bots = _load_bots()
     if not replace and any(b.name == spec.name for b in bots.bots):
         raise typer.BadParameter(f"there already is a bot named {spec.name!r} (--replace overwrites it)")
-    bots.put(spec)
+    try:
+        bots.put(spec)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
     _save_bots(bots)
 
 

@@ -41,7 +41,7 @@ mode = "paper"
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name`, `symbol`, `algorithm` | required | A unique name, what to trade and the strategy (`tradebot list`) |
+| `name`, `symbol`, `algorithm` | required | A unique name ([with its own state file](#start-after-a-reboot)), what to trade and the strategy (`tradebot list`) |
 | `broker` | `binance` | Where the candles come from and, in live mode, where the orders go |
 | `timeframe`, `stake` | `1h`, `100` | As `--tf` and `--stake` of `bot run` |
 | `mode` | `dry` | `dry` (nothing is sent), `paper` (the [paper account](live-trading.md#paper-trading)) or `live` |
@@ -131,6 +131,11 @@ A bot resumes where it stopped: after every step it saves its position, entry pr
 `sandbox` are the same. On another account it starts without the position and says so in its events, so it never sells
 coins it didn't buy there. A **live** bot whose saved position comes from a version that didn't record the account does
 not start: the message says which two fields to add to the file (the bot bought it there) or to delete the file.
+
+Every bot needs its own state file, so two names may not differ only in case or in characters other than letters, digits,
+`_`, `.` and `-` ("my bot" and "my_bot" are both `my_bot.json`). Adding such a name is refused. If `bots.toml` already has
+two, it still loads and the other bots run; of the two, only the one the saved state belongs to starts, and neither
+without one. Rename the other bot, and check what it bought if it ran before.
 
 Two processes never run the same bot: the one that runs it holds a lock (`bots/<name>.lock`), which the system releases
 when the process ends, also after a crash. The file itself stays; you can ignore it. Don't share the config folder between
