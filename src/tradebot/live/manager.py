@@ -596,6 +596,7 @@ class BotManager:
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
         self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g,
                                        lambda g=g: self._unchecked_orders(g)) for g in GROUPS}
+        self._contracts: dict[str, dict] = {}  # states whose result of today isn't in the guards yet: it is in contracts
         for s in self._states():
             if not self._runs_elsewhere(s):  # a bot removed since then still counts
                 self._restore(s["name"], s)
@@ -703,6 +704,11 @@ class BotManager:
             r.lock.release()
             r.lock = None
 
+    def _broker(self, name: str, sandbox: bool):
+        if (name, sandbox) not in self._brokers:
+            self._brokers[name, sandbox] = self._broker_factory(name, sandbox)
+        return self._brokers[name, sandbox]
+
     def _start(self, name: str) -> None:
         with self._lock:
             r = self._runners.get(name)
@@ -749,22 +755,18 @@ class BotManager:
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
-            key = (spec.broker_name, spec.sandbox)
-            if key not in self._brokers:
-                self._brokers[key] = self._broker_factory(spec.broker_name, spec.sandbox)
-            broker = self._brokers[key]
+            broker = self._broker(spec.broker_name, spec.sandbox)
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
-            coins, in_contracts = 1.0, same and spec.mode == "live" and ":" in spec.symbol \
-                and saved.get("pnl_unit", "coins" if "unit" in saved else "contracts") == "contracts"
-            if in_contracts and (held > 0 or _day_pnl(saved) or saved.get("realized")):
+            if same and _in_contracts(saved) and (held > 0 or _day_pnl(saved) or saved.get("realized")):
                 try:  # older versions booked what the exchange reported: contracts (#465)
                     coins = broker.contract_size(spec.symbol)
                 except Exception as exc:
                     raise ValueError(f"{name}: an older version saved its position in contracts, and how many coins that "
                                      f"is can't be told ({exc})") from None
                 saved = {**saved, "realized": float(saved.get("realized") or 0) * coins,
-                         "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins}
+                         "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins,
+                         "unit": "coins", "pnl_unit": "coins"}
             try:
                 algo = spec.build_algorithm()
             except (KeyError, ValueError, TypeError) as exc:
@@ -784,8 +786,11 @@ class BotManager:
                 log.warning("bot %s: %s", name, note)
                 r.events.append(event_dict(BotEvent(datetime.now(timezone.utc), spec.symbol, 0.0, "hold", 0.0, note=note)))
             today = saved is not None and self._is_today(saved)
-            if today and saved.get("pid") != os.getpid():  # another process ran it since this one started
+            # another process ran it since this one started, or its result was in contracts until now
+            if today and (self._contracts.pop(name, None) or saved.get("pid") != os.getpid()):
                 self._restore(name, saved)
+            if self.bots.limits.max_daily_loss:
+                self._convert_results(spec)
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      pnl(bot)[1] - _day_pnl(saved))
@@ -1022,8 +1027,15 @@ class BotManager:
 
     def _load_state(self, name: str, spec: BotSpec) -> dict | None:
         """The state ``name`` resumes, None without a file. A damaged one is no empty one (#467): a live bot doesn't
-        start on it, as it may hold a position; a dry or paper bot starts over."""
+        start on it, as it may hold a position. A dry or paper bot starts over and keeps the damaged file aside, where
+        the next live start still finds it (#492)."""
         path = self.state_path(name)
+        aside = sorted(path.parent.glob(f"{path.name}.damaged*"))
+        if aside and spec.mode == "live":
+            raise ValueError(
+                f"an earlier saved state of {name} was damaged and is kept in {', '.join(map(str, aside))}, so nobody knows "
+                f"what it held. Check the account on {_place_name(*_account(spec))}, then repair the file and put it back "
+                f"as {path}, or delete it if the bot holds nothing")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -1031,7 +1043,9 @@ class BotManager:
             for key in ("position", "fraction", "entry", "realized"):
                 if not math.isfinite(float(data.get(key) or 0)):
                     raise ValueError(f"{key} is not a number")
-            if spec.mode == "live" and data.get("mode") == "live" and data.get("position") is None:
+            if data.get("mode") not in MODES:
+                raise ValueError("it doesn't say in which mode the bot ran")
+            if data["mode"] == "live" and data.get("position") is None:
                 raise ValueError("it doesn't say what the bot holds")
             return data
         except FileNotFoundError:
@@ -1041,7 +1055,14 @@ class BotManager:
                 raise ValueError(
                     f"the saved state of {name} can't be read ({exc}), so nobody knows what it holds. Check the account "
                     f"on {_place_name(*_account(spec))}, then repair {path}, or delete it if the bot holds nothing") from None
-            log.warning("bot %s: its saved state %s can't be read (%s); it starts without a position", name, path, exc)
+            kept = _free_name(path)
+            try:
+                path.rename(kept)
+            except OSError as why:
+                if path.exists():  # starting would overwrite it
+                    raise ValueError(f"the saved state of {name} can't be read ({exc}) and not be kept aside either "
+                                     f"({why}); move {path} away") from None
+            log.warning("bot %s: its saved state can't be read (%s) and is kept as %s; it starts without a position", name, exc, kept)
             return None
 
     def checked(self, name: str, position: float, entry: float | None = None) -> None:
@@ -1103,11 +1124,31 @@ class BotManager:
         """What ``name`` made today, for the shared limits: each part to the mode it was made in (#471)."""
         if not self._is_today(saved):
             return
+        if _day_pnl(saved) and _in_contracts(saved):  # the size of a contract takes the broker: see _convert_results
+            self._contracts[name] = saved
+            saved = {**saved, "day_pnl": 0.0}
         others = saved.get("day_others")
         parts = {**(others if isinstance(others, dict) else {}), _group(saved.get("mode"), saved.get("sandbox")): _day_pnl(saved)}
         for group, value in parts.items():
             if group in self.guards:
                 self.guards[group].restore({name: _finite(value)})
+
+    def _convert_results(self, spec: BotSpec) -> None:
+        """Before ``spec`` starts under the shared daily limit: today's results an older version saved in contracts, as
+        money (#492). They count with the bots of their mode, whether or not their own bot starts."""
+        for name, saved in list(self._contracts.items()):
+            if not self._is_today(saved):
+                del self._contracts[name]
+            elif _group(saved["mode"], saved.get("sandbox")) == _group(spec.mode, spec.sandbox):
+                try:
+                    size = self._broker(saved["broker"], bool(saved.get("sandbox"))).contract_size(saved["symbol"])
+                except Exception as exc:
+                    raise ValueError(
+                        f"{spec.name}: an older version saved today's result of {name} in contracts, and how much money that "
+                        f"is can't be told ({type(exc).__name__}: {exc}), so the shared daily limit can't count it. Start "
+                        f"{name} first, or wait until midnight UTC") from None
+                del self._contracts[name]
+                self._restore(name, {**saved, "day_pnl": _day_pnl(saved) * size, "pnl_unit": "coins"})
 
     def _unchecked_orders(self, group: str) -> list[tuple[str, float]]:
         """``(name, value)`` of every bot that doesn't run here and whose state holds an order nobody has checked (#484),
@@ -1232,6 +1273,20 @@ def _condense(ticks: queue.Queue | None) -> list:
         keep = {id(t) for t in (min(got, key=lambda t: t.price), max(got, key=lambda t: t.price), got[-1])}
         out += [t for t in got if id(t) in keep]
     return out
+
+
+def _free_name(path: Path) -> Path:
+    """Where a damaged state file is kept: a name that no file has, and that no bot's state has either."""
+    n = 1
+    while (kept := path.with_name(f"{path.name}.damaged{f'-{n}' if n > 1 else ''}")).exists():
+        n += 1
+    return kept
+
+
+def _in_contracts(saved: dict) -> bool:
+    """Whether a state's results count contracts, as older versions booked them, and not coins (#465)."""
+    return saved.get("mode") == "live" and ":" in str(saved.get("symbol")) \
+        and saved.get("pnl_unit", "coins" if "unit" in saved else "contracts") == "contracts"
 
 
 def _place_name(broker: str, sandbox) -> str:

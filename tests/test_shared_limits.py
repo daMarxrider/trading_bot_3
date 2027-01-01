@@ -300,3 +300,63 @@ def test_the_command_line_refuses_such_a_name(config_dir):  # noqa: F811
         out = CliRunner().invoke(app, ["bots", "add", "My_Bot", "B/USDT", "rsi_threshold", *extra])
         assert out.exit_code == 2 and "too close to" in out.output
     assert [b.name for b in load_bots().bots] == ["my bot"]
+
+
+# -- a damaged state file is kept (#492) ------------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["dry", "paper"])
+@pytest.mark.parametrize("text", ["{", '{"mode": "live", "symbol": "A/USDT"}', '{"symbol": "A/USDT", "position": 1}'],
+                         ids=["cut off", "no position", "no mode"])
+def test_a_damaged_state_survives_a_dry_start_and_still_stops_a_live_one(fund, mode, text):
+    fund.folder.mkdir()
+    path = fund.folder / "a.json"
+    for damaged in (text, text + " "):  # twice: the second doesn't replace the first
+        path.write_text(damaged)
+        fund.open(bot("a", mode))
+        fund.m.start("a")
+        fund.m.shutdown()
+    first, second = fund.folder / "a.json.damaged", fund.folder / "a.json.damaged-2"
+    assert (first.read_text(), second.read_text()) == (text, text + " ")
+    fund.open(bot("a"))
+    for kept in (first, second):
+        with pytest.raises(ValueError, match=f"{kept.name}.*Check the account on binance"):
+            fund.m.start("a")
+        kept.unlink()  # the user looked
+    fund.m.start("a")
+
+
+def test_a_damaged_state_that_cant_be_kept_is_not_overwritten(fund, monkeypatch):
+    fund.folder.mkdir()
+    (fund.folder / "a.json").write_text("{")
+    fund.open(bot("a", "dry"))
+
+    def read_only(*_a):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr("pathlib.Path.rename", read_only)
+    with pytest.raises(ValueError, match="not be kept aside"):
+        fund.m.start("a")
+    assert (fund.folder / "a.json").read_text() == "{"
+
+
+# -- results saved in contracts (#492) --------------------------------------------------------------------------------
+@pytest.mark.parametrize("size, lost, halted", [(0.001, 70, False), (100.0, 0.6, True)])
+def test_the_shared_daily_limit_counts_an_older_result_as_money(fund, size, lost, halted):
+    fund.save("old", symbol="BTC/USDT:USDT", day_pnl=-lost)
+    state = fund.saved("old")
+    del state["unit"]
+    (fund.folder / "old.json").write_text(json.dumps(state))
+    fund.broker.contract_size = lambda symbol: {"BTC/USDT:USDT": size}[symbol]
+    fund.open(bot("a"), max_daily_loss=50)
+    fund.m.start("a")
+    assert fund.step("a").note == ("halted: all live bots lost 60.00 today (shared limit 50)" if halted else "")
+
+
+def test_an_older_result_nobody_can_convert_is_not_ignored(fund):
+    fund.save("old", symbol="BTC/USDT:USDT", day_pnl=-3, pnl_unit="contracts")
+    fund.broker.contract_size = lambda symbol: 1 / 0
+    fund.open(bot("a"), bot("b", "dry"), max_daily_loss=50)
+    with pytest.raises(ValueError, match="today's result of old in contracts.*Start old first"):
+        fund.m.start("a")
+    fund.m.start("b")  # measured by itself
+    fund.now[0] += DAY
+    fund.m.start("a")
