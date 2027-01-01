@@ -45,7 +45,8 @@ def test_bot_follows_target_and_ignores_forming_candle():
     assert bot.step().action == "hold"
     algo.next = 0.0
     ev = bot.step()  # FakeExchange reports 0.5 BTC free -> sells only what is available
-    assert ev.action == "sell" and ev.amount == pytest.approx(0.5) and bot.holding == 0
+    assert ev.action == "sell" and ev.amount == pytest.approx(0.5)
+    assert bot.holding == pytest.approx(1.5), "the rest is still the bot's (#473)"
 
 
 def test_dry_run_places_nothing():

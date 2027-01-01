@@ -27,6 +27,7 @@ def make_bot(limits, closes=None, stake=100.0, on_risk=None):
     start = int((now - pd.Timedelta(days=len(closes))).timestamp() * 1000)
     candles = [[start + i * 86_400_000, c, c, c, c, 1] for i, c in enumerate(closes)]
     ex = FakeExchange(candles)
+    ex.fetch_balance = lambda: {"free": {"BTC": 10.0}, "used": {}}  # enough to sell all the bot holds
     algo = Scripted()
     return TradingBot(BinanceBroker(exchange=ex), algo, "BTC/USDT", "1d", stake, dry_run=False, risk=limits,
                       on_risk=on_risk), algo, ex
