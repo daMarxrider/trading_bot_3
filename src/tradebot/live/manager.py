@@ -465,6 +465,7 @@ class _Runner:
         self.error = ""
         self.events: deque[dict] = deque(maxlen=EVENTS_KEPT)
         self.stepping = False
+        self.ordered = False  #: the state was saved with an order on its way; its outcome has to follow
         self.ticks: queue.Queue | None = None  #: the prices of the bot's stream, not handled yet
         self.stopping = False  #: stopped in the middle of a step: the scheduler's thread finishes and saves it
 
@@ -613,7 +614,7 @@ class BotManager:
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      float(saved.get("open_pnl") or 0) - _day_pnl(saved))
-            bot.before_order = lambda: self._write_state(r, must=True)  # a crash from here on is seen at the next start
+            bot.before_order = lambda: self._save_before_order(r)  # a crash from here on is seen at the next start
             self.guard.join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
             try:  # an old stop request; like the state file, a broken state folder must not keep the bot from running
@@ -709,6 +710,7 @@ class BotManager:
                 if bot is None or bot.stopped:
                     return out
                 r.stepping = True
+            ev = None
             try:
                 ev = bot._on_tick(r.ticks.get())
                 if ev is not None:
@@ -721,7 +723,7 @@ class BotManager:
                     r.stepping = False
                     if r.stopping:
                         self._finish_stop(r)
-                    elif out:
+                    elif ev is not None or r.ordered:
                         self._write_state(r)
         return out
 
@@ -901,6 +903,10 @@ class BotManager:
         return {s["name"]: _day_pnl(s) for s in states if s.get("name") and self._is_today(s)
                 and not self._runs_elsewhere(s)}
 
+    def _save_before_order(self, r: _Runner) -> None:
+        self._write_state(r, must=True)
+        r.ordered = True
+
     def _write_state(self, r: _Runner, state: str | None = None, must: bool = False) -> None:
         """``must``: raise the OSError when it can't be saved, instead of only logging it."""
         with self._lock:  # a heartbeat must not overwrite what a stop in another thread just saved
@@ -908,7 +914,7 @@ class BotManager:
                 self._write_state_locked(r, r.bot, state, must)
 
     def _write_state_locked(self, r: _Runner, bot: TradingBot, state: str | None, must: bool) -> None:
-        r.last_beat = self.clock()
+        r.last_beat, r.ordered = self.clock(), False
         realized, open_ = pnl(bot)
         broker, sandbox = _account(r.started)
         day, day_pnl = self.guard.today(bot)
@@ -984,7 +990,9 @@ def _hhmm(epoch: float) -> str:
 def single_bot(spec: BotSpec) -> tuple[BotSpec, Path]:
     """What ``tradebot bot run --live`` runs: ``spec`` under the name of its account and symbol, and the folder of its
     state. One state per symbol, whatever the strategy: the coins are the same (#480)."""
-    return replace(spec, name=f"{_place_name(spec.broker, spec.sandbox)} {spec.symbol}"), os_config_dir() / "bot_run"
+    symbol = spec.symbol if "/" in spec.symbol else spec.symbol.upper()  # a stock typed as aapl is the same position
+    return (replace(spec, name=f"{_place_name(spec.broker, spec.sandbox)} {symbol}", symbol=symbol),
+            os_config_dir() / "bot_run")
 
 
 def _default_broker(name: str, sandbox: bool = False):

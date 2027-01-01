@@ -1503,9 +1503,12 @@ def bot_run(
         raise typer.BadParameter(f"{broker} is read-only")
     if live and not getattr(b, "simulated", False):
         make_algo(algo, param, members, entry, exit, fills, sizing)  # a wrong strategy is a usage error
-        spec = BotSpec("single", symbol, algo, broker, tf, stake, "live", parse_kv(param),
-                       members.split(",") if members else None, entry, exit, fills, sizing, sandbox,
-                       risk={k: v for k, v in asdict(limits).items() if v})
+        try:
+            spec = BotSpec("single", symbol, algo, broker, tf, stake, "live", parse_kv(param),
+                           members.split(",") if members else None, entry, exit, fills, sizing, sandbox,
+                           risk={k: v for k, v in asdict(limits).items() if v})
+        except ValueError as e:
+            raise typer.BadParameter(str(e)) from None
         _run_live_bot(spec, b, once, journal, stream)
         return
     bot = TradingBot(b, make_algo(algo, param, members, entry, exit, fills, sizing), symbol, tf, stake,
@@ -1568,7 +1571,7 @@ def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None
     except ValueError as e:
         console.print(f"[bold red]not starting:[/] {escape(str(e))}")
         raise typer.Exit(1) from None
-    console.print(f"bot {spec.describe()} on {spec.broker}:{spec.symbol} {spec.timeframe}, stake {spec.stake} · "
+    console.print(f"bot {spec.algorithm} on {spec.broker}:{spec.symbol} {spec.timeframe}, stake {spec.stake} · "
                   f"[red]LIVE[/] · {broker.execution_mode.value}")
     row = m.snapshot()[0]
     if row.position > 0:
