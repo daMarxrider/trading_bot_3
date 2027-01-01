@@ -35,6 +35,11 @@ candle is sold at that candle's close. With streaming (the default; `--no-stream
 * **Entries**, the exit rule and `max_hold` still act at the close, as in the backtest. A limit entry (`limit_pct`,
   `limit_atr`) is bought at the close of the candle it would have filled on.
 
+A sale that fails inside the candle (the exchange refuses it, the coins are locked in another order, nothing fills) sends
+one `error` [notification](live-trading.md#notifications). The bot tries again after 2 seconds, then 4, 8 and so on, at
+most a minute apart, and at every close. You hear of it again when the reason changes, or when it fails after a sale that
+worked. A different reason to sell, such as a loss limit while a stop is failing, doesn't wait for that pause.
+
 The bot sells at market, so the fill is the price when the level was seen, which can be worse than the level itself
 in a fast market (the backtest fills at the level, or at the open after a gap). Combos with `--fills close` behave as
 before: their levels are checked on the close.

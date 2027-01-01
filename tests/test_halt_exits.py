@@ -145,7 +145,9 @@ def test_a_fee_taken_in_the_coin_does_not_leave_a_rest(desk):
 def test_a_stop_on_locked_coins_is_reported_once_and_sells_when_they_are_free(desk):
     bot, broker, step = desk()
     bot.levels, broker.locked = {"stop": 95.0, "take_profits": []}, 1.0
+    now = [0.0]
+    bot.clock = lambda: now[0]
     assert "locked in other orders" in bot.on_price(90.0).note
     assert bot.on_price(90.0) is None and broker.sales == []
-    broker.locked = 0.0
+    broker.locked, now[0] = 0.0, 2.0  # the pause after a failure (#477)
     assert bot.on_price(90.0).action == "sell" and broker.sales == [1.0]

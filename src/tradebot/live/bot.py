@@ -29,6 +29,7 @@ from __future__ import annotations
 import logging
 import math
 import queue
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -47,6 +48,7 @@ from tradebot.live.orders import FEE_TOLERANCE, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
+RETRY_FIRST, RETRY_MAX = 2.0, 60.0  #: seconds between two attempts at an exit that fails: doubling up to the maximum
 
 
 @dataclass
@@ -95,6 +97,9 @@ class TradingBot:
     fill_timeout: float = 30.0  #: seconds to wait for a live order to fill; then the rest is cancelled
     poll_seconds: float = 1.0
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
+    clock: Callable[[], float] = field(default=time.monotonic, repr=False)
+    _retry: dict[str, tuple[float, float]] = field(default_factory=dict, init=False, repr=False)  #: exit that failed -> (not before, pause)
+    _told: set[str] = field(default_factory=set, init=False, repr=False)  #: why it failed, as far as the user was told (#477)
 
     def _risk_trigger(self, e: RiskEvent) -> None:
         notify.notify("risk", f"Risk guard: {self.symbol} {e.kind}", e.message)
@@ -209,7 +214,18 @@ class TradingBot:
             return 0.0  # brokers leave out what the account doesn't have
         return held.free if held else None
 
-    def _sell(self, event: BotEvent, target: float = 0.0) -> None:
+    def _unsold(self, event: BotEvent, reason: str = "") -> bool:
+        """The position should be sold and can't be: tell the user, once per cause until a sale works again (#477)."""
+        cause = re.sub(r"\S*\d\S*", "#", event.note)  # the same with another order id, amount or time is not news
+        if cause in self._told:
+            return False
+        self._told.add(cause)
+        notify.notify("error", f"Not sold: {self.symbol}",
+                      f"The bot still holds {self.holding:.8g} {self.base_asset} that it should sell"
+                      f"{f' ({reason})' if reason else ''}. {event.note}. It keeps trying.")
+        return True
+
+    def _sell(self, event: BotEvent, target: float = 0.0, reason: str = "") -> None:
         """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
         free = self._sellable() if not self.dry_run else None
         fraction = self.fraction if self.fraction > 0 else 1.0
@@ -219,6 +235,8 @@ class TradingBot:
         bought = self.holding / fraction  # about the whole purchase: its fee is missing from the last slice
         if target <= 1e-9 and share <= FEE_TOLERANCE * bought and not self.dry_run and free is not None and free <= 0:
             self.holding, self.fraction = 0.0, 0.0
+            self._retry.clear()
+            self._told.clear()
             event.action, event.amount = "hold", 0.0
             event.note = f"nothing left to sell: the last {share:.6g} went into fees"
             return
@@ -226,12 +244,17 @@ class TradingBot:
             event.action, event.amount = "hold", 0.0
             event.note = f"nothing sold: the account has no long position in {self.symbol}" if self.is_contract else \
                 f"nothing sold: the account has no free {self.base_asset} (locked in other orders, or sold by hand)"
+            self._unsold(event, reason)
             return
         limited = event.amount < share - FEE_TOLERANCE * bought  # part of the coins is locked in other orders
         if target > 1e-9:
             event.note = f"scale out to {target:.0%} of the position"
         if not self._order(event, Side.SELL):
+            if not (self.pending or self.stopped):
+                self._unsold(event, reason)
             return
+        self._retry.clear()
+        self._told.clear()
         fill = (event.order.price if event.order else None) or event.price
         unfilled = event.order and event.amount < event.order.amount * (1 - 1e-6)
         if unfilled or limited:
@@ -328,38 +351,56 @@ class TradingBot:
         low = price if low is None else min(low, price)
         high = price if high is None else max(high, price)
         event = BotEvent(datetime.now(timezone.utc), self.symbol, self.fraction, "hold", price, dry_run=self.dry_run)
+        halt = None
         if self.guard:
             halted = self.guard.check(self.holding * (price - self.entry_price))
             if halted and not (halted.allows_exits and not self.risk.close_on_halt):
                 if not self.risk.close_on_halt or halted.kind == "bad_data":
                     return None
-                event.target = 0.0
-                self._sell(event)
-                return self._sold(event, f"halted inside the candle: {halted.message}")
+                halt = halted.message
+        if halt and self._may_try("halt"):
+            return self._exit(event, "halt", f"halted inside the candle: {halt}")
         lv = self.levels
         if not lv:
             return None
         stop = lv.get("stop")
         if stop is not None and low <= stop:
-            event.target = 0.0
-            self._sell(event)
-            return self._sold(event, f"stop {stop:.6g} reached inside the candle")
+            return self._exit(event, "stop", f"stop {stop:.6g} reached inside the candle") if self._may_try("stop") else None
         hit = [(level, size) for level, size in lv.get("take_profits", []) if high >= level]
-        if not hit:
+        reason = f"take-profit {max(level for level, _ in hit):.6g}" if hit else ""
+        if not hit or halt or not self._may_try(reason):
             return None
-        lv["take_profits"] = [t for t in lv["take_profits"] if t not in hit]
         fraction = self.fraction if self.fraction > 0 else 1.0
-        target = max(fraction - sum(size for _, size in hit), 0.0)
-        event.target = target
-        self._sell(event, target)
-        return self._sold(event, f"take-profit {max(level for level, _ in hit):.6g} reached inside the candle")
+        out = self._exit(event, reason, f"{reason} reached inside the candle", max(fraction - sum(size for _, size in hit), 0.0))
+        if event.action == "sell":  # one that failed stays on
+            lv["take_profits"] = [t for t in lv["take_profits"] if t not in hit]
+        return out
 
-    def _sold(self, event: BotEvent, reason: str) -> BotEvent | None:
+    def _may_try(self, kind: str) -> bool:
+        """Whether an exit may be tried now, or still pauses after a failure. Each kind has its own pause, so that a new
+        reason to sell doesn't wait for an older one."""
+        return self.clock() >= self._retry.get(kind, (0.0, 0.0))[0]
+
+    def _exit(self, event: BotEvent, kind: str, reason: str, target: float = 0.0) -> BotEvent | None:
+        """A sale inside the candle. One that fails is told once and tried again after a pause (#477): prices come many
+        times a second, and as many refused orders would only get the account blocked."""
+        event.target, told = target, len(self._told)
+        try:
+            self._sell(event, target, reason)
+        except Exception as exc:
+            log.warning("%s: %s, but selling failed", self.symbol, reason, exc_info=True)
+            event.action, event.amount, event.note = "hold", 0.0, f"not sold: {type(exc).__name__}: {exc}"
+            self._unsold(event, reason)
+        if event.action == "sell" or self.holding <= 0 or self.pending or self.stopped:
+            return self._sold(event, reason)
+        pause = min(2 * self._retry[kind][1], RETRY_MAX) if kind in self._retry else RETRY_FIRST
+        self._retry[kind] = self.clock() + pause, pause
+        return self._sold(event, reason) if len(self._told) > told else None
+
+    def _sold(self, event: BotEvent, reason: str) -> BotEvent:
         """The end of a sale inside the candle; with coins left (part or nothing filled) the exits stay on."""
         if event.action != "sell":
             event.note = f"{event.note} ({reason})"
-            if self.events and self.events[-1].note == event.note:  # said already; a stream asks many times a minute
-                return None
         else:
             event.note = f"{reason}, {event.note}" if event.note else reason
         if self.holding <= 0:
