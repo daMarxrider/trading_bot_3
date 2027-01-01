@@ -87,6 +87,10 @@ tradebot bots remove btc-swing
 `bots run` evaluates every bot right away and then just after each of its candles closes; one scheduler steps all bots
 in turn. Bots with `mode = "live"` are skipped unless you pass `--live`.
 
+Daily candles close at 00:00 UTC, for stocks too: by then the exchanges in America and Europe have closed (half days
+included), and the bot acts on the day that just ended. A day in Asia or Australia ends earlier in UTC, so a bot there
+acts at the same time, which is around the next opening. Weekly candles work the same way on Monday at 00:00 UTC.
+
 ### Start after a reboot
 
 `bots run` is what you start at boot. On Linux, a systemd user unit:
