@@ -182,20 +182,21 @@ def _alpha(c: QColor, a: int) -> QColor:
 
 
 def _creases(c: Canvas):
-    """A patch of halftone. No fold lines: drawn across a popup they ran through its rows."""
-    w, h, rng = c.w, c.h, c.rng
-    _halftone(c, QPointF(rng.random() * w, rng.random() * h), max(40.0, min(w, h) * 0.5), 70)
+    """Halftone in the top right corner only: behind the rows its dots hid the figures. No fold lines: drawn across a
+    popup they ran through its rows."""
+    _halftone(c, QPointF(c.w, 0), min(150.0, c.w * 0.36), 95, min(54.0, c.h * 0.12))
 
 
-def _halftone(c: Canvas, centre: QPointF, r: float, alpha: int):
-    """Halftone dots, largest at ``centre``, fading out over ``r`` px."""
+def _halftone(c: Canvas, centre: QPointF, r: float, alpha: int, ry: float | None = None):
+    """Halftone dots, largest at ``centre``, fading out over ``r`` px (over ``ry`` up and down)."""
+    ry = ry or r
     p, cx, cy = c.p, centre.x(), centre.y()
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(_alpha(c.ink, alpha))
     gap = 5.0
-    for row, y in enumerate(np.arange(cy - r, cy + r, gap)):
+    for row, y in enumerate(np.arange(cy - ry, cy + ry, gap)):
         for x in np.arange(cx - r, cx + r, gap):
-            fall = 1 - math.hypot(x - cx, y - cy) / r
+            fall = 1 - math.hypot((x - cx) / r, (y - cy) / ry)
             if fall > 0:
                 size = 0.5 + 1.4 * fall
                 p.drawEllipse(QPointF(x + (gap / 2 if row % 2 else 0), y), size, size)

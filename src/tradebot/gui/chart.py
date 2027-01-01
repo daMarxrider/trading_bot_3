@@ -1788,7 +1788,7 @@ class ChartView(QWidget):
         if i > 0:
             prev = self.df["close"].iloc[i - 1]
             diff = row.close - prev
-            sign_color = t.up if diff >= 0 else t.down
+            sign_color = t.up if diff > 0 else t.down if diff < 0 else t.muted
             head.append(f"<span style='color:{sign_color}'>{diff:+,.{_decimals(diff)}f} ({diff / prev * 100:+.2f}%)</span>")
         lines = {self.price: ["&nbsp;&nbsp;".join(p for p in head if p)]}
         if getattr(self, "_overlay_vb", None) is not None:  # the volume bars under the candles

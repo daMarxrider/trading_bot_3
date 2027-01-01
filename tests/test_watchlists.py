@@ -160,6 +160,28 @@ def panel(themes, config_file, tmp_path):
     return p
 
 
+def test_an_unchanged_price_is_neither_up_nor_down(panel):
+    t = panel.themes.current
+    row = panel.list.itemWidget(panel.list.item(0))
+    for change in (0.0, 0.00004, -0.00004):  # what shows as 0.00% counts as unchanged
+        panel.quotes["AAPL"] = (100.0, change, True)
+        panel._update_row("AAPL")
+        text = row.quote.text()
+        assert ">" + " 0.00%" in text and t.muted in text
+        assert not any(sign in text for sign in ("▲", "▼", t.up, t.down))
+
+
+@pytest.mark.parametrize("change, parts", [
+    (0.0241, ("▲", "+2.41%")), (-0.0086, ("▼", "-0.86%")), (0.0, ("", "0.00%")), (-0.00004, ("", "0.00%")), (-0.0001, ("▼", "-0.01%")),
+])
+def test_change_parts_and_colour_agree(change, parts, themes):
+    from tradebot.gui.common import change_colour, change_parts
+
+    t = themes.current
+    assert change_parts(change) == parts
+    assert change_colour(change, t) == {"▲": t.up, "▼": t.down, "": t.muted}[parts[0]]
+
+
 def test_lists_and_the_remembered_selection(panel, tmp_path, themes):
     assert [panel.selector.itemText(i) for i in range(panel.selector.count())] == ["Portfolio", "Main", "Crypto"]
     assert symbols_shown(panel) == ["AAPL", "MSFT"]

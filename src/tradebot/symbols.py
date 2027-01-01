@@ -14,6 +14,10 @@
 ETFs and funds carry their share class (:func:`share_class`: accumulating or distributing, from the
 name), and a name search lists each class once before a second listing of the same class.
 
+A misspelled name still finds its company (:func:`near`): Yahoo's own fuzzy search is on, the well-known name
+it is a typo away from is searched (:func:`meant`), and when there is nothing close either, its first three
+letters are, and the names within a typo kept. "Google" and the like find the company behind (:data:`BRANDS`).
+
 Remote sources are slow, so :meth:`SymbolSearch.local` answers immediately and
 :meth:`SymbolSearch.search` adds the network results; errors there are swallowed,
 so search degrades to local suggestions when offline.
@@ -37,6 +41,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterable
 
+from tradebot.company_names import NAMES
 from tradebot.core.models import split_pair
 
 log = logging.getLogger(__name__)
@@ -155,16 +160,83 @@ def rank(query: str, match: SymbolMatch) -> int | None:
     return None
 
 
-def score(query: str, match: SymbolMatch) -> int | None:
+#: :func:`score` of a match by :func:`near`: after a name that starts with the query, before one that only has it
+#: somewhere inside ("xiami": Xiaomi before the warrant "SG#XIAMIRC2705E")
+NEAR = 2.5
+
+
+def score(query: str, match: SymbolMatch) -> float | None:
     """:func:`rank`, with a match found by the ISIN or WKN typed ahead of every text match (#263):
-    its name and ticker don't contain the query, and a WKN's digits may be a ticker as well."""
-    return -1 if match.via else rank(query, match)
+    its name and ticker don't contain the query, and a WKN's digits may be a ticker as well. A name
+    that is only a typo away counts too (:data:`NEAR`)."""
+    if match.via:
+        return -1
+    found = rank(query, match)
+    return NEAR if (found is None or found > NEAR) and near(query, match) else found
+
+
+def can_be_misspelled(query: str) -> bool:
+    """Whether ``query`` may be matched loosely: a name of four characters or more. Never a digit or a pair's or
+    listing's sign: an ISIN or WKN a digit off is another security."""
+    q = query.strip()
+    return len(q) >= 4 and all(c.isalpha() or c in " &'-" for c in q)
+
+
+def near(query: str, match: SymbolMatch) -> bool:
+    """Whether the name, from any of its words on, starts with ``query`` but for a typo (two from eight letters on):
+    a letter missing, added, wrong or swapped with its neighbour. "xiami" is near "XIAOMI-W"."""
+    if not can_be_misspelled(query) or " / " in match.name:  # an exchange pair's "SOL / USDT" is no name
+        return False
+    q, words = query.strip().lower(), match.name.lower().split()
+    allowed = 1 if len(q) < 8 else 2
+    return any(_typos(q, " ".join(words[i:])[: len(q) + allowed]) <= allowed for i in range(len(words)))
+
+
+#: what people call a company its listing's name doesn't say
+BRANDS = {"google": "alphabet", "youtube": "alphabet", "facebook": "meta platforms", "instagram": "meta platforms", "whatsapp": "meta platforms",
+          "aramco": "saudi arabian oil", "tsmc": "taiwan semiconductor"}
+
+
+def meant(query: str) -> str:
+    """The well-known name :func:`near` a misspelled ``query``: "ntflix" -> "netflix", "gogle" -> "google"; "" when
+    there is none or ``query`` begins one as it is. The fewest typos count, then the larger company."""
+    if not can_be_misspelled(query):
+        return ""
+    q = " ".join(query.lower().split())
+    allowed = 1 if len(q) < 8 else 2
+    best, found = allowed + 1, ""
+    for name in (*BRANDS, *NAMES):
+        words = name.split()
+        for i in range(len(words)):
+            text = " ".join(words[i:])
+            if text.startswith(q):
+                return ""
+            typos = _typos(q, text[: len(q) + allowed])
+            if typos < best:
+                best = typos
+                n = next((n for n in range(1, len(words) - i + 1) if len(" ".join(words[i:i + n])) >= len(q) - allowed), len(words) - i)
+                found = " ".join(words[i:i + n])
+    return found
+
+
+def _typos(query: str, text: str) -> int:
+    """The fewest typos that turn ``query`` into a beginning of ``text``."""
+    before, row = [], list(range(len(text) + 1))
+    for i, a in enumerate(query, 1):
+        older, before, row = before, row, [i]
+        for j, b in enumerate(text, 1):
+            cost = min(before[j] + 1, row[j - 1] + 1, before[j - 1] + (a != b))
+            if i > 1 and j > 1 and a == text[j - 2] and query[i - 2] == b:
+                cost = min(cost, older[j - 2] + 1)
+            row.append(cost)
+    return min(row)
 
 
 def yahoo_search(query: str, limit: int = 12) -> list[SymbolMatch]:
     import yfinance as yf
 
-    return _yahoo_matches(yf.Search(query, max_results=limit, news_count=0).quotes)
+    return _yahoo_matches(yf.Search(query, max_results=limit, news_count=0,
+                                    enable_fuzzy_query=can_be_misspelled(query)).quotes)
 
 
 YAHOO_SEARCH_URL = "https://query2.finance.yahoo.com/v1/finance/search"
@@ -174,7 +246,8 @@ def yahoo_search_http(query: str, limit: int = 12, timeout: float = 1.0) -> list
     """Same as :func:`yahoo_search` over plain HTTP: no ~0.5 s yfinance import, and a hard timeout."""
     import requests
 
-    resp = requests.get(YAHOO_SEARCH_URL, params={"q": query, "quotesCount": limit, "newsCount": 0},
+    resp = requests.get(YAHOO_SEARCH_URL, params={"q": query, "quotesCount": limit, "newsCount": 0,
+                                                  "enableFuzzyQuery": str(can_be_misspelled(query)).lower()},
                         headers={"User-Agent": "Mozilla/5.0"}, timeout=timeout)
     resp.raise_for_status()
     return _yahoo_matches(resp.json().get("quotes", []))
@@ -366,6 +439,7 @@ class SymbolSearch:
         if remote is None and payouts is None:
             self.payouts = _remembered(yahoo_paid_dividends)
         self.limit = limit
+        self.typos = True  #: also look for names a typo away; costs more lookups when nothing matches well
 
     def local(self, query: str) -> list[SymbolMatch]:
         return self._ranked(query, [SymbolMatch(s, kind="watchlist") for s in dict.fromkeys(self.local_symbols())])
@@ -379,12 +453,23 @@ class SymbolSearch:
 
     def remote_matches(self, query: str) -> list[SymbolMatch]:
         """The network sources' matches, ranked, without the local ones; slow, run it off the GUI thread."""
-        found: list[SymbolMatch] = []
-        for source in self.remote:
-            try:
-                found += source(query)
-            except Exception as exc:  # offline or rate limited: local suggestions still work
-                log.debug("symbol search source failed: %s", exc)
+        found = self._ask(query)
+        if self.typos and can_be_misspelled(query):
+            best = min((s for m in found if (s := score(query, m)) is not None), default=None)
+            typed = " ".join(query.lower().split())
+            name = typed if typed in BRANDS else meant(query) if best is None or best >= NEAR else ""
+            if name in BRANDS:
+                company = BRANDS[name]
+                known = [replace(m, via=name.title()) for m in self._ask(company) if m.name.lower().startswith(company)]
+                found = known + [m for m in found if m.symbol not in {k.symbol for k in known}]
+            else:
+                if name and not any(near(query, m) and f" {name}" in f" {m.name.lower()}" for m in found):
+                    # ahead of what only has a similar ticker: "tsela" is Tesla, then the funds on TSLA
+                    found = [m for m in self._ask(name) if near(query, m)] + found
+                if all((s := score(query, m)) is None or s > NEAR for m in found):  # still nothing: "xia" has Xiaomi
+                    found += [m for m in self._ask(query.strip()[:3]) if near(query, m)]
+        if any((r := rank(query, m)) is not None and r < NEAR for m in found):
+            found = [m for m in found if m.via or rank(query, m) is not None]  # spelled right: no guesses
         if is_isin(query):
             # the name and ticker don't contain the ISIN: what a source found for it is the answer
             isin = query.strip().upper()
@@ -401,6 +486,16 @@ class SymbolSearch:
             if known:
                 out = [replace(m, share=known) if m.kind in ("ETF", "fund") else m for m in out]
         return out
+
+    def _ask(self, query: str) -> list[SymbolMatch]:
+        """Every source's answer to ``query``, unranked."""
+        found: list[SymbolMatch] = []
+        for source in self.remote:
+            try:
+                found += source(query)
+            except Exception as exc:  # offline or rate limited: local suggestions still work
+                log.debug("symbol search source failed: %s", exc)
+        return found
 
     def _with_sibling(self, matches: list[SymbolMatch]) -> list[SymbolMatch]:
         """The first ETF's other share class right after it (#293), looked up by the fund's name

@@ -28,7 +28,8 @@ before, and the chart keeps its own.
 ## Reading the money flow
 
 * The height of a bar is its amount. Point at one to follow its money; the tooltip has the year before. The buttons at
-  the right switch between the business years the source has, four or five.
+  the right switch between the business years the sources have: up to eleven for a company that reports to the American
+  stock exchange authority (SEC), four or five for others.
 * **After delivery** is what is left of sales after the direct cost of the product (the gross profit).
 * **Other income** comes from outside the business, such as interest or shares in other companies. **From reserves**
   means more was paid to the shareholders than the year's profit.
@@ -47,13 +48,16 @@ before, and the chart keeps its own.
 
 ## Where the figures come from
 
-Yahoo Finance, kept for an hour in the [cache folder](data.md#the-cache) (`company/<symbol>.json`). When it can't be
+Yahoo Finance, which has a company's last four or five business years, kept for an hour in the [cache folder](data.md#the-cache) (`company/<symbol>.json`). When it can't be
 reached, the last figures are shown with a note at the bottom. What the source doesn't have is left out or called
 "Not known", never shown as 0. A coin's network comes from Coin Metrics, DefiLlama and blockchain.info,
 its funding from Binance, the mood of the market from alternative.me and the companies that hold it from CoinGecko, all
 without a key and kept for half a day. They take a few seconds longer, so the page is shown without them first. A few
 things to know:
 
+* The years before Yahoo's come from the reports to the SEC, kept for a week. American companies are there, and those
+  from elsewhere that are also listed in the US (SAP, Novo Nordisk, Toyota). A figure is only used when it agrees with
+  Yahoo's in the years both have. For the others the answer says that earlier years are not known.
 * Accounts are in the company's own currency, the price in the listing's. Where the two differ, the past price/earnings
   ratios are left out, as there are no past exchange rates.
 * Yahoo sometimes lists another, worthless coin under a well-known ticker. A coin is only shown when its price is close

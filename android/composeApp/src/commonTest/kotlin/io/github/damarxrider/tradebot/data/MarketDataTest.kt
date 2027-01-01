@@ -341,6 +341,99 @@ class PublicMarketDataTest {
         assertEquals(2, rank("apple", SymbolInfo("AAPL", "Apple Inc.")))
         assertEquals(null, rank("zzz", SymbolInfo("AAPL", "Apple Inc.")))
     }
+
+    @Test
+    fun aNameATypoAwayIsNear() { // the desktop's cases (tests/test_symbols.py)
+        val typed = listOf(
+            "xiami" to "XIAOMI-W", "xaomi" to "Xiaomi Corp.", "xiaommi" to "Xiaomi Corp.", "microsft" to "Microsoft Corporation",
+            "nvida" to "NVIDIA Corporation", "amazn" to "Amazon.com, Inc.", "volkswagn" to "VOLKSWAGEN AG", "siemns" to "Siemens AG",
+            "aplpe" to "Apple Inc.", "deutsche bnk" to "Deutsche Bank AG", "bnak" to "Deutsche Bank AG",
+        )
+        for ((query, name) in typed) assertTrue(near(query, SymbolInfo("X", name)), "$query / $name")
+        val other = listOf(
+            "xiami" to "XIAO-I Corporation", "tesla" to "Texas Instruments", "for" to "Fox Corp.",
+            "US0378331006" to "US0378331005", "865986" to "865985", "sola" to "SOL / USDT", "apple" to "",
+        )
+        for ((query, name) in other) assertTrue(!near(query, SymbolInfo("X", name)), "$query / $name")
+    }
+
+    private fun quote(symbol: String, name: String) = """{"symbol":"$symbol","shortname":"$name","quoteType":"EQUITY"}"""
+    private fun answer(q: String, vararg quotes: String) = "q=$q&" to (HttpStatusCode.OK to """{"quotes":[${quotes.joinToString(",")}]}""")
+    private val warrant = quote("66316.HK", "SG#XIAMIRC2705E")
+
+    @Test
+    fun aMisspelledNameYahooMissesIsFoundByItsFirstLetters() = runTest {
+        val api = FakeApi(noPairs, answer("xiami", warrant), answer("xia", quote("AIXI", "XIAO-I Corporation"), quote("1810.HK", "XIAOMI-W")))
+        assertEquals(listOf("1810.HK", "66316.HK"), market(api).search("xiami").map { it.symbol })
+    }
+
+    @Test
+    fun theWellKnownNameATypoIsMeantFor() {
+        val typed = listOf(
+            "ntflix" to "netflix", "tsela" to "tesla", "seimens" to "siemens", "allainz" to "allianz", "plantir" to "palantir",
+            "rehinmetall" to "rheinmetall", "porshe" to "porsche", "nestel" to "nestle", "deutsche bnak" to "deutsche bank",
+            "gogle" to "google", "faceboko" to "facebook",
+            "tesla" to "", "sieme" to "", "bank" to "", "qwertzu" to "", "tsl" to "", "865985" to "",
+        )
+        for ((query, name) in typed) assertEquals(name, meant(query), query)
+    }
+
+    @Test
+    fun aTypoInTheFirstLettersFindsTheCompanyAheadOfFundsOnItsTicker() = runTest {
+        val api = FakeApi(noPairs, answer("tsela", quote("TSLL", "Direxion Daily TSLA Bull 2X")), answer("tesla", quote("TSLA", "Tesla, Inc.")))
+        assertEquals(listOf("TSLA", "TSLL"), market(api).search("tsela").map { it.symbol })
+    }
+
+    @Test
+    fun aBrandFindsTheCompanyBehindItFirst() = runTest {
+        for (query in listOf("google", "Gogle")) {
+            val api = FakeApi(noPairs, answer(query, quote("AVA", "AVA GOOGLE TRACKER")), answer("alphabet", quote("GOOGL", "Alphabet Inc.")))
+            assertEquals(listOf("GOOGL" to "Google", "AVA" to ""), market(api).search(query).map { it.symbol to it.via })
+        }
+    }
+
+    @Test
+    fun aPairWithASimilarTickerDoesNotStandInForTheCompany() = runTest {
+        val pairs = "ticker/price" to (HttpStatusCode.OK to """[{"symbol":"XIAOMIBUSDT"}]""")
+        val api = FakeApi(pairs, answer("xiami", warrant), answer("xia", quote("1810.HK", "XIAOMI-W")))
+        assertEquals(listOf("1810.HK", "66316.HK"), market(api).search("xiami").map { it.symbol })
+    }
+
+    @Test
+    fun aFailedSecondLookupKeepsTheFirstAnswer() = runTest {
+        assertEquals(listOf("66316.HK"), market(FakeApi(noPairs, answer("xiami", warrant))).search("xiami").map { it.symbol })
+    }
+
+    @Test
+    fun yahoosFuzzyAnswerIsKeptAndNeedsNoSecondLookup() = runTest {
+        val api = FakeApi(noPairs, answer("microsft", quote("AAPL", "Apple Inc."), quote("MSFT", "Microsoft Corporation")))
+        assertEquals(listOf("MSFT"), market(api).search("microsft").map { it.symbol })
+        assertEquals(listOf("true"), api.requests.mapNotNull { it.url.parameters["enableFuzzyQuery"] })
+    }
+
+    @Test
+    fun aNameSpelledRightGetsNoGuesses() = runTest {
+        val api = FakeApi(noPairs, answer("ford", quote("FRK", "Fork Inc."), quote("F", "Ford Motor Company")))
+        assertEquals(listOf("F"), market(api).search("ford").map { it.symbol })
+        assertEquals(1, api.paths().count { "search" in it })
+    }
+
+    @Test
+    fun identifiersAndTickersAreNeverGuessed() = runTest {
+        for (query in listOf("US0378331005", "865985", "NOPE.F", "xyz")) {
+            val api = FakeApi(noPairs, nothing)
+            market(api).search(query)
+            assertEquals(listOf("false"), api.requests.mapNotNull { it.url.parameters["enableFuzzyQuery"] }, query)
+        }
+    }
+
+    @Test
+    fun ownSymbolsATypoAwayAreOfferedWhenNothingElseMatches() {
+        val own = listOf(SymbolInfo("KO", "Coca-Cola"), SymbolInfo("1810.HK", "Xiaomi Corp."))
+        assertEquals(listOf("1810.HK"), withOwn("xaomi", own, emptyList()).map { it.symbol })
+        val ford = SymbolInfo("F", "Ford Motor Company")
+        assertEquals(listOf("F"), withOwn("ford", listOf(SymbolInfo("FRK", "Fork Inc.")), listOf(ford)).map { it.symbol })
+    }
 }
 
 class CachedMarketDataTest {

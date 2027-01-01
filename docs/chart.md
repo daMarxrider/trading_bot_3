@@ -7,7 +7,9 @@ The **📈 Chart** page is the first page of the desktop app (`tradebot gui`). T
 
 Click the symbol field, or just start typing with the chart under the cursor, and the **symbol dialog** opens. It
 searches your watchlists and portfolio first, then stocks, ETFs, indices, forex, futures and Treasury yields by ticker
-or name (Yahoo search), and the exchange's crypto pairs (`sol` finds `SOL/USDT`, `btcusd` finds `BTC/USD`). An
+or name (Yahoo search), and the exchange's crypto pairs (`sol` finds `SOL/USDT`, `btcusd` finds `BTC/USD`). A
+misspelled name finds the company as well (`ntflix`, `seimens`), and so does a well-known brand (`google` finds Alphabet).
+An
 **ISIN** (`US0378331005`) or a **WKN** (`865985`) finds the security's listings, Xetra and the other euro venues
 first, with the ISIN or WKN next to the name (OpenFIGI; an ISIN with a wrong check digit is plain text). ETFs show
 their share class: **Acc** (accumulating) or **Dist** (distributing, the class that pays dividends), from the name or,

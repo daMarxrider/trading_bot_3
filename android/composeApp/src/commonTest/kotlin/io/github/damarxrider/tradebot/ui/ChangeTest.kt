@@ -17,13 +17,15 @@ class ChangeTest {
     }
 
     @Test
-    fun zeroPointsUpAsInTheMockups() {
-        assertEquals(FormattedChange(Direction.Up, "+0.00%"), formatChange(0.0))
+    fun anUnchangedValuePointsNowhere() {
+        assertEquals(FormattedChange(Direction.Flat, "0.00%"), formatChange(0.0))
+        assertEquals(FormattedChange(Direction.Flat, "0.00%"), formatChange(0.004))
+        assertEquals("unchanged", formatChange(0.0).spoken)
     }
 
     @Test
     fun negativeValueThatRoundsToZeroIsNotShownAsDown() {
-        assertEquals(FormattedChange(Direction.Up, "+0.00%"), formatChange(-0.004))
+        assertEquals(FormattedChange(Direction.Flat, "0.00%"), formatChange(-0.004))
         assertEquals(FormattedChange(Direction.Down, "−0.01%"), formatChange(-0.005))
     }
 

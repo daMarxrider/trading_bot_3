@@ -49,9 +49,9 @@ def test_no_side_folds_back_over_a_corner(style):
             assert path.simplified().elementCount() <= path.elementCount() + 1
 
 
-@pytest.mark.parametrize("key", [k for k, t in BUILTIN.items() if t.edge])
+@pytest.mark.parametrize("key", [k for k, t in BUILTIN.items() if t.edge and k != "extra"])
 def test_a_sheet_carries_its_styles_marks(app, key):
-    """Halftone, cracks, scanlines, noise: well inside the outline a good share of the sheet
+    """Cracks, scanlines, noise: well inside the outline a good share of the sheet
     differs from the plain paper, and most of it stays paper to read on. 16 levels: Neon's noise
     (its only mark since the crosses went, #391) is fainter than the others' marks."""
     t = BUILTIN[key]
@@ -65,6 +65,21 @@ def test_a_sheet_carries_its_styles_marks(app, key):
             marked += max(abs(c.red() - paper.red()), abs(c.green() - paper.green()),
                           abs(c.blue() - paper.blue())) > 16
     assert 0.002 < marked / total < 0.6, f"{marked / total:.2%} of the sheet is marked"
+
+
+@pytest.mark.parametrize("kind, w, h", [("menu", 240, 180), ("dialog", 520, 420), ("tip", 300, 120)])
+def test_extra_editions_dots_keep_to_the_top_right_corner(app, kind, w, h):
+    """Behind the rows they hid the prices."""
+    t = BUILTIN["extra"]
+    image = distress.sheet(distress.look(t), kind, (w, h), 1.0)
+    paper = QColor(t.menu).lightness()
+
+    def inked(x0, x1, y0, y1):
+        return sum(paper - image.pixelColor(x, y).lightness() > 40 for y in range(y0, y1) for x in range(x0, x1))
+
+    top = int(h * 0.12) + 4
+    assert inked(16, w - 16, max(top, 16), h - 16) == 0
+    assert inked(int(w * 0.8), w - 16, 6, top) > inked(16, int(w * 0.2) + 1, 6, top)
 
 
 def test_the_painted_sheets_kept_are_bounded(app, monkeypatch):

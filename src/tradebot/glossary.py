@@ -70,6 +70,12 @@ STRATEGIES = {
                  "price is trending up.",
     "bollinger_reversion": "Buys when the price falls unusually far below its average (below the lower Bollinger "
                            "band) and sells once it is back at the average.",
+    "ibs_reversion": "Buys when a candle closes near its low and sells when one closes near its high. Meant for daily "
+                     "candles of stock indices, traded at the close; elsewhere it lost money in our tests.",
+    "donchian_ensemble": "Nine breakout strategies in one, from fast to slow. The more of them see an uptrend, the "
+                         "larger the position.",
+    "timed_trend": "Like donchian_ensemble, but it waits for a weak close before adding and for a strong close before "
+                   "reducing.",
     "range": "Buys at a fixed price and sells at a higher fixed price, with an optional stop loss. For a market "
              "moving sideways in a known range.",
     "vote": "Combines several strategies: buys when most of them say buy and sells when most say sell.",

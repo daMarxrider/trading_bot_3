@@ -65,6 +65,7 @@ import io.github.damarxrider.tradebot.ui.Triangle
 import io.github.damarxrider.tradebot.ui.chartReadout
 import io.github.damarxrider.tradebot.ui.drawReadout
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -103,8 +104,9 @@ class CompanyState(private val client: CompanyClient) {
         if (symbol != wanted) return
         val known = company
         // what took longer stays while the prices are renewed
-        company = if (known != null && known.others.isNotEmpty()) c.copy(others = known.others, network = known.network, owners = known.owners) else c
-        if (c.kind != Kind.Fund && c.kind != Kind.Coin) return
+        company = if (known == null) c else (if (known.others.isNotEmpty()) c.copy(others = known.others, network = known.network, owners = known.owners) else c)
+            .withOlder(if (known.older.isEmpty()) emptyList() else known.years)
+        if (c.kind == null) return
         loadingMore = true
         try {
             val more = client.loadMore(c)
@@ -179,9 +181,14 @@ fun CompanyPage(state: CompanyState, markets: MarketsState, today: Day, onOpenCh
             QuestionItem(c.symbol, q)
         }
         val sources = if (c.network.isEmpty()) "Yahoo Finance" else "Yahoo Finance, Coin Metrics, DefiLlama, blockchain.info, Binance, alternative.me and CoinGecko"
-        val waiting = if (state.loadingMore) (if (c.kind == Kind.Coin) "Loading its network … " else "Loading what it moves with … ") else ""
+        val before = if (c.older.isEmpty()) "" else ", the SEC for the years before ${c.older}"
+        val waiting = if (!state.loadingMore) "" else when (c.kind) {
+            Kind.Coin -> "Loading its network … "
+            Kind.Company -> "Loading its older years … "
+            else -> "Loading what it moves with … "
+        }
         val old = if (c.error.isEmpty()) "" else " Not up to date: ${c.error}."
-        Text("$waiting$sources.$old Not investment advice.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.muted, style = type.label)
+        Text("$waiting$sources$before.$old Not investment advice.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.muted, style = type.label)
     }
 }
 
@@ -227,7 +234,9 @@ private fun FlowSection(c: Company) {
     val colors = LocalTradebotColors.current
     val type = LocalTradebotType.current
     val flows = remember(c) { if (c.kind == Kind.Company) c.years.mapNotNull { y -> flowOf(c, y)?.let { y.label to it } } else listOfNotNull(flowOf(c, null)?.let { "" to it }) }
-    var at by remember(c.symbol, flows.size) { mutableIntStateOf(flows.lastIndex) }
+    // the year by its name: older ones come in before it
+    var chosen by remember(c.symbol) { mutableStateOf<String?>(null) }
+    val at = flows.indexOfFirst { it.first == chosen }.takeIf { it >= 0 } ?: flows.lastIndex
     val (label, flow) = flows.getOrNull(at) ?: run {
         Heading(TITLES.getValue(c.kind!!))
         Text(
@@ -242,7 +251,7 @@ private fun FlowSection(c: Company) {
     }
     val first = flow.nodes.first()
     Heading(if (c.kind == Kind.Company) "Where the ${big(first.value, c.books)} of ${first.label.lowercase()} went" else TITLES.getValue(c.kind!!))
-    if (flows.size > 1) ScrollTabs(flows.map { it.first }, at, { at = it })
+    if (flows.size > 1) ScrollTabs(flows.map { it.first }, at, { chosen = flows[it].first })
     val rows = remember(flow) { stairs(flow, costsFirst = c.kind == Kind.Company) }
     val end = rows.maxOf { it.start + it.node.value }
     fun amount(v: Double) = when (c.kind) {
@@ -411,6 +420,20 @@ private fun Mini(c: MiniChart) {
     }
 }
 
+/**
+ * Which bars of a chart have room for their words, given how wide those are, and the bars each one's figure reaches over:
+ * all of them, else every second, third, ... back from the newest (desktop `spoken_bars`).
+ */
+internal fun spokenBars(texts: List<Float>, labels: List<Float>, step: Float, gap: Float): Map<Int, IntRange> {
+    val n = texts.size
+    val widest = (texts + labels).max() + gap
+    val every = (1 until n).firstOrNull { widest <= it * step } ?: max(n, 1)
+    return ((n - 1) % every until n step every).associateWith { i ->
+        val reach = max(ceil((texts[i] - step) / 2 / step).toInt(), 0)
+        max(i - reach, 0)..min(i + reach, n - 1)
+    }
+}
+
 private fun DrawScope.bars(c: MiniChart, colors: TradebotColors, measurer: TextMeasurer, style: TextStyle) {
     val line = measurer.measure("Ag", style).size.height.toFloat()
     val top = max(c.values.max(), 0.0)
@@ -419,16 +442,21 @@ private fun DrawScope.bars(c: MiniChart, colors: TradebotColors, measurer: TextM
     val scale = room / (if (top > low) top - low else 1.0)
     val base = line + 1 + (top * scale).toFloat()
     val step = size.width / c.values.size
+    fun words(texts: List<String>, ink: Color) = texts.map { measurer.measure(it, style.copy(color = ink), softWrap = false, maxLines = 1) }
+    val texts = words(c.texts, colors.text)
+    val labels = words(c.labels, colors.muted)
     c.values.forEachIndexed { i, v ->
         val h = max(abs(v) * scale, 1.0).toFloat()
         val fill = if (!c.stress || i == c.values.lastIndex) colors.accent else colors.accent.copy(alpha = 0.42f)
         drawRect(fill, Offset(i * step + step * 0.14f, if (v >= 0) base - h else base), Size(step * 0.72f, h))
-        fun word(text: String, y: Float, ink: Color) {
-            val m = measurer.measure(text, style.copy(color = ink), TextOverflow.Ellipsis, softWrap = false, maxLines = 1, constraints = Constraints(maxWidth = step.toInt()))
-            drawText(m, topLeft = Offset(i * step + (step - m.size.width) / 2, y))
+    }
+    for ((i, near) in spokenBars(texts.map { it.size.width.toFloat() }, labels.map { it.size.width.toFloat() }, step, 4.dp.toPx())) {
+        val up = c.values[i] >= 0
+        // clear of the bars its words reach over, on its own side of the line
+        val h = near.maxOf { max(c.values[it] * (if (up) 1 else -1) * scale, 1.0) }.toFloat()
+        for ((m, y) in listOf(texts[i] to if (up) base - h - line - 1 else base + h + 1, labels[i] to size.height - line)) {
+            drawText(m, topLeft = Offset(((i + 0.5f) * step - m.size.width / 2).coerceIn(0f, max(size.width - m.size.width, 0f)), y))
         }
-        word(c.texts[i], if (v >= 0) base - h - line - 1 else base + h + 1, colors.text)
-        word(c.labels[i], size.height - line, colors.muted)
     }
 }
 

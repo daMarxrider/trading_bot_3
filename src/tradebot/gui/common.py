@@ -109,6 +109,19 @@ def up_down_mark(value: float) -> str:
     return "▲" if value > 0 else "▼"
 
 
+def change_parts(change: float) -> tuple[str, str]:
+    """``("▲", "+2.41%")`` of a fraction. One that shows as 0.00% has no triangle and no sign: an unchanged price is
+    neither up nor down."""
+    pct = round(change * 100, 2)
+    return (up_down_mark(pct), f"{pct:+.2f}%") if pct else ("", "0.00%")
+
+
+def change_colour(change: float, t) -> str:
+    """The colour that goes with :func:`change_parts`: muted when the price is unchanged."""
+    pct = round(change * 100, 2)
+    return t.up if pct > 0 else t.down if pct < 0 else t.muted
+
+
 def signed_html(value: float, t, suffix: str = "", decimals: int = 2) -> str:
     """``▲ +1,234.56`` (and ``suffix``) as rich text in the up or down colour; plain when 0."""
     colour = t.up if value > 0 else t.down if value < 0 else t.text

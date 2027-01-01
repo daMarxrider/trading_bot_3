@@ -213,10 +213,15 @@ fun ChartPage(
                     )
                 },
                 nearestCandle(shown, t.exit)?.let { i ->
+                    val result = io.github.damarxrider.tradebot.ui.formatChange(t.ret * 100, 1)
+                    val (mark, colour) = when (result.direction) {
+                        io.github.damarxrider.tradebot.ui.Direction.Up -> "▲ " to colorsNow.up
+                        io.github.damarxrider.tradebot.ui.Direction.Down -> "▼ " to colorsNow.down
+                        else -> "" to colorsNow.muted
+                    }
                     io.github.damarxrider.tradebot.studies.ChartLabel(
                         i, if (t.long) shown[i].high else shown[i].low,
-                        (if (t.ret >= 0) "▲ " else "▼ ") + io.github.damarxrider.tradebot.ui.formatChange(t.ret * 100, 1).text,
-                        if (t.ret >= 0) colorsNow.up else colorsNow.down, above = t.long, chip = true,
+                        mark + result.text, colour, above = t.long, chip = true,
                     )
                 },
             )

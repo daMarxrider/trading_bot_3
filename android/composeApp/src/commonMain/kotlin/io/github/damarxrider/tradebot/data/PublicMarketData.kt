@@ -84,12 +84,27 @@ class PublicMarketData(
             val (pairList, pairError) = crypto.await()
             val (searched, yahooError) = other.await()
             val exact = q.uppercase().takeIf { t -> LISTING.matches(t) && searched.orEmpty().none { it.symbol == t } }?.let { yahoo.listing(it) }
-            val yahooList = if (exact == null) searched else listOf(exact) + searched.orEmpty()
+            val listed = if (exact == null) searched else listOf(exact) + searched.orEmpty()
+            val typed = q.lowercase()
+            val asTyped = (pairList.orEmpty() + listed.orEmpty()).any { m -> (rank(q, m) ?: 9) <= NAME_PREFIX }
+            val name = if (listed == null) "" else if (typed in BRANDS) typed else if (!asTyped) meant(q) else ""
+            suspend fun ask(text: String) = attempt { yahoo.search(text) }.first.orEmpty()
+            val company = BRANDS[name]
+            val brands = if (company == null) emptyList() else {
+                ask(company).filter { it.name.lowercase().startsWith(company) }.map { it.copy(via = name.replaceFirstChar(Char::uppercase)) }
+            }
+            var yahooList = listed
+            if (listed != null && company == null && canBeMisspelled(q)) {
+                // ahead of what only has a similar ticker: "tsela" is Tesla, then the funds on TSLA
+                if (name.isNotEmpty() && listed.none { " $name" in " ${it.name.lowercase()}" }) yahooList = ask(name).filter { near(q, it) } + listed
+                // still nothing close: Yahoo's fuzzy search misses "xiami", but "xia" has Xiaomi
+                if (!asTyped && yahooList.orEmpty().none { near(q, it) }) yahooList = yahooList.orEmpty() + ask(q.take(3)).filter { near(q, it) }
+            }
             val (idList, _) = ids.await()
             if (pairList == null && yahooList == null && idList.isNullOrEmpty()) {
                 throw MarketDataException("Search failed. ${pairError?.message}; ${yahooError?.message}")
             }
-            val merged = mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty(), idList.orEmpty())
+            val merged = mergeSearch(q, pairList.orEmpty(), yahooList.orEmpty(), idList.orEmpty() + brands)
             withPayouts(merged, q)
         }
     }
@@ -235,8 +250,9 @@ fun mergeSearch(query: String, pairs: List<SymbolInfo>, yahoo: List<SymbolInfo>,
     val named = pairs.map { p -> coinNames[p.symbol.substringBefore('/')]?.let { p.copy(name = it) } ?: p }
     val seen = HashSet<String>()
     val ranked = (named + yahoo)
-        .mapIndexedNotNull { i, m -> rank(query, m)?.let { Triple(it, i, m) } }
+        .mapIndexedNotNull { i, m -> score(query, m)?.let { Triple(it, i, m) } }
         .sortedWith(compareBy({ it.first }, { it.second }))
+        .let { all -> if (all.any { it.first <= NAME_PREFIX }) all.filter { rank(query, it.third) != null } else all } // spelled right: no guesses
         .map { it.third }
     // a WKN's listings first: its digits may be some other market's ticker as well
     return classesFirst((ids + ranked).filter { seen.add(it.symbol) }).take(PublicMarketData.MAX_RESULTS)
@@ -249,7 +265,9 @@ private val LISTING = Regex("[A-Z0-9-]{1,15}\\.[A-Z]{1,3}")
 fun withOwn(query: String, own: List<SymbolInfo>, found: List<SymbolInfo>): List<SymbolInfo> {
     val known = found.associateBy { it.symbol }
     val mine = own.distinctBy { it.symbol }.mapNotNull { m -> rank(query, m)?.let { it to (known[m.symbol] ?: m) } }.sortedBy { it.first }.map { it.second }
-    return (mine + found).distinctBy { it.symbol }
+    // nothing matches as typed: the user's own symbols a typo away ("xaomi", which no search finds)
+    val guesses = if (mine.isEmpty() && found.none { (rank(query, it) ?: 9) <= NAME_PREFIX }) own.filter { near(query, it) }.map { known[it.symbol] ?: it } else emptyList()
+    return (mine + guesses + found).distinctBy { it.symbol }
 }
 
 /** Lower is better, null = no match: exact symbol < symbol prefix < name word prefix < contains. */
@@ -267,4 +285,85 @@ fun rank(query: String, match: SymbolInfo): Int? {
         q in symbol || q in name -> 3
         else -> null
     }
+}
+
+/** [rank] of a name with a word that starts with the query; anything after it is a weak match. */
+private const val NAME_PREFIX = 2
+
+/**
+ * [rank], and between a name that starts with the query and one that only has it somewhere inside, a name a typo away
+ * ([near]): "xiami" lists Xiaomi before the warrant "SG#XIAMIRC2705E" (as the desktop's `symbols.score`).
+ */
+fun score(query: String, match: SymbolInfo): Double? {
+    val found = rank(query, match)
+    return if ((found == null || found > NAME_PREFIX) && near(query, match)) NAME_PREFIX + 0.5 else found?.toDouble()
+}
+
+/**
+ * Whether [query] may be matched loosely: a name of four characters or more. Never a digit or a pair's or listing's
+ * sign: an ISIN or WKN a digit off is another security.
+ */
+fun canBeMisspelled(query: String): Boolean = query.trim().let { q -> q.length >= 4 && q.all { it.isLetter() || it in " &'-" } }
+
+/**
+ * Whether the name, from any of its words on, starts with [query] but for a typo (two from eight letters on): a letter
+ * missing, added, wrong or swapped with its neighbour. "xiami" is near "XIAOMI-W".
+ */
+fun near(query: String, match: SymbolInfo): Boolean {
+    if (!canBeMisspelled(query) || " / " in match.name) return false // an exchange pair's "SOL / USDT" is no name
+    val q = query.trim().lowercase()
+    val words = match.name.lowercase().split(' ').filter { it.isNotEmpty() }
+    val allowed = if (q.length < 8) 1 else 2
+    return words.indices.any { i -> typos(q, words.drop(i).joinToString(" ").take(q.length + allowed)) <= allowed }
+}
+
+/** What people call a company its listing's name doesn't say. */
+private val BRANDS = linkedMapOf(
+    "google" to "alphabet", "youtube" to "alphabet", "facebook" to "meta platforms", "instagram" to "meta platforms",
+    "whatsapp" to "meta platforms", "aramco" to "saudi arabian oil", "tsmc" to "taiwan semiconductor",
+)
+
+/**
+ * The well-known name [near] a misspelled [query]: "ntflix" -> "netflix", "gogle" -> "google"; "" when there is none or
+ * [query] begins one as it is. The fewest typos count, then the larger company.
+ */
+fun meant(query: String): String {
+    if (!canBeMisspelled(query)) return ""
+    val q = query.lowercase().split(' ').filter { it.isNotEmpty() }.joinToString(" ")
+    val allowed = if (q.length < 8) 1 else 2
+    var best = allowed + 1
+    var found = ""
+    for (name in BRANDS.keys + COMPANY_NAMES) {
+        val words = name.split(' ')
+        for (i in words.indices) {
+            val rest = words.drop(i)
+            val text = rest.joinToString(" ")
+            if (text.startsWith(q)) return ""
+            val typos = typos(q, text.take(q.length + allowed))
+            if (typos < best) {
+                best = typos
+                val n = (1..rest.size).firstOrNull { rest.take(it).joinToString(" ").length >= q.length - allowed } ?: rest.size
+                found = rest.take(n).joinToString(" ")
+            }
+        }
+    }
+    return found
+}
+
+/** The fewest typos that turn [query] into a beginning of [text]. */
+private fun typos(query: String, text: String): Int {
+    var older = IntArray(0)
+    var before = IntArray(0)
+    var row = IntArray(text.length + 1) { it }
+    for (i in 1..query.length) {
+        older = before
+        before = row
+        row = IntArray(text.length + 1)
+        row[0] = i
+        for (j in 1..text.length) {
+            row[j] = minOf(before[j] + 1, row[j - 1] + 1, before[j - 1] + if (query[i - 1] == text[j - 1]) 0 else 1)
+            if (i > 1 && j > 1 && query[i - 1] == text[j - 2] && query[i - 2] == text[j - 1]) row[j] = minOf(row[j], older[j - 2] + 1)
+        }
+    }
+    return row.min()
 }

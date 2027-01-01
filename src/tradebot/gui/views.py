@@ -56,7 +56,7 @@ from tradebot.backtest.engine import bps
 from tradebot.backtest.metrics import fmt
 from tradebot.backtest.margin import Margin
 from tradebot.backtest.slippage import configured_bps
-from tradebot.config import Settings, load_config, save_config_value, watchlist, watchlists
+from tradebot.config import Settings, broker_credentials, load_config, save_config_value, watchlist, watchlists
 from tradebot.brokers import BROKERS, create_broker
 from tradebot.indicators import INDICATORS
 from tradebot.names import NAMES
@@ -157,7 +157,8 @@ def _table(model) -> QTableView:
 def _signed_color(themes: ThemeManager, cols: set[str]):
     def color(col, value):
         if col in cols and isinstance(value, (int, float)) and not (isinstance(value, float) and math.isnan(value)):
-            return qcolor(themes.current.up if value >= 0 else themes.current.down)
+            t = themes.current
+            return qcolor(t.up if value > 0 else t.down if value < 0 else t.muted)
         return None
 
     color.marked = cols  # DataFrameModel prefixes these columns' numbers with an up / down triangle (#191)
@@ -689,7 +690,13 @@ class PortfolioView(QWidget):
         self._kept = None  # the portfolio kept from the last run, shown until it's loaded again
         self._inputs: dict = {}  # what the last analysis read, kept for a period change (#324)
         self.checks = {name: QCheckBox(name) for name in BROKERS.names()}
-        self.checks.get("scalable", next(iter(self.checks.values()))).setChecked(True)
+        # the brokers that are set up; the phone has no such choice and loads what it has
+        ready = [n for n in self.checks if n != "paper" and broker_credentials(n)]
+        for name in ready or ["scalable" if "scalable" in self.checks else next(iter(self.checks))]:
+            self.checks[name].setChecked(True)
+        self._analysed = None  # the portfolio the Analytics tab was filled for
+        self._wallets_read = False
+        self._due = True  # loaded when the page first opens, if there is anything to load
         load = QPushButton("Load portfolio")
         load.setObjectName("Primary")
         load.clicked.connect(self.load)
@@ -720,11 +727,13 @@ class PortfolioView(QWidget):
         self.pages = QTabWidget()  # Holdings | Dividends | Analytics (#270)
         self.pages.addTab(self._holdings_page(), "Holdings")
         self.pages.addTab(self.dividends, "Dividends")
-        self.pages.addTab(self._analytics_page(), "Analytics")
+        self.analytics_page = self._analytics_page()
+        self.pages.addTab(self.analytics_page, "Analytics")
         self.xray = XRayView(themes)  # #421
         self.xray.open_symbol.connect(self.open_symbol)
         self.pages.addTab(self.xray, "X-ray")
         self.pages.addTab(self.wallets, "Wallets")
+        self.pages.currentChanged.connect(self._fill_page)
         lay.addWidget(self.pages, 1)
         # the last run's portfolio, there before the page is first opened; after the window has
         # connected ``loaded``, so the symbol search and the news get its symbols too
@@ -757,10 +766,25 @@ class PortfolioView(QWidget):
         self.grab()
 
     def showEvent(self, event):
-        """The first time the page opens it shows the kept portfolio and loads it again behind."""
+        """The first time the page opens it shows the kept portfolio, if there is one, and loads it from the brokers."""
         super().showEvent(event)
-        if self._kept is not None and self._pf is self._kept.pf:
+        if self._due and self._loadable():
+            self._due = False  # now: hiding and showing the page again must not load it twice
             QTimer.singleShot(0, self.load)  # after this paint: the click shows data first
+
+    def _fill_page(self, _index: int = 0):
+        """The opened tab gets its figures without a click: Analytics once for each load, Wallets once a run."""
+        page = self.pages.currentWidget()
+        if page is self.wallets and not self._wallets_read and self.wallets.service.store.wallets():
+            self._wallets_read = True
+            self.wallets.refresh()
+        elif page is self.analytics_page and self._pf is not None and self._kept is None and self._analysed is not self._pf:
+            self.analyze()
+
+    def _loadable(self) -> bool:
+        """Whether a broker or a wallet is set up: without one the page says what to do."""
+        return self._kept is not None or any(n != "paper" and cb.isChecked() and broker_credentials(n) for n, cb in self.checks.items()) \
+            or (self.wallet_check.isChecked() and bool(self.wallets.service.store.wallets()))
 
     def _holdings_page(self) -> QWidget:
         # the dividend figures moved to the Dividends tab (#270); Holdings keeps value and gain
@@ -836,7 +860,7 @@ class PortfolioView(QWidget):
         row.addWidget(self.perf_view)
         row.addWidget(self.targets, 2)
         row.addWidget(self.analyze_btn)
-        self.perf_summary = QLabel("Load the portfolio, then Analyze: needs the journal for the history.")
+        self.perf_summary = QLabel("Shown once the portfolio is loaded: needs the journal for the history.")
         self.perf_summary.setWordWrap(True)
         self.perf_plot = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
         self.perf_plot.setMinimumHeight(180)
@@ -901,6 +925,7 @@ class PortfolioView(QWidget):
             return
         from tradebot.journal import Journal
 
+        self._analysed = self._pf
         pf, bench, engine = self._pf, self.benchmark.text().strip(), self.engine
         period = self.perf_period.currentData() or "all"
         factory = self._journal_factory or Journal
@@ -1018,6 +1043,7 @@ class PortfolioView(QWidget):
 
     def load(self):
         names = [n for n, cb in self.checks.items() if cb.isChecked()]
+        self._due = False
         kept, self._kept = self._kept, None  # loaded once a run; Load and a sync load again
         since = f"portfolio from {kept.saved:%d %b %H:%M} shown; " if kept is not None else ""
         self.status.emit(f"{since}loading portfolio from {', '.join(names)} …")
@@ -1034,7 +1060,11 @@ class PortfolioView(QWidget):
                 pf.missing[CASH] = f"no {rules.base} rate for EUR"
             return self._add_wallets(pf)
 
-        run_async(work, self._loaded, lambda e: self.status.emit(f"portfolio failed: {e}"))
+        def failed(error: str):
+            self._kept, self._due = kept, True  # tried again when the page is next opened
+            self.status.emit(f"portfolio failed: {error}")
+
+        run_async(work, self._loaded, failed)
 
     def _add_wallets(self, pf):
         """The watched wallets' positions, priced in the portfolio currency (#312, #347), as
@@ -1056,7 +1086,7 @@ class PortfolioView(QWidget):
         return pf
 
     def _loaded(self, pf):
-        self._kept = None
+        self._kept, self._due = None, False
         self._show_holdings(pf)
         self.kpis["total"].set(DASH, "reading the transactions …")
         # what the total leaves out is named, as on the phone (#418)
@@ -1065,6 +1095,7 @@ class PortfolioView(QWidget):
         self._total = None
         self._keep()
         self._load_dividends(pf, brokers)
+        self._fill_page()
 
     def _keep(self):
         """Keep the loaded portfolio for the next run (the total return once it's known)."""

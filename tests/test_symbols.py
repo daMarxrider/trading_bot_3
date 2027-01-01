@@ -5,9 +5,11 @@
 import sys
 import types
 
+from dataclasses import replace
+
 import pytest
 
-from tradebot.symbols import CryptoPairs, SymbolMatch, SymbolSearch, rank, yahoo_search
+from tradebot.symbols import CryptoPairs, SymbolMatch, SymbolSearch, meant, near, rank, score, yahoo_search
 
 APPLE = SymbolMatch("AAPL", "Apple Inc.", "NASDAQ", "stock")
 HOSPITALITY = SymbolMatch("APLE", "Apple Hospitality REIT, Inc.", "NYSE", "stock")
@@ -59,7 +61,7 @@ def test_yahoo_search_filters_types_and_maps_crypto(monkeypatch):
         {"symbol": "GC=F", "shortname": "Gold", "exchDisp": "COMEX", "quoteType": "FUTURE"},
         {"symbol": "EURUSD=X", "shortname": "EUR/USD", "exchDisp": "CCY", "quoteType": "CURRENCY"},
     ]
-    fake = types.SimpleNamespace(Search=lambda query, max_results, news_count: types.SimpleNamespace(quotes=quotes))
+    fake = types.SimpleNamespace(Search=lambda query, max_results, news_count, enable_fuzzy_query: types.SimpleNamespace(quotes=quotes))
     monkeypatch.setitem(sys.modules, "yfinance", fake)
     assert yahoo_search("apple") == [APPLE, SymbolMatch("SOL/USD", "Solana USD", "CCC", "crypto"),
                                      SymbolMatch("GC=F", "Gold", "COMEX", "future"),
@@ -411,3 +413,111 @@ def test_a_listing_the_search_knows_is_not_shown_twice(monkeypatch):
     _charts(monkeypatch, SAP_DE={"longName": "SAP SE (chart)", "instrumentType": "EQUITY"})
     known = SymbolMatch("SAP.DE", "SAP SE", "XETRA", "stock")
     assert SymbolSearch(remote=[lambda q: [known], yahoo_listing]).search("SAP.DE") == [known]
+
+
+# -- misspelled names ----------------------------------------------------------------------------------
+XIAOMI = SymbolMatch("1810.HK", "XIAOMI-W", "Hong Kong", "stock")
+XIAO_I = SymbolMatch("AIXI", "XIAO-I Corporation", "NASDAQ", "stock")
+WARRANT = SymbolMatch("66316.HK", "SG#XIAMIRC2705E", "Hong Kong", "stock")
+MICROSOFT = SymbolMatch("MSFT", "Microsoft Corporation", "NASDAQ", "stock")
+
+
+@pytest.mark.parametrize("query, name", [
+    ("xiami", "XIAOMI-W"), ("xaomi", "Xiaomi Corp."), ("xiaommi", "Xiaomi Corp."), ("microsft", "Microsoft Corporation"),
+    ("nvida", "NVIDIA Corporation"), ("amazn", "Amazon.com, Inc."), ("volkswagn", "VOLKSWAGEN AG"), ("siemns", "Siemens AG"),
+    ("aplpe", "Apple Inc."), ("deutsche bnk", "Deutsche Bank AG"), ("bnak", "Deutsche Bank AG"),
+])
+def test_a_name_a_typo_away_is_near(query, name):
+    assert near(query, SymbolMatch("X", name))
+
+
+@pytest.mark.parametrize("query, name", [
+    ("xiami", "XIAO-I Corporation"), ("tesla", "Texas Instruments"), ("for", "Fox Corp."),  # too far, too short
+    ("US0378331006", "US0378331005"), ("865986", "865985"), ("sola", "SOL / USDT"), ("apple", ""),
+])
+def test_other_names_identifiers_and_pairs_are_not_near(query, name):
+    assert not near(query, SymbolMatch("X", name))
+
+
+def test_a_misspelled_name_yahoo_misses_is_found_by_its_first_letters():
+    asked = []
+
+    def yahoo(query):
+        asked.append(query)
+        return {"xiami": [WARRANT], "xia": [XIAO_I, XIAOMI]}.get(query, [])
+
+    assert SymbolSearch(remote=[yahoo]).search("xiami") == [XIAOMI, WARRANT]  # ahead of the warrant, without XIAO-I
+    assert asked == ["xiami", "xiaomi", "xia"]
+
+
+@pytest.mark.parametrize("query, name", [
+    ("ntflix", "netflix"), ("tsela", "tesla"), ("seimens", "siemens"), ("allainz", "allianz"), ("plantir", "palantir"),
+    ("rehinmetall", "rheinmetall"), ("porshe", "porsche"), ("nestel", "nestle"), ("deutsche bnak", "deutsche bank"), ("gogle", "google"),
+    ("faceboko", "facebook"),
+    ("tesla", ""), ("sieme", ""), ("bank", ""), ("qwertzu", ""), ("tsl", ""), ("865985", ""),
+])
+def test_the_well_known_name_a_typo_is_meant_for(query, name):
+    assert meant(query) == name
+
+
+def test_a_typo_in_the_first_letters_finds_the_company_ahead_of_funds_on_its_ticker():
+    fund = SymbolMatch("TSLL", "Direxion Daily TSLA Bull 2X", "NASDAQ", "ETF")
+    tesla = SymbolMatch("TSLA", "Tesla, Inc.", "NASDAQ", "stock")
+    asked = []
+    s = SymbolSearch(remote=[lambda q: asked.append(q) or {"tsela": [fund], "tesla": [tesla]}.get(q, [])], payouts=lambda _: None)
+    assert s.search("tsela") == [tesla, fund]
+    assert asked[:2] == ["tsela", "tesla"]
+
+
+@pytest.mark.parametrize("query", ["google", "Gogle"])
+def test_a_brand_finds_the_company_behind_it_first(query):
+    tracker = SymbolMatch("AVA", "AVA GOOGLE TRACKER", "Stockholm", "stock")
+    alphabet, other = SymbolMatch("GOOGL", "Alphabet Inc.", "NASDAQ", "stock"), SymbolMatch("BET", "Bet on Alphabet", "NASDAQ", "stock")
+    found = SymbolSearch(remote=[lambda q: [other, alphabet] if q == "alphabet" else [tracker]]).search(query)
+    assert found == [replace(alphabet, via="Google"), tracker]
+    assert score(query, found[0]) < score(query, tracker)  # the symbol dialog sorts by it
+
+
+def test_a_pair_named_like_the_company_does_not_stand_in_for_it():
+    pair = SymbolMatch("XIAOMIB/USDT", "XIAOMIB / USDT", "Binance", "crypto")
+    assert SymbolSearch(remote=[lambda q: [pair] + ([XIAOMI] if q == "xiaomi" else [])]).search("xaomi") == [XIAOMI]
+
+
+def test_a_shell_completes_no_brands():
+    s = SymbolSearch(remote=[lambda q: [SymbolMatch("GOOGL", "Alphabet Inc.")]])
+    s.typos = False
+    assert s.search("google") == []
+
+
+def test_score_puts_a_near_name_between_a_name_and_a_mere_mention():  # the symbol dialog sorts by it
+    assert score("xiaomi", XIAOMI) < score("xiami", XIAOMI) < score("xiami", WARRANT)
+
+
+def test_yahoos_fuzzy_answer_is_kept_and_needs_no_second_lookup():
+    asked = []
+    s = SymbolSearch(remote=[lambda q: asked.append(q) or [APPLE, MICROSOFT]])
+    assert s.search("microsft") == [MICROSOFT]
+    assert asked == ["microsft"]
+
+
+def test_a_name_spelled_right_gets_no_guesses_and_no_second_lookup():
+    asked = []
+    ford, fork = SymbolMatch("F", "Ford Motor Company", "NYSE", "stock"), SymbolMatch("FRK", "Fork Inc.", "NYSE", "stock")
+    assert SymbolSearch(remote=[lambda q: asked.append(q) or [fork, ford]]).search("ford") == [ford]
+    assert asked == ["ford"]
+
+
+@pytest.mark.parametrize("query", ["US0378331005", "865985", "BTC/USDX", "NOPE.F", "xyz"])
+def test_identifiers_pairs_and_tickers_are_never_guessed(query):
+    asked = []
+    SymbolSearch(remote=[lambda q: asked.append(q) or []]).search(query)
+    assert asked == [query]
+
+
+def test_a_failed_second_lookup_keeps_the_first_answer():
+    def yahoo(query):
+        if query == "xia":
+            raise ConnectionError("rate limited")
+        return [WARRANT]
+
+    assert SymbolSearch(remote=[yahoo]).search("xiami") == [WARRANT]

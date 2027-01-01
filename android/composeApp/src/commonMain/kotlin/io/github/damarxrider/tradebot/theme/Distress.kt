@@ -273,15 +273,15 @@ data class EdgeShape(val style: EdgeStyle, val kind: PopupKind) : Shape {
 /** What a style's marks are drawn on: a [w] x [h] dp sheet in [ink], with the sheet's own seeded random numbers. */
 private class Marks(val w: Float, val h: Float, val rng: Random, val ink: Color, val edge: Color)
 
-private fun DrawScope.halftone(m: Marks, centre: Offset, r: Float, alpha: Int) {
+private fun DrawScope.halftone(m: Marks, centre: Offset, r: Float, alpha: Int, ry: Float = r) {
     val dots = Path()
     val gap = 5f
     var row = 0
-    var y = centre.y - r
-    while (y < centre.y + r) {
+    var y = centre.y - ry
+    while (y < centre.y + ry) {
         var x = centre.x - r
         while (x < centre.x + r) {
-            val fall = 1 - hypot(x - centre.x, y - centre.y) / r
+            val fall = 1 - hypot((x - centre.x) / r, (y - centre.y) / ry)
             if (fall > 0) {
                 val s = 0.5f + 1.4f * fall
                 val cx = x + if (row % 2 == 1) gap / 2 else 0f
@@ -295,9 +295,12 @@ private fun DrawScope.halftone(m: Marks, centre: Offset, r: Float, alpha: Int) {
     drawPath(dots, m.ink.copy(alpha = alpha / 255f))
 }
 
-/** A patch of halftone. No fold lines: drawn across a popup they ran through its rows. */
+/**
+ * Halftone in the top right corner only: behind the rows its dots hid the figures. No fold lines: drawn across a popup
+ * they ran through its rows.
+ */
 private fun DrawScope.creases(m: Marks) {
-    halftone(m, Offset(m.rng.nextFloat() * m.w, m.rng.nextFloat() * m.h), max(40f, min(m.w, m.h) * 0.5f), 70)
+    halftone(m, Offset(m.w, 0f), min(150f, m.w * 0.36f), 95, min(54f, m.h * 0.12f))
 }
 
 private fun DrawScope.foxing(m: Marks, n: Int) {
@@ -475,7 +478,7 @@ fun Modifier.edgeTexture(colors: TradebotColors): Modifier {
  * grain, the style's marks, a glow for a screen, and the inked edge. Put it on a popup whose own fill is transparent
  * and whose shape is [EdgeShape]; nothing in a theme without an edge.
  */
-fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind): Modifier {
+fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind, top: () -> Float = { 0f }): Modifier {
     val style = colors.edge ?: return this
     return drawWithCache {
         val path = edgeOutline(style, kind, size, density)
@@ -484,18 +487,20 @@ fun Modifier.edgeSheet(colors: TradebotColors, kind: PopupKind): Modifier {
         val w = size.width / density
         val h = size.height / density
         onDrawBehind {
-            drawPath(path, colors.menu)
-            clipPath(path) {
-                drawRect(grain, size = Size(size.width, size.height + SHEET_OVERHANG * density))
-                scale(density, density, pivot = Offset.Zero) {
-                    marks(style, Marks(w, h, Random(seed("marks", style.name, kind.name)), colors.text, colors.edgeInk))
-                }
-                if (style.glow) { // wide, faint strokes under the line: clipped, its light falls inwards only
-                    for ((width, alpha) in listOf(14f to 18, 8f to 34, 4f to 70)) {
-                        drawPath(path, colors.edgeInk.copy(alpha = alpha / 255f), style = Stroke(width * density))
+            translate(top = top()) {
+                drawPath(path, colors.menu)
+                clipPath(path) {
+                    drawRect(grain, size = Size(size.width, size.height + SHEET_OVERHANG * density))
+                    scale(density, density, pivot = Offset.Zero) {
+                        marks(style, Marks(w, h, Random(seed("marks", style.name, kind.name)), colors.text, colors.edgeInk))
                     }
+                    if (style.glow) { // wide, faint strokes under the line: clipped, its light falls inwards only
+                        for ((width, alpha) in listOf(14f to 18, 8f to 34, 4f to 70)) {
+                            drawPath(path, colors.edgeInk.copy(alpha = alpha / 255f), style = Stroke(width * density))
+                        }
+                    }
+                    drawPath(path, colors.edgeInk, style = Stroke(EDGE_PEN * density, pathEffect = dashes))
                 }
-                drawPath(path, colors.edgeInk, style = Stroke(EDGE_PEN * density, pathEffect = dashes))
             }
         }
     }
