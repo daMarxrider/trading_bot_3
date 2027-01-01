@@ -169,6 +169,20 @@ def test_the_history_shows_what_each_holding_paid_in_a_year_and_in_all(app, tmp_
         v.deleteLater()
 
 
+def test_a_line_marks_the_same_month_of_the_year_before(app, tmp_path, monkeypatch):
+    """Ends with the line on screen: the tooltip check looks at what a test leaves there."""
+    v = make_view(tmp_path, monkeypatch)
+    h = history_page(v)
+    try:
+        pick(h.years, 2024)
+        assert h.plot.before[11] == pytest.approx(35) and not any(h.plot.before[:11])
+        assert "Same month of 2023: 35.00" in h.plot.tip(pg.Point(11, 1))
+        assert [i.name() for i in h.plot.plotItem.listDataItems() if isinstance(i, pg.PlotDataItem)] \
+            == ["Same month of 2023"]
+    finally:
+        v.deleteLater()
+
+
 def test_a_clicked_month_and_a_chosen_holding_list_the_single_payments(app, tmp_path, monkeypatch):
     v = make_view(tmp_path, monkeypatch)
     h = history_page(v)
