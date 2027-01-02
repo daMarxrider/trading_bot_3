@@ -237,6 +237,12 @@ def test_the_candle_after_the_entry_counts_whole(desk):
     assert [ev.action for ev in desk.prices(At(100.0, low=94.0))] == ["sell"]
 
 
+def test_a_clock_set_back_after_the_entry_does_not_switch_the_stop_off(desk):
+    desk.open()
+    desk.bot().entered += 7_200  # bought at what the clock said before it was set back two hours
+    assert [ev.action for ev in desk.prices(At(94.0))] == ["sell"]
+
+
 # -- #258 3 / #259 8: a sale on a contract never opens a short ----------------------------------------------------------
 class Futures:
     """One contract is one coin. ``vanish``: the position is closed right after the next look at it."""

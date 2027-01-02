@@ -467,9 +467,10 @@ class TradingBot:
         return self._finish(event)
 
     def precedes_entry(self, tick) -> bool:
-        """Whether the price is from before the position was bought: one that waited while the order went out."""
+        """Whether the price is from before the position was bought: one that waited while the order went out. When even
+        now is before the entry, the computer's clock was set back: then every price counts, or the stop would sleep."""
         at = getattr(tick, "time", None)
-        return at is not None and self.holding > 0 and at.timestamp() < self.entered
+        return at is not None and self.holding > 0 and at.timestamp() < self.entered <= time.time()
 
     def _on_tick(self, tick) -> BotEvent | None:
         """Handle one price of the stream; returns the event when something was done about it."""
