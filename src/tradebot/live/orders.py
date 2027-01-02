@@ -14,6 +14,7 @@ from tradebot.brokers.base import BaseBroker, OrderNotSent, ReadOnlyBrokerError
 from tradebot.core.models import Order, OrderStatus
 
 log = logging.getLogger(__name__)
+LOOKUPS = 5  #: how often an order is looked up after it was cancelled, over ten seconds (#506)
 FEE_TOLERANCE = 0.01  #: the account may hold this share less than was bought (fees taken in the asset)
 
 
@@ -77,6 +78,34 @@ def ambiguous(exc: BaseException) -> bool:
     return isinstance(exc, ccxt.OperationFailed)  # NetworkError, BadResponse and Binance's -1001 and -1006
 
 
+def _cancelled(broker: BaseBroker, o: Order, poll: float) -> Order:
+    """``o`` as it ended after a cancel. Some exchanges call it open for a moment longer, or don't answer (#506)."""
+    cancelled, problem = False, None
+    for n in range(LOOKUPS):
+        if poll and n:
+            time.sleep(poll * n)
+        if not cancelled:
+            try:
+                broker.cancel_order(o.id, o.symbol)
+                cancelled = True
+            except Exception as exc:  # also when it is over already
+                log.warning("cancelling order %s failed (%s)", o.id, exc)
+        try:
+            got, problem = broker.get_order(o.id, o.symbol), None
+        except Exception as exc:
+            if not ambiguous(exc):
+                raise
+            log.warning("looking up order %s failed (%s); asking again", o.id, exc)
+            problem = exc
+            continue
+        if got is None:
+            break
+        if got.status is not OrderStatus.OPEN:
+            return got
+    raise OrderUnknown(f"order {o.id} ({o.symbol}) is still open and couldn't be cancelled" if problem is None else
+                       f"order {o.id} ({o.symbol}) was cancelled, but it can't be looked up")
+
+
 def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 30.0, poll: float = 1.0
            ) -> tuple[Order, float]:
     """``(the order as it ended, how much of it filled)``: waits for an open order, and cancels the rest after
@@ -88,13 +117,7 @@ def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 
     while o.status is OrderStatus.OPEN:
         if time.monotonic() >= deadline:
             log.warning("order %s (%s) still open after %ss; cancelling the rest", o.id, o.symbol, timeout)
-            try:
-                broker.cancel_order(o.id, o.symbol)
-            except Exception as exc:
-                log.warning("cancelling order %s failed (%s)", o.id, exc)
-            o = broker.get_order(o.id, o.symbol) or o
-            if o.status is OrderStatus.OPEN:
-                raise OrderUnknown(f"order {o.id} ({o.symbol}) is still open and couldn't be cancelled")
+            o = _cancelled(broker, o, poll)
             break
         if poll:
             time.sleep(poll)

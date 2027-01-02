@@ -412,3 +412,41 @@ def test_the_bot_keeps_the_rest_of_a_sale_that_named_no_amount(tmp_path, algos):
     broker.get_order = lambda *a: (o := look(*a), setattr(o, "amount", 0.0))[0]
     step(m, algos, 0.0)
     assert bot.holding == pytest.approx(0.6) and not bot.pending
+
+
+# -- late answers after a cancel (#506) --------------------------------------------------------------------------------------
+OPEN = {"status": "open", "filled": 0.0, "amount": 1.0}
+
+
+def test_an_order_called_open_for_a_moment_after_the_cancel_is_looked_up_again():
+    client = Lookup(OPEN, OPEN, OPEN, {"status": "canceled", "filled": 0.4, "amount": 1.0})
+    order, filled = ended(client)
+    assert (order.status, filled, client.cancels) == (OrderStatus.CANCELED, 0.4, 1)
+
+
+def test_a_lookup_that_times_out_after_the_cancel_is_asked_again():
+    assert ended(Lookup(ccxt.RequestTimeout("slow"), {"status": "canceled", "filled": 0.0, "amount": 1.0}))[1] == 0.0
+
+
+@pytest.mark.parametrize("answer", [OPEN, ccxt.RequestTimeout("slow")], ids=["open", "no answer"])
+def test_after_a_few_lookups_over_ten_seconds_it_is_unknown(monkeypatch, answer):
+    from tradebot.live import orders
+
+    naps, client = [], Lookup(answer)
+    monkeypatch.setattr(orders.time, "sleep", naps.append)
+    with pytest.raises(OrderUnknown):
+        ended(client, 1)
+    assert client.lookups == 5 and naps == [1, 2, 3, 4]
+
+
+def test_a_cancel_that_fails_is_sent_again():
+    client, calls = Lookup(OPEN, {"status": "canceled", "filled": 0.0, "amount": 1.0}), []
+
+    def cancel(*a):
+        calls.append(a)
+        if len(calls) == 1:
+            raise ccxt.RequestTimeout("slow")
+
+    client.cancel_order = cancel
+    ended(client)
+    assert len(calls) == 2
