@@ -721,3 +721,73 @@ def test_a_loss_saved_under_the_earlier_spelling_of_the_name_counts_once(fund):
     fund.open(bot("my_bot", symbol="A/USDT"), bot("b"), max_daily_loss=50)
     fund.m.start_all()
     assert fund.step("b", 0.0).note == "", "30 lost, not 60"
+
+
+# -- two bots on one coin (#505) -------------------------------------------------------------------------------------------
+def test_the_testnet_is_an_account_of_its_own(fund):
+    fund.open(bot("a"), bot("t", symbol="A/USDT", sandbox=True), bot("k", symbol="A/USDT", broker="kraken"),
+              bot("u", symbol="A/USDT", sandbox=True))
+    failed = fund.m.start_all()
+    assert set(failed) == {"u"} and "u and t would trade A on the same binance testnet account" in failed["u"]
+
+
+def test_the_bot_with_the_position_starts_first(fund):
+    fund.save("a", **HELD)
+    fund.open(bot("flat", symbol="A/USDT"), bot("a"))
+    assert set(fund.m.start_all()) == {"flat"} and fund.m.running() == ["a"]
+
+
+@pytest.mark.parametrize("mode", ["live", "paper"])
+def test_a_flat_bot_that_runs_already_makes_room_for_the_position(fund, mode):
+    fund.save("a", mode=mode, **HELD)
+    if mode == "paper":
+        fund.save("a", mode=mode, broker="paper", **HELD)
+    fund.open(bot("flat", mode, symbol="A/USDT"), bot("a", mode))
+    fund.m.start("flat")
+    fund.m.start("a")
+    assert "rejected: a holds A on the same" in fund.step("flat").note and fund.broker.orders == []
+    assert fund.step("a", 0.0).action == "sell"
+    assert fund.step("flat").action == "buy"
+    assert "rejected: flat holds A" in fund.step("a").note, "and the other way round"
+
+
+def test_two_positions_in_one_coin_both_keep_their_exits(fund):
+    fund.save("a", **HELD)
+    fund.save("b", **{**HELD, "symbol": "A/USDT"})
+    fund.open(bot("a"), bot("b", symbol="A/USDT"))
+    assert fund.m.start_all() == {}
+    fund.broker.held["A"] = 2.0
+    assert [fund.step(n, 0.0).action for n in "ab"] == ["sell", "sell"]
+
+
+def far(fund, **state):
+    """A bot another process runs on A/USDT."""
+    fund.save("far", **{"symbol": "A/USDT", "state": "running", "heartbeat": fund.now[0], **state})
+
+
+@pytest.mark.parametrize("state, refused", [
+    ({}, True), (HELD, True), ({"state": "stopped"}, False), ({"sandbox": True}, False), ({"broker": "kraken"}, False),
+    ({"mode": "dry"}, False), ({"symbol": "B/USDT"}, False), ({"heartbeat": 0}, False),
+], ids=["flat", "holds", "stopped", "testnet", "broker", "dry", "coin", "gone"])
+def test_a_flat_bot_does_not_join_one_of_another_process(fund, state, refused):
+    far(fund, **state)
+    fund.open(bot("a"), bot("far", symbol="A/USDT", enabled=False))
+    failed = fund.m.start_all()
+    assert set(failed) == ({"a"} if refused else set())
+    if refused:
+        assert "a and far (in another process) would trade A" in failed["a"]
+
+
+def test_a_position_starts_beside_a_bot_of_another_process_and_the_flat_one_waits(fund):
+    far(fund)
+    fund.save("a", **HELD)
+    fund.open(bot("a"), bot("far", symbol="A/USDT", enabled=False))
+    fund.m.start("a")
+    fund.broker.held["A"] = 1.0
+    assert fund.step("a", 0.0).action == "sell" and fund.step("a").action == "buy"
+    fund.step("a", 0.0)
+    for state in (HELD, {"pending": "buy 1 A/USDT was sent at noon"}):
+        far(fund, **state)
+        assert "rejected: far (in another process) holds A on the same binance account" in fund.step("a").note
+    far(fund, **{**HELD, "state": "stopped"})
+    assert fund.step("a").action == "buy"

@@ -351,10 +351,10 @@ class AccountGuard:
 
     def __init__(self, limits: AccountLimits, bots: Callable[[], list[TradingBot]],
                  clock: Callable[[], float] = time.time, group: str = "",
-                 unchecked: Callable[[], list[tuple[str, float]]] = list, refresh: Callable[[], object] = lambda: None):
+                 unchecked: Callable[[], list[tuple[str, float]]] = list, before_entry: Callable[[TradingBot], str] = lambda bot: ""):
         self.limits, self._bots, self._clock = limits, bots, clock
         self._unchecked = unchecked  # (name, value) of the bots that don't run and have an order of unknown outcome
-        self._refresh = refresh  # brings ``blocked`` up to date, before an entry
+        self._before_entry = before_entry  # brings ``blocked`` up to date; why this bot may not enter, or ""
         self.blocked = ""  #: set by the manager; checks read it on every price, so they only look at this
         self._all = f"all {GROUPS[group]} bots" if group else "all bots"
         self._lock = threading.RLock()  # bots start and stop in the GUI thread, and check in the scheduler's
@@ -452,9 +452,9 @@ class AccountGuard:
     def check_entry(self, bot: TradingBot, value: float) -> str | None:
         """Why ``bot`` may not buy for ``value`` now, or None. An order of unknown outcome counts at its worst: a buy as
         filled, a sale as not (#484)."""
-        self._refresh()
-        if self.blocked:
-            return self.blocked
+        reason = self._before_entry(bot)
+        if reason or self.blocked:
+            return reason or self.blocked
         running = [b for b in self._bots() if b is not bot and (b.holding > 0 or b.pending)]
         saved = self._unchecked()  # after the running ones: a bot that stops in between counts twice rather than never
         lim, count = self.limits, len(running) + len(saved)
@@ -630,7 +630,7 @@ class BotManager:
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
         self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g,
-                                       lambda g=g: self._unchecked_orders(g), lambda g=g: self._before_entry(g))
+                                       lambda g=g: self._unchecked_orders(g), lambda b, g=g: self._before_entry(g, b))
                        for g in GROUPS}
         self._refreshed = 0.0  # when the guards' ``blocked`` was last worked out
         self._contracts: dict[str, dict] = {}  # states whose result of today isn't in the guards yet: it is in contracts
@@ -695,10 +695,15 @@ class BotManager:
                 if new and self._bots_of(group):
                     notify.notify("risk", f"No entries: {GROUPS[group]} bots", f"They only sell: {blocked}{limits.unguarded()}")
 
-    def _before_entry(self, group: str) -> None:
+    def _before_entry(self, group: str, bot: TradingBot) -> str:
         with self._lock:
             self._convert_results(group)
             self._refresh()
+            for spec in [r.started for r in self._all() if r.bot is bot]:
+                for name, holds in self._on_the_same_coin(spec):
+                    if holds:  # it started although this bot ran already, to sell
+                        return f"{name} holds {spec.symbol.split('/')[0]} on the same {_place_name(*_account(spec))} account"
+        return ""
 
     def _guard(self, spec: BotSpec) -> AccountGuard:
         return self.guards[_group(spec.mode, spec.sandbox)]
@@ -841,12 +846,6 @@ class BotManager:
                                  f"`tradebot bots run --live`")
             r.lock = self._take_lock(name, needed=spec.mode == "live")  # before the state is read
             self._count_today(name)
-            if spec.mode != "dry":
-                for o in self._all():
-                    if o.bot and o.started.mode == spec.mode and o.started.broker_name == spec.broker_name \
-                            and o.started.symbol.split("/")[0] == spec.symbol.split("/")[0]:
-                        raise ValueError(f"{name} and {o.started.name} would trade {spec.symbol.split('/')[0]} on the "
-                                         f"same {spec.broker_name} account; run one of them")
             saved = self._load_state(name, spec)
             others = self.bots.sharing(name)
             if others and not self._owns(name, saved):  # the owner goes on: its position needs a way out
@@ -872,8 +871,12 @@ class BotManager:
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
+            holds = same is not False and held > 0
+            if not holds and (other := next(iter(self._on_the_same_coin(spec)), None)):  # a position starts: it has to be sold
+                raise ValueError(f"{name} and {other[0]} would trade {spec.symbol.split('/')[0]} on the same "
+                                 f"{_place_name(*_account(spec))} account; run one of them")
             if spec.mode == "live":
-                self._check_left_behind(spec, holds=same is not False and held > 0)
+                self._check_left_behind(spec, holds)
             broker = self._broker(spec.broker_name, spec.sandbox)
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
@@ -1016,13 +1019,13 @@ class BotManager:
     def start_all(self, enabled_only: bool = True) -> dict[str, str]:
         """Start every (enabled) bot; returns name -> why it didn't start."""
         failed = {}
-        for name, r in list(self._runners.items()):
-            if enabled_only and not r.spec.enabled:
+        for spec in self.holders_first(r.spec for r in list(self._runners.values())):
+            if enabled_only and not spec.enabled:
                 continue
             try:
-                self.start(name)
+                self.start(spec.name)
             except Exception as exc:  # one broken bot doesn't keep the others from starting
-                failed[name] = str(exc)
+                failed[spec.name] = str(exc)
         return failed
 
     def stop_all(self) -> None:
@@ -1209,6 +1212,25 @@ class BotManager:
     def _owns(self, name: str, saved: dict | None) -> bool:
         """Whether ``saved``, read from the file of ``name``, is its own state and not of a bot sharing that file (#482)."""
         return bool(saved) and (saved.get("name") == name or not self.bots.sharing(name))
+
+    def _on_the_same_coin(self, spec: BotSpec) -> list[tuple[str, bool]]:
+        """``(name, whether it holds the coin or may)`` of the other running bots on the account and coin of ``spec``, here
+        and in other processes (by their state files): they would sell each other's coins (#505)."""
+        if spec.mode == "dry":
+            return []
+        where = (spec.mode, *_account(spec), spec.symbol.split("/")[0])
+        here = [(r.started, b) for r in self._all() if (b := r.bot)]
+        out = [(o.name, b.holding > 0 or bool(b.pending)) for o, b in here
+               if (o.mode, *_account(o), o.symbol.split("/")[0]) == where and not _same_file(o.name, spec.name)]
+        for s in self._states():
+            if self._runs_elsewhere(s) and not any(_same_file(s["name"], n) for n in (spec.name, *(o.name for o, _ in here))) \
+                    and (s.get("mode"), s.get("broker"), bool(s.get("sandbox")), str(s.get("symbol")).split("/")[0]) == where:
+                out.append((f"{s['name']} (in another process)", _has_coins(s)))
+        return out
+
+    def holders_first(self, specs: Iterable[BotSpec]) -> list[BotSpec]:
+        """``specs`` in the order to start them: a bot with a position before a flat one on the same coin (#505)."""
+        return sorted(specs, key=lambda b: not _has_coins(self._read_state(b.name) or {}))
 
     def _check_left_behind(self, spec: BotSpec, holds: bool) -> None:
         """Refuse a live start that could buy a second time what a saved state of no bot in the set still holds on the
@@ -1593,9 +1615,12 @@ def _free_name(path: Path) -> Path:
 
 
 def _holds(saved: dict) -> bool:
-    """Whether a state stands for a live position, or may: an unchecked order, an amount nobody can read."""
-    if saved.get("mode") != "live":
-        return False
+    """Whether a state stands for a live position, or may."""
+    return saved.get("mode") == "live" and _has_coins(saved)
+
+
+def _has_coins(saved: dict) -> bool:
+    """Whether a state says that the bot holds something, or may: an unchecked order, an amount nobody can read."""
     try:
         return bool(saved.get("pending")) or float(saved.get("position") or 0) != 0
     except (TypeError, ValueError):

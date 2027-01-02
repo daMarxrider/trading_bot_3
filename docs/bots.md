@@ -51,7 +51,10 @@ mode = "paper"
 | `risk` | | `max_daily_loss`, `max_drawdown`, `max_exposure`, `max_order_value`, `price_band`, `cooldown_losses`, `cooldown_minutes`, `close_on_halt` ([Risk guards](live-trading.md#risk-guards-and-the-kill-switch)) |
 
 Two paper or live bots may not trade the same asset on the same account at once (they would sell each other's coins):
-starting the second one fails with a message. Dry-run bots don't share anything and may overlap.
+starting the second one fails with a message. This also covers bots that another process of the same config folder runs (not
+`bot run --live`). The testnet is an account of its own. A bot that holds a position always starts, as it has to be able to
+sell, and before the others; while it holds the coin, the entries of any other bot on it are rejected. Dry-run bots don't share
+anything and may overlap.
 
 ## Shared limits
 

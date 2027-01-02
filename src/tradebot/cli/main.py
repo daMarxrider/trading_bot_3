@@ -1866,7 +1866,7 @@ def bots_run(
     m = BotManager(bots, allow_live=live, journal_factory=Journal if journal else None, on_event=show,
                    stream_factory=(lambda spec, broker: _price_stream(spec, broker, f" {spec.symbol} {spec.timeframe}"))
                    if stream and not once else None)
-    for spec in wanted:
+    for spec in m.holders_first(wanted):
         try:
             m.start(spec.name)
             mode = {"live": "[red]LIVE[/]", "paper": "[cyan]paper[/]", "dry": "[yellow]dry run[/]"}[spec.mode]
