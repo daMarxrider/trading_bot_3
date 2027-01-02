@@ -305,3 +305,15 @@ def test_a_folder_that_cant_be_synced(tmp_path, monkeypatch, code, fails):
     else:
         state.write_json_atomic(tmp_path / "x.json", {"a": 1})
         assert (tmp_path / "x.json").exists()
+
+
+def test_both_orders_of_a_pair_take_its_locks_in_the_same_order(tmp_path, monkeypatch):
+    """Else two starts at once could each hold one lock, and both would be refused."""
+    import tradebot.live.pairs as lp
+
+    taken = []
+    monkeypatch.setattr(lp, "FileLock", lambda path: taken.append(path.name))
+    monkeypatch.setenv("TRADEBOT_PAIR_STATE_DIR", str(tmp_path))
+    for legs in (("A/B", "C/B"), ("C/B", "A/B")):
+        lp.PairLock(lp.pair_state_path("fake", legs), legs)
+    assert len(taken) == 4 and taken[:2] == taken[2:]

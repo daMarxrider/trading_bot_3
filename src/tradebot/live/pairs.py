@@ -27,8 +27,8 @@ the bot can't know (a timeout while placing an order, a failed undo, an order th
 the bot with the pending trade kept in the file.
 
 Every step with an open pair first reads the account (#495), before the candles, so a dead data source doesn't hide a
-liquidation. A failed look is repeated for some seconds. A loss counts when a second look shows it too, and the loss of
-all that is left when a third one does; what is left of the pair is then closed at once. A close, once decided, is
+liquidation. A failed look is repeated for some seconds. A loss counts when two more looks show it too, some
+seconds apart; what is left of the pair is then closed at once. A close, once decided, is
 saved as ``intent`` before anything else, and tried until it is done, whatever the signal says: after a pause that doubles
 from ``RETRY`` to ``RETRY_MAX`` seconds, and at every candle (#500). The same goes for an account that can't be read. These
 tries look at the account and close; they never read a signal, so nothing is opened between two candles.
@@ -382,8 +382,9 @@ class PairBot:
         s = 1.0 if self.side > 0 else -1.0
         return s * self.amounts[0], -s * self.amounts[1]
 
-    def _sharing(self, leg: str) -> list[tuple[Path, dict]]:
-        """The other saved pairs of this account (broker, testnet or not) that hold, or may hold, the contract ``leg``."""
+    def _sharing(self, leg: str, unreadable: list[Path] | None = None) -> list[tuple[Path, dict]]:
+        """The other saved pairs of this account (broker, testnet or not) that hold, or may hold, the contract ``leg``. A file
+        that can't be read and has ``leg`` in its name raises :class:`CloseRefused`, or is added to ``unreadable``."""
         if self.state_path is None or ":" not in leg:  # coins add up
             return []
         found = []
@@ -394,6 +395,9 @@ class PairBot:
                 s = read_pair_state(path)
             except PairStateError as exc:
                 if _safe(leg) in path.name and path.name.startswith(self.account + "_"):
+                    if unreadable is not None:
+                        unreadable.append(path)
+                        continue
                     raise CloseRefused(f"another pair may use {leg} as well: {exc}") from exc
                 continue
             if s and leg in s["legs"] and (s["side"] or s.get("pending")) and _account_of(path, s["legs"], s) == self.account:
@@ -447,9 +451,10 @@ class PairBot:
 
     def _others(self, leg: str) -> list[tuple[str, float, Path, bool]]:
         """``(name, signed coins, state file, whether it runs)`` of the other pairs that have ``leg``, with what filled of a
-        trade they are in."""
-        found = []
-        for path, s in self._sharing(leg):
+        trade they are in. One whose file can't be read counts as 0 coins that nobody vouches for: it doesn't stop a close of
+        what the account shows by itself, but a loss next to it stays unexplained."""
+        found, unreadable = [], []
+        for path, s in self._sharing(leg, unreadable):
             total = 0.0
             i = s["legs"].index(leg)
             unit = 1.0 if "unit" in s else self.broker.contract_size(leg)  # older versions saved contracts (#465)
@@ -461,7 +466,7 @@ class PairBot:
                                            f"is unknown ({path}): check it with `tradebot bot pair-state {' '.join(s['legs'])}`")
                     total += o["filled"] if o["side"] == "buy" else -o["filled"]
             found.append((f"pair {':'.join(s['legs'])}", total, path, _locked(path)))
-        return found
+        return found + [(f"a pair whose state file can't be read, {path.name}", 0.0, path, False) for path in unreadable]
 
     def _pause(self, times: float = 5) -> None:
         if self.poll_seconds:
@@ -471,9 +476,10 @@ class PairBot:
         """This pair's signed position in ``leg``, None when the broker never tells. Asks three times before it gives up.
         What a single-symbol bot has saved is counted only when ``want`` isn't there without it: such a bot can have started
         after the pair was opened. When the pair is whole only because positions of others offset it, these have to be
-        believable (:class:`Unsure`)."""
+        believable, and the account has to hold exactly the sum of them all: two pairs that are 10 long and 16 short make -6.
+        At 0 that sum was liquidated, and selling the 10 would open a short (:class:`Unsure`)."""
         sign = 1 if want > 0 else -1
-        need = abs(want) * (1 - FEE_TOLERANCE)
+        need, most = abs(want) * (1 - FEE_TOLERANCE), abs(want) * (1 + FEE_TOLERANCE)
         for last in (False, False, True):
             try:
                 others, bots = self._others(leg), self._bots(leg) if want else []  # before the account: it has them then
@@ -491,11 +497,12 @@ class PairBot:
                         self._refuted |= wrong
                         self._save()  # also known after a restart
                     return sign * min(held * sign, raw * sign)
-                if held * sign < need:
-                    held -= sum(o[1] for o in bots)
+                used = others
+                if not need <= held * sign <= most and bots:
+                    held, used = held - sum(o[1] for o in bots), others + bots
                 if held * sign >= need:
                     self._netted.add(leg)
-                    self._believe(leg, want, raw, [o for o in against if not o[3] or _claim(o) in self._refuted])
+                    self._believe(leg, want, raw, used, held * sign <= most)
                 return held
             except Unsure:
                 raise
@@ -505,7 +512,16 @@ class PairBot:
                 log.warning("%s: can't read the position in %s (%r); asking again", self.name, leg, exc)
             self._pause()
 
-    def _believe(self, leg: str, want: float, raw: float, doubtful: list[tuple]) -> None:
+    def _believe(self, leg: str, want: float, raw: float, used: list[tuple], fits: bool) -> None:
+        """Raises :class:`Unsure` unless the saved positions ``used`` explain why the account doesn't show this pair."""
+        if not fits:
+            names = ", ".join(f"{name} ({coins:+.8g}, {path})" for name, coins, path, _ in used)
+            raise Unsure(
+                f"{leg}: the account holds {raw:+.8g}. That doesn't add up with this pair ({want:+.8g}) and what else is saved for "
+                f"this contract: {names}. Something was closed or liquidated, and it can't be told whose position is gone. "
+                "Nothing is sent, because a close could open a position; the bot keeps looking. Stop these bots, close the "
+                "positions by hand and run `tradebot bot pair-state` with --forget for each pair")
+        doubtful = [o for o in used if not o[3] or _claim(o) in self._refuted]
         if doubtful:
             names = ", ".join(f"{name} ({path})" for name, _, path, _ in doubtful)
             raise Unsure(
@@ -722,14 +738,12 @@ class PairBot:
         whatever the signal says, also after a restart. Raises when the account can't be read. ``act`` False (kill
         switch): only notify."""
         left, lost, shared, unread = self._compare()
-        if lost and max(left) <= EPS:  # all of it gone means forgetting the pair: look once more, after a longer pause
+        if lost:  # the leg is about to be forgotten: look once more, after a longer pause
             self._pause(10)
             again = self._compare()
-            if again[3] is None and again[1].keys() != lost.keys():
-                raise AccountUnclear(f"{self.name}: the account contradicts itself about the open pair")
+            if again[1].keys() != lost.keys():  # not confirmed
+                raise again[3] or AccountUnclear(f"{self.name}: the account contradicts itself about the open pair")
             left, lost, shared, unread = again
-            if unread is not None:  # not confirmed
-                raise unread
         if lost and not act:
             self._tell(f"{'; '.join(lost.values())}. It was closed or liquidated outside this bot. The kill switch is on, so the rest "
                        "of the pair stays open without its hedge: close it by hand.")

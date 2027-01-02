@@ -111,7 +111,7 @@ still tried again.
 
 **Checking the account.** While a pair is open, a `--live` bot reads both positions at every candle, before it looks at the
 prices, so the check also runs when the data source is down. When a leg is missing, or a contract is smaller than the pair
-bought, it looks a second time a few seconds later, and a third time when everything seems gone. An empty or incomplete
+bought, it looks a second time a few seconds later, and a third time ten seconds after that. An empty or incomplete
 answer counts as unreadable, not as zero. If the loss is confirmed, the bot notifies you and closes the rest right away,
 without waiting for a signal. An account that can't be read gets no order, only a notification. When part of the coins of a
 spot leg is gone, the bot notifies you and sends nothing. While the kill switch is on, it only notifies: the lone leg stays
@@ -129,9 +129,20 @@ offset the leg does the bot send an ordinary order, because the exchange would r
 the other bot runs and the account never contradicted its saved position. Otherwise that file may be stale, the leg may be
 liquidated, and the order would open a new position. Then the bot sends nothing, notifies you once and keeps looking. There
 are two ways out: compare the other bot's saved position with the account, correct it and start that bot, or close the pair by
-hand and run `pair-state --forget`. If a
-position is missing, it can't tell whose it was. Then it sends nothing for the pair, notifies you and keeps it saved: stop
-these bots, close the pairs by hand and run `pair-state --forget` for each.
+hand and run `pair-state --forget`.
+
+When the bot relies on such an offset, the account must also hold the sum of all saved pairs in that contract: 10 long and 16
+short make 6 short. If it holds anything else, a position was closed or liquidated, and the bot can't tell whose it was. Then
+it sends nothing for the pair, notifies you and keeps it saved, so the other legs stay open: stop these bots, close the pairs
+by hand and run `pair-state --forget` for each. If you only closed one of two pairs by hand and it is still saved, run
+`pair-state --forget` for that one, and the other can close again.
+
+One case can't be noticed: two pairs with the same amount in opposite directions add up to 0, and so does a contract that is
+gone. The first bot to close then opens a position in it, and the second one closes that when its own pair closes.
+
+When the state file of another pair is damaged and its name contains the contract, no new pair is opened on it. An open pair
+still closes as long as the account shows its whole position. If part of it is missing, the bot sends nothing and names the
+file: check that pair at the broker, then fix the file or delete it.
 
 The same goes for a contract that a live single-symbol bot holds (`bots run`, the app or `bot run --live`, also a stopped bot
 that still has a position): no pair is opened on it. The other way round, a live single-symbol bot opens no position on a
