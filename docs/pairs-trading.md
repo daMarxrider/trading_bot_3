@@ -124,14 +124,21 @@ be open.
 another cancel out. The bot therefore opens no pair on a contract that another saved pair of the same broker (testnet apart)
 holds: the start is refused, and a bot that already runs notifies you and opens nothing. Pairs from older versions that
 already share a contract keep running and can close. The bot then takes the account's position minus what the other pairs have
-saved as its own, and closes that leg with an ordinary order, because the exchange may refuse a reduce-only one. If a
+saved as its own. What the account holds in the leg's direction is closed reduce-only. Only when the other positions really
+offset the leg does the bot send an ordinary order, because the exchange would refuse a reduce-only one. It does so only while
+the other bot runs and the account never contradicted its saved position. Otherwise that file may be stale, the leg may be
+liquidated, and the order would open a new position. Then the bot sends nothing, notifies you once and keeps looking. There
+are two ways out: compare the other bot's saved position with the account, correct it and start that bot, or close the pair by
+hand and run `pair-state --forget`. If a
 position is missing, it can't tell whose it was. Then it sends nothing for the pair, notifies you and keeps it saved: stop
 these bots, close the pairs by hand and run `pair-state --forget` for each.
 
 The same goes for a contract that a live single-symbol bot holds (`bots run`, the app or `bot run --live`, also a stopped bot
-that still has a position): no pair is opened on it. The other way round, a live single-symbol bot
-opens no position on a contract of an open pair (pairs saved in the default folder or `$TRADEBOT_PAIR_STATE_DIR`). Two bots that
-open in the same moment can miss each other, so still keep them apart. Your own trades in the contract aren't noticed either. Sharing coins on a spot market is allowed.
+that still has a position): no pair is opened on it. The other way round, a live single-symbol bot opens no position on a
+contract of an open pair (pairs saved in the default folder or `$TRADEBOT_PAIR_STATE_DIR`). Two bots that open in the same moment
+can miss each other, so still keep them apart. Your own trades in the contract are noticed only when a pair is opened:
+a position against the direction of a leg stops the opening, because the exchange would offset both. Only a rest too small to be
+sold is accepted; the order uses it up, and the pair counts what the account holds afterwards. Sharing coins on a spot market is allowed.
 
 **One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
 ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and
