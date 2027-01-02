@@ -224,11 +224,11 @@ def test_a_timeout_while_placing_halts_because_the_order_may_exist(tmp_path, bro
         bot.step()
     assert saved(path)["pending"]["orders"][0]["filled"] is None
 
-    other = make(broker, tmp_path / "other.json")  # a plain rejection is no doubt: nothing is pending
+    other = make(broker, tmp_path / "other" / "pair.json")  # a plain rejection is no doubt: nothing is pending
     broker.fail[(LEGS[0], "buy")] = ccxt.InsufficientFunds("insufficient margin")
     with pytest.raises(ccxt.InsufficientFunds, match="margin"):
         other.step()
-    assert saved(tmp_path / "other.json")["pending"] is None and other.side == 0.0
+    assert saved(tmp_path / "other" / "pair.json")["pending"] is None and other.side == 0.0
 
 
 def test_open_order_that_cant_be_looked_up_halts(tmp_path, broker, signal):
@@ -1223,3 +1223,35 @@ def test_a_first_leg_too_small_does_not_keep_the_other_open(tmp_path, broker, si
     broker.fail[(LEGS[1], "buy")] = TOO_SMALL[0]
     bot.step()
     assert [o[0] for o in broker.orders] == [LEGS[0]] and bot.side == 0 and len(alerts) == 1
+
+
+# -- the state file says which account it belongs to -------------------------------------------------------------------------
+def named(broker, path, legs, **kw):
+    return PairBot(broker, legs, "1d", stake=1000.0, window=20, dry_run=False, poll_seconds=0, fill_timeout=0, state_path=path, **kw)
+
+
+def test_files_of_any_name_know_their_account(tmp_path, broker, signal):
+    signal["side"] = 1.0
+    named(broker, tmp_path / "1.json", LEGS).step()
+    assert saved(tmp_path / "1.json")["account"] == "fake-futures"
+    with pytest.raises(PairStateError, match="already uses AAA/USDT:USDT"):
+        named(broker, tmp_path / "2.json", OTHER)
+    assert named(broker, tmp_path / "3.json", OTHER, account="fake-futures-testnet").side == 0
+
+
+@pytest.mark.parametrize("account, sandbox, clash", [("fake", False, True), ("fake", True, False), ("fake2", False, False)])
+def test_an_older_file_without_an_account_is_known_by_its_name(broker, signal, account, sandbox, clash):
+    signal["side"] = 1.0
+    one = shared(broker, LEGS)
+    one.step()
+    old = {k: v for k, v in saved(one.state_path).items() if k != "account"}
+    one.state_path.write_text(json.dumps(old))
+    if clash:
+        with pytest.raises(PairStateError, match="already uses"):
+            shared(broker, OTHER, account, sandbox)
+    else:
+        assert shared(broker, OTHER, account, sandbox).side == 0
+    again = shared(broker, LEGS)
+    assert again.side == 1
+    again._save()
+    assert saved(one.state_path)["account"] == "fake"

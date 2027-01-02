@@ -113,7 +113,18 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
     from tradebot.config import os_config_dir
 
     folder = os.environ.get("TRADEBOT_PAIR_STATE_DIR")
-    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") / f"{_safe(broker)}{'-testnet' if sandbox else ''}_{_legs_name(legs)}"
+    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") / f"{pair_account(broker, sandbox)}_{_legs_name(legs)}"
+
+
+def pair_account(broker: str, sandbox: bool = False) -> str:
+    """The account a pair is traded on, as its state file and the file's name hold it."""
+    return f"{_safe(broker)}{'-testnet' if sandbox else ''}"
+
+
+def _account_of(path: Path, legs, saved: dict | None = None) -> str:
+    """The account of a state file: what it says itself, else (older versions) what its name says; "" when unknown."""
+    name = "_" + _legs_name(legs)
+    return (saved or {}).get("account") or (path.name.removesuffix(name) if path.name.endswith(name) else "")
 
 
 def _safe(s: str) -> str:
@@ -254,6 +265,7 @@ class PairBot:
     #: open only when the gap's chance to close before the stop within ``horizon`` candles is this high (#223); 0 = off
     min_probability: float = 0.0
     horizon: float = 30
+    account: str = ""  #: :func:`pair_account`; default: from the name of the state file, else the broker without testnet
 
     def __post_init__(self):
         self.stake = check_stake(self.stake)
@@ -268,6 +280,7 @@ class PairBot:
             if self.dry_run:
                 raise ValueError("the pair state is only kept for live trading")
             self.state_path = Path(self.state_path)
+            self.account = self.account or _account_of(self.state_path, self.legs) or pair_account(self.broker.name)
             self.lock = PairLock(self.state_path, self.legs)  # before the state is read, until the process ends
             try:
                 check_swapped(self.state_path, self.legs)
@@ -311,7 +324,7 @@ class PairBot:
                      "long" if self.side > 0 else "short", *self.amounts, self.state_path)
 
     def state(self, pending: dict | None = None) -> dict:
-        return {"version": STATE_VERSION, "unit": "coins", "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
+        return {"version": STATE_VERSION, "unit": "coins", "account": self.account, "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
                 "closing": self.closing, "intent": self.intent, "opened": self.opened, "updated": _now(), "pending": pending}
 
     def _save(self, pending: dict | None = None) -> None:
@@ -340,20 +353,19 @@ class PairBot:
 
     def _sharing(self, leg: str) -> list[tuple[Path, dict]]:
         """The other saved pairs of this account (broker, testnet or not) that hold, or may hold, the contract ``leg``."""
-        name = _legs_name(self.legs)
-        if self.state_path is None or ":" not in leg or not self.state_path.name.endswith("_" + name):
-            return []  # coins add up, and a file of another name doesn't say which account it belongs to
-        account, found = self.state_path.name.removesuffix(name), []
+        if self.state_path is None or ":" not in leg:  # coins add up
+            return []
+        found = []
         for path in sorted(self.state_path.parent.glob("*.json")):
-            if path == self.state_path or not path.name.startswith(account):
+            if path == self.state_path:
                 continue
             try:
                 s = read_pair_state(path)
             except PairStateError as exc:
-                if _safe(leg) in path.name:
+                if _safe(leg) in path.name and path.name.startswith(self.account + "_"):
                     raise CloseRefused(f"another pair may use {leg} as well: {exc}") from exc
                 continue
-            if s and leg in s["legs"] and path.name == account + _legs_name(s["legs"]) and (s["side"] or s.get("pending")):
+            if s and leg in s["legs"] and (s["side"] or s.get("pending")) and _account_of(path, s["legs"], s) == self.account:
                 found.append((path, s))
         return found
 
