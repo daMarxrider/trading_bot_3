@@ -1004,8 +1004,7 @@ class BotManager:
                 if ev is not None:
                     r.events.append(event_dict(ev))
                     out.append(ev)
-                    if self.on_event:
-                        self.on_event(name, ev)
+                    self._show(name, ev)
             finally:
                 with self._lock:
                     r.stepping = False
@@ -1014,6 +1013,13 @@ class BotManager:
                     elif ev is not None or r.ordered:
                         self._write_state(r)
         return out
+
+    def _show(self, name: str, ev: BotEvent) -> None:
+        if self.on_event:
+            try:
+                self.on_event(name, ev)
+            except Exception:  # a closed terminal, for example: the other bots go on (#501)
+                log.exception("an event of bot %s couldn't be shown", name)
 
     def _step(self, r: _Runner) -> BotEvent | None:
         with self._lock:
@@ -1042,8 +1048,7 @@ class BotManager:
                 return None  # tried again, and nothing changed
             r.events.append(event_dict(ev))
             notify.bot_event(ev)
-            if self.on_event:
-                self.on_event(name, ev)
+            self._show(name, ev)
             return ev
         finally:
             with self._lock:

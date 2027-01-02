@@ -418,7 +418,10 @@ class TradingBot:
                  event.price, event.amount, " (dry run)" if self.dry_run else "",
                  f" [{event.note}]" if event.note else "")
         if self.on_event:
-            self.on_event(event)
+            try:
+                self.on_event(event)
+            except Exception:  # showing it must not undo what was done (#501)
+                log.exception("the event of %s couldn't be shown", self.symbol)
         return event
 
     def on_price(self, price: float, low: float | None = None, high: float | None = None) -> BotEvent | None:
