@@ -60,6 +60,7 @@ jobs:
           find "$GITHUB_WORKSPACE/dist" -name THIRD_PARTY_NOTICES.txt | grep .  # licences of the bundled libraries (#58)
           find "$GITHUB_WORKSPACE/dist" -name LICENSE | grep -E '/(_internal|Resources)/LICENSE$'  # tradebot's own GPL text
           if find "$GITHUB_WORKSPACE/dist" -iname 'pytr*' | grep .; then exit 1; fi  # integrated third-party tools are never bundled
+          ./tradebot worker-check | grep -qxF "worker ok"  # the binary can start itself for a long calculation (#352)
           ./tradebot --version | grep -q "not affiliated"
           version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/src/tradebot/__init__.py")
           ./tradebot --version | grep -qxF "tradebot $version"

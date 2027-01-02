@@ -39,6 +39,7 @@ those candles (``sma(50, tf=1d)``), each candle seeing the last closed higher ca
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Callable
@@ -112,6 +113,47 @@ COMPARISONS = {"gt", "lt", "crosses_above", "crosses_below"}
 LEVEL_COMPARISONS = {"above", "below", "crosses_above_level", "crosses_below_level"}
 
 
+# named functions, no lambdas: a result travels between processes (tradebot.worker), and a lambda can't
+def _held(t, n):
+    return t.bars >= n
+
+
+def _stop(t, fraction):
+    return t.stop(fraction)
+
+
+def _target(t, fraction):
+    return t.target(fraction)
+
+
+def _trail(t, fraction):
+    return t.trail(fraction)
+
+
+def _mid(a, b):
+    return (a + b) / 2
+
+
+def _gap(a, b):
+    return a / b - 1
+
+
+def _offset(price, dist, k):
+    return price + k * dist
+
+
+def _volume_gap(a, b):
+    return rt.div(a, b) - 1
+
+
+def _times(a, b):
+    return rt.finite(a * b)
+
+
+def _percent(x):
+    return 100 * x
+
+
 def _generic(unit: str, level: Param | None, scratch: bool = False) -> list[Primitive]:
     """Transforms and comparisons every numeric unit gets (``scratch``: plus Wilder's smoothing)."""
     u = unit
@@ -129,8 +171,8 @@ def _generic(unit: str, level: Param | None, scratch: bool = False) -> list[Prim
         Primitive(f"min:{u}", u, (u, u), ops.minimum, "min({0}, {1})", "ops.minimum({0}, {1})", weight=0.15),
         Primitive(f"if_else:{u}", u, (BOOL, u, u), ops.where, "if_else({0}, {1}, {2})", "ops.where({0}, {1}, {2})",
                   weight=0.1),
-        Primitive(f"gt:{u}", BOOL, (u, u), lambda a, b: a > b, "{0} > {1}", "({0} > {1})", prec=4),
-        Primitive(f"lt:{u}", BOOL, (u, u), lambda a, b: a < b, "{0} < {1}", "({0} < {1})", prec=4),
+        Primitive(f"gt:{u}", BOOL, (u, u), operator.gt, "{0} > {1}", "({0} > {1})", prec=4),
+        Primitive(f"lt:{u}", BOOL, (u, u), operator.lt, "{0} < {1}", "({0} < {1})", prec=4),
         Primitive(f"crosses_above:{u}", BOOL, (u, u), ops.cross_above, "crosses_above({0}, {1})",
                   "ops.cross_above({0}, {1})"),
         Primitive(f"crosses_below:{u}", BOOL, (u, u), ops.cross_below, "crosses_below({0}, {1})",
@@ -138,8 +180,8 @@ def _generic(unit: str, level: Param | None, scratch: bool = False) -> list[Prim
     ]
     if level is not None:
         out += [
-            Primitive(f"above:{u}", BOOL, (u, level), lambda a, c: a > c, "{0} > {1}", "({0} > {1})", prec=4),
-            Primitive(f"below:{u}", BOOL, (u, level), lambda a, c: a < c, "{0} < {1}", "({0} < {1})", prec=4),
+            Primitive(f"above:{u}", BOOL, (u, level), operator.gt, "{0} > {1}", "({0} > {1})", prec=4),
+            Primitive(f"below:{u}", BOOL, (u, level), operator.lt, "{0} < {1}", "({0} < {1})", prec=4),
             Primitive(f"crosses_above_level:{u}", BOOL, (u, level), rt.cross_above_level, "crosses_above({0}, {1})",
                       "rt.cross_above_level({0}, {1})"),
             Primitive(f"crosses_below_level:{u}", BOOL, (u, level), rt.cross_below_level, "crosses_below({0}, {1})",
@@ -149,7 +191,7 @@ def _generic(unit: str, level: Param | None, scratch: bool = False) -> list[Prim
 
 
 def _field(name: str, unit: str = PRICE) -> Primitive:
-    return Primitive(name, unit, (), lambda o, _f=name: getattr(o, _f), name, f"o.{name}", kind="data")
+    return Primitive(name, unit, (), operator.attrgetter(name), name, f"o.{name}", kind="data")
 
 
 #: the candle leaves: the four prices and the volume (#116)
@@ -175,36 +217,36 @@ def _core(units: set[str]) -> list[Primitive]:
     out += [
         Primitive("always", BOOL, (), rt.always, "always", "rt.always(o)", kind="data", weight=0.0),
         Primitive("never", BOOL, (), rt.never, "never", "rt.never(o)", kind="data", weight=0.0),
-        Primitive("and", BOOL, (BOOL, BOOL), lambda a, b: a & b, "{0} and {1}", "({0} & {1})", weight=1.5, prec=2),
-        Primitive("or", BOOL, (BOOL, BOOL), lambda a, b: a | b, "{0} or {1}", "({0} | {1})", weight=1.2, prec=1),
-        Primitive("not", BOOL, (BOOL,), lambda a: ~a, "not {0}", "(~{0})", weight=0.4, prec=3),
+        Primitive("and", BOOL, (BOOL, BOOL), operator.and_, "{0} and {1}", "({0} & {1})", weight=1.5, prec=2),
+        Primitive("or", BOOL, (BOOL, BOOL), operator.or_, "{0} or {1}", "({0} | {1})", weight=1.2, prec=1),
+        Primitive("not", BOOL, (BOOL,), operator.invert, "not {0}", "(~{0})", weight=0.4, prec=3),
         Primitive("if_else:bool", BOOL, (BOOL, BOOL, BOOL), ops.where, "if_else({0}, {1}, {2})",
                   "ops.where({0}, {1}, {2})", weight=0.1),
-        Primitive("held", BOOL, (HOLD,), lambda t, n: t.bars >= n, "bars_in_trade >= {0}", "(t.bars >= {0})",
+        Primitive("held", BOOL, (HOLD,), _held, "bars_in_trade >= {0}", "(t.bars >= {0})",
                   kind="state", weight=0.4, prec=4),
-        Primitive("stop", BOOL, (FRACTION,), lambda t, f: t.stop(f), "stop_loss({0})", "t.stop({0})", kind="state",
+        Primitive("stop", BOOL, (FRACTION,), _stop, "stop_loss({0})", "t.stop({0})", kind="state",
                   weight=0.4),
-        Primitive("target", BOOL, (FRACTION,), lambda t, f: t.target(f), "take_profit({0})", "t.target({0})",
+        Primitive("target", BOOL, (FRACTION,), _target, "take_profit({0})", "t.target({0})",
                   kind="state", weight=0.3),
-        Primitive("trail", BOOL, (FRACTION,), lambda t, f: t.trail(f), "trailing_stop({0})", "t.trail({0})",
+        Primitive("trail", BOOL, (FRACTION,), _trail, "trailing_stop({0})", "t.trail({0})",
                   kind="state", weight=0.4),
-        Primitive("mid:price", PRICE, (PRICE, PRICE), lambda a, b: (a + b) / 2, "mid({0}, {1})", "(({0} + {1}) / 2)",
+        Primitive("mid:price", PRICE, (PRICE, PRICE), _mid, "mid({0}, {1})", "(({0} + {1}) / 2)",
                   weight=0.15),
         Primitive("change:ratio", RATIO, (PRICE, WINDOW), rt.change, "change({0}, {1})", "rt.change({0}, {1})"),
-        Primitive("gap:ratio", RATIO, (PRICE, PRICE), lambda a, b: a / b - 1, "gap({0}, {1})", "({0} / {1} - 1)"),
+        Primitive("gap:ratio", RATIO, (PRICE, PRICE), _gap, "gap({0}, {1})", "({0} / {1} - 1)"),
         Primitive("volatility:ratio", RATIO, (WINDOW,), rt.volatility, "volatility({0})", "rt.volatility(o, {0})",
                   kind="data", weight=0.5),
-        Primitive("add:ratio", RATIO, (RATIO, RATIO), lambda a, b: a + b, "{0} + {1}", "({0} + {1})", weight=0.15,
+        Primitive("add:ratio", RATIO, (RATIO, RATIO), operator.add, "{0} + {1}", "({0} + {1})", weight=0.15,
                   prec=5),
-        Primitive("sub:ratio", RATIO, (RATIO, RATIO), lambda a, b: a - b, "{0} - {1}", "({0} - {1})", weight=0.15,
+        Primitive("sub:ratio", RATIO, (RATIO, RATIO), operator.sub, "{0} - {1}", "({0} - {1})", weight=0.15,
                   prec=5),
         Primitive("abs:ratio", RATIO, (RATIO,), ops.abs_, "abs({0})", "ops.abs_({0})", weight=0.15),
     ]
     if DIST in units:
-        out.append(Primitive("offset:price", PRICE, (PRICE, DIST, MULT), lambda p, d, k: p + k * d,
+        out.append(Primitive("offset:price", PRICE, (PRICE, DIST, MULT), _offset,
                              "{0} + {2} * {1}", "({0} + {2} * {1})", weight=0.4, prec=5))
     # volume relative to another volume (e.g. its average): 1.0 = twice as much, like gap() of prices
-    out.append(Primitive("gap:volume", RATIO, (VOLUME, VOLUME), lambda a, b: rt.div(a, b) - 1, "gap({0}, {1})",
+    out.append(Primitive("gap:volume", RATIO, (VOLUME, VOLUME), _volume_gap, "gap({0}, {1})",
                          "(rt.div({0}, {1}) - 1)", weight=0.4))
     return out
 
@@ -248,8 +290,8 @@ def arith_unit(op: str, a: str, b: str) -> str | None:
 def _arithmetic() -> list[Primitive]:
     """Every meaningful ``a op b`` (one order of the commutative ones)."""
     order = [PRICE, DIST, RATIO, VOLUME, MONEY]
-    fns = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b,
-           "mul": lambda a, b: rt.finite(a * b), "div": rt.div_checked}
+    fns = {"add": operator.add, "sub": operator.sub,
+           "mul": _times, "div": rt.div_checked}
     out = []
     for op, sign in ARITH.items():
         for a in order:
@@ -272,7 +314,7 @@ def _scratch_core() -> list[Primitive]:
     out = [core[k] for k in keep]
     out += [
         Primitive("const:ratio", RATIO, (FACTOR,), rt.const, "{0}", "rt.const(o, {0})", kind="data", weight=0.6),
-        Primitive("pct:osc", OSC, (RATIO,), lambda x: 100 * x, "100 * {0}", "(100 * {0})", weight=0.4, prec=6),
+        Primitive("pct:osc", OSC, (RATIO,), _percent, "100 * {0}", "(100 * {0})", weight=0.4, prec=6),
         Primitive("squash:osc", OSC, (RATIO,), rt.squash, "squash({0})", "rt.squash({0})", weight=0.3),
     ]
     out += _arithmetic()

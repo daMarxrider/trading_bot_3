@@ -63,13 +63,10 @@ from tradebot.gui.theme import ThemeManager, plot_background, qcolor
 from tradebot.gui.touch import LongPressTooltips, enable_kinetic_scroll
 from tradebot.gui.views import _explain_choices, _explained_row, _signed_color, _table, _title
 from tradebot.symbols import SymbolSearch
+from tradebot.worker import in_process
 
 PARTS = ("train", "validation", "test")
 LONG = {"vs monthly": "vs monthly investing"}  #: short column headers -> glossary terms
-
-
-class Stopped(Exception):
-    """Raised from the progress callback to end a run early."""
 
 
 def indicator_picker() -> IndicatorChooser:
@@ -428,20 +425,13 @@ class EvolveView(QWidget):
         self.status.emit("auto-configuring …")
 
         def trial(done, total, label):  # worker thread
-            if self._stop:
-                raise Stopped()
             self.auto_step.emit(done, total, label)
-
-        def generation(*_):
-            if self._stop:
-                raise Stopped()
 
         def work():
             frames = self._data()
             data = frames if len(frames) > 1 else next(iter(frames.values()))
-            return auto_configure(data, from_scratch=scratch, objective=objective, level=level, seed=seed,
-                                  on_trial=trial,
-                                  progress=generation, **fixed)
+            return in_process(auto_configure, data, from_scratch=scratch, objective=objective, level=level, seed=seed, **fixed,
+                              calls={"on_trial": trial}, stopped=lambda: self._stop)
 
         run_async(work, self._auto_done, self._auto_fail)
 
@@ -579,14 +569,13 @@ class EvolveView(QWidget):
             self._phase = {"name": label, "offset": runs * gens, "runs": runs + 1}
 
         def report(gen, best, _program):
-            if self._stop:
-                raise Stopped()
             self.generation.emit(self._phase["offset"] + gen, best)
 
         def work():
             frames = self._data()
             data = frames if len(frames) > 1 else next(iter(frames.values()))
-            res = evolve(data, permutations=permutations, folds=folds, progress=report, on_phase=phase, **kwargs)
+            res = in_process(evolve, data, permutations=permutations, folds=folds, **kwargs,
+                             calls={"progress": report, "on_phase": phase}, stopped=lambda: self._stop)
             names = [r.symbol for r in res.symbols] if res.multi else [next(iter(frames))]
             bases = {name: {BUY_HOLD: buy_and_hold(frames[name], kwargs["fee"], slippage=kwargs["slippage"]),
                             MONTHLY: monthly_investing(frames[name], kwargs["fee"], amount=kwargs["dca_amount"],
@@ -599,7 +588,7 @@ class EvolveView(QWidget):
     def stop(self):
         self._stop = True
         self.stop_btn.setEnabled(False)
-        self.status.emit("stopping after this generation …")
+        self.status.emit("stopping …")
 
     def _progress(self, step, best):
         self.progress.setValue(step + 1)

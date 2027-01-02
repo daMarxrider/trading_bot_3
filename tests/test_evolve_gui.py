@@ -3,6 +3,7 @@
 """The Evolve page (#83): settings, a run, the per-part curves, stopping, saving as a plugin."""
 
 import os
+from functools import partial
 
 import pytest
 
@@ -146,6 +147,18 @@ def test_permutations_and_progress(view):
     assert "Shuffled prices" in view.warnings.text() and view.warnings.isVisibleTo(view)
 
 
+def test_the_search_runs_in_another_process(view, monkeypatch):
+    """In a thread of the app, it made the window wait (#352)."""
+    from tradebot.evolve import search
+
+    def here(*_, **__):
+        raise AssertionError("the search ran in the app's process")
+
+    monkeypatch.setattr(search.Evolver, "run", here)  # only in this process
+    view.run()
+    assert view.result is not None and view.result.history
+
+
 def test_stop(view):
     statuses = []
     view.status.connect(statuses.append)
@@ -209,8 +222,7 @@ def test_auto_configure_fills_the_form_and_reports(app, monkeypatch):
 
     monkeypatch.setattr(page, "run_async", sync)
     monkeypatch.setattr("tradebot.evolve.auto_configure",
-                        lambda df, **kw: real(df, candidates=3, rounds=2, population=20, generations=4, permutations=1,
-                                              folds=2, **kw))
+                        partial(real, candidates=3, rounds=2, population=20, generations=4, permutations=1, folds=2))
     view = page.EvolveView(Engine(), ThemeManager(), ["AAA"])
     view.bars.setValue(900)
     view.seed.setValue(1)  # the field's default is a random search, which can keep every candidate out (#215)

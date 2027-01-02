@@ -3186,6 +3186,14 @@ def desktop_uninstall(dev: Dev = False, system: System = False, prefix: Prefix =
     _desktop("uninstall", dev=dev, system=system, prefix=prefix, dry_run=dry_run)
 
 
+@app.command("worker-check", hidden=True)
+def worker_check():
+    """Whether a calculation can run in a process of its own: for the builds' smoke test."""
+    from tradebot.worker import check, in_process
+
+    print("worker ok" if in_process(check, 21) == 42 else "worker failed")
+
+
 if __name__ == "__main__":
     app()
 

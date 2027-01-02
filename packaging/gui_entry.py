@@ -2,6 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 """Entry point for the windowed GUI binary (tradebot-gui.exe on Windows, the tradebot.app launcher on macOS)."""
 
+import multiprocessing
 import os
 import sys
 
@@ -13,4 +14,5 @@ for name in ("stdout", "stderr"):
 from tradebot.gui.app import main  # noqa: E402
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()  # a calculation in its own process starts this binary again (tradebot.worker)
     sys.exit(main())
