@@ -94,6 +94,9 @@ take-profit, as the backtest does, instead of at the close; risk limits are chec
 `--close-on-halt` sells right away. Decisions to enter still happen at the close. See
 [Streaming prices](streaming.md).
 
+With a position, a
+failed step or a refused sale is tried again within seconds ([Bots](bots.md#from-the-terminal)).
+
 ## Paper trading
 
 `--paper` (or `--broker paper`) trades a simulated account: orders fill at the last price of the real data source minus

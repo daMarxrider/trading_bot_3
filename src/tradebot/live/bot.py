@@ -50,6 +50,7 @@ from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, ch
 
 log = logging.getLogger(__name__)
 RETRY_FIRST, RETRY_MAX = 2.0, 60.0  #: seconds between two attempts at an exit that fails: doubling up to the maximum
+STEP_RETRY_FIRST, STEP_RETRY_MAX = 5.0, 300.0  #: the same for a whole step that left a position without its exit (#500)
 
 
 @dataclass
@@ -102,6 +103,8 @@ class TradingBot:
     entered: float = 0.0  #: when the position was bought (epoch seconds); prices from before it don't count against it
     exit_candle: float = 0.0  #: start of the candle a stop, take-profit or halt last sold in: no entry until a later one has closed
     taken: int = 0  #: how many take-profits were sold in that candle
+    unsold: bool = field(default=False, init=False)  #: the last step should have sold (more) and couldn't
+    retry_pause: float = field(default=0.0, init=False, repr=False)  #: seconds until the step is tried again in the same candle; 0: it isn't
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _forming: pd.Timestamp | None = field(default=None, init=False, repr=False)  #: the newest candle heard of
     _before: tuple[float, float] | None = field(default=None, init=False, repr=False)  #: the entry candle's low and high before the entry
@@ -240,7 +243,14 @@ class TradingBot:
         return f"nothing sold: the account has no long position in {self.symbol}"
 
     def _sell(self, event: BotEvent, target: float = 0.0, reason: str = "") -> None:
-        """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position."""
+        """Sell the whole holding (``target`` 0) or scale out to ``target`` of the position; :attr:`unsold` tells whether
+        something of that is still left."""
+        self.unsold = True
+        self._sell_now(event, target, reason)
+        left = self.fraction if self.fraction > 0 else 1.0
+        self.unsold = self.holding > 0 and left > target + 1e-9 and not self.pending
+
+    def _sell_now(self, event: BotEvent, target: float, reason: str) -> None:
         free = self._sellable() if not self.dry_run else None
         fraction = self.fraction if self.fraction > 0 else 1.0
         event.action = "sell"
@@ -319,8 +329,16 @@ class TradingBot:
             if event.action == "sell" and not event.note.startswith(reason):
                 event.note = f"{reason}; {event.note}"
 
+    def next_step(self, due: float, now: float, failed: bool) -> float:
+        """When (epoch seconds) to step again after a step: at ``due``, just after the next candle closes. With a position
+        whose step failed or couldn't sell, after a short pause that grows (#500)."""
+        pause = min(2 * self.retry_pause, STEP_RETRY_MAX) if self.retry_pause else STEP_RETRY_FIRST
+        repeat = self.holding > 0 and not self.pending and not self.stopped and (failed or self.unsold)
+        self.retry_pause = pause if repeat and now + pause < due else 0.0
+        return now + pause if self.retry_pause else due
+
     def step(self) -> BotEvent:
-        self.ordering = False
+        self.ordering = self.unsold = False
         df = self.closed_candles()
         size = 1.0
         if hasattr(self.algorithm, "run_sized"):  # position sizing (#147): follow the signal, size the entry
@@ -334,54 +352,64 @@ class TradingBot:
         fraction = self.fraction if self.fraction > 0 else 1.0
         halted = self.guard.check(self.holding * (price - self.entry_price) if self.holding > 0 else 0.0) \
             if self.guard else None
-        if self.pending:
-            event.note = f"halted: {self.pending}; check the account"
-        elif halted:
-            event.note = f"halted: {halted.message}"
-            if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
-                self._get_out(event, closed)
-            elif halted.allows_exits:
-                self._exit_while_halted(event, target)
-        elif self.account is not None and (shared := self.account.check(self)):
-            event.note = f"halted: {shared}"
-            # only the daily loss is a lasting halt (``halted``); bad price data never sells, but that of another bot
-            # doesn't keep this one in its position either
-            lasting = getattr(self.account, "halted", shared) == shared
-            if lasting and getattr(self.account, "close_on_halt", False) and self.holding > 0:
-                self._get_out(event, closed)
-            elif lasting or math.isfinite(price):
-                self._exit_while_halted(event, target)
-        elif target > 0.5 and self.holding <= 0 and closed <= self.exit_candle:
-            event.note = "no entry yet after the last stop, take-profit or halt: another candle has to close first"
-        elif target > 0.5 and self.holding <= 0:
-            event.action, event.amount = "buy", self.stake * size / price
-            if size < 1:
-                event.note = f"sized to {size:.0%} of the stake"
-            if self.guard:
-                market = self.broker.get_ticker(self.symbol).last if self.risk.price_band else None
-                veto = self.guard.check_entry(event.amount, price, self.holding, market)
-                if veto:
-                    event.action, event.amount, event.note = "hold", 0.0, f"rejected: {veto.message}"
-            if event.action == "buy" and self.account is not None:
-                veto = self.account.check_entry(self, event.amount * price)
-                if veto:
-                    event.action, event.amount, event.note = "hold", 0.0, f"rejected: {veto}"
-            self.entered, self._before = time.time(), None  # saved with the order, and set again once it has filled
-            if event.action == "buy" and self._order(event, Side.BUY):
-                self.entered = time.time()
-                self.holding, self.fraction = event.amount, target
-                self.entry_price = (event.order.price if event.order else None) or price
-        elif self.holding > 0 and target < fraction - 1e-9:
-            self._sell(event, target)
-        if self.stream is not None:
-            self.levels = exit_levels(self.algorithm, df) if self.holding > 0 else None
-            if closed >= self.exit_candle:
-                self.taken = 0
-            elif self.levels and self.taken:  # a restart in the same candle: these were sold already, lowest first
-                self.levels["take_profits"] = self.levels["take_profits"][self.taken:]
-        self._levels_for = df.index[-1] + to_timedelta(self.timeframe)
-        self._forming = max(self._forming or self._levels_for, self._levels_for)
+        try:
+            if self.pending:
+                event.note = f"halted: {self.pending}; check the account"
+            elif halted:
+                event.note = f"halted: {halted.message}"
+                if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
+                    self._get_out(event, closed)
+                elif halted.allows_exits:
+                    self._exit_while_halted(event, target)
+            elif self.account is not None and (shared := self.account.check(self)):
+                event.note = f"halted: {shared}"
+                # only the daily loss is a lasting halt (``halted``); bad price data never sells, but that of another bot
+                # doesn't keep this one in its position either
+                lasting = getattr(self.account, "halted", shared) == shared
+                if lasting and getattr(self.account, "close_on_halt", False) and self.holding > 0:
+                    self._get_out(event, closed)
+                elif lasting or math.isfinite(price):
+                    self._exit_while_halted(event, target)
+            elif target > 0.5 and self.holding <= 0 and self.retry_pause:  # sold or closed since the step that failed
+                event.note = "no entry this late after the close"
+            elif target > 0.5 and self.holding <= 0 and closed <= self.exit_candle:
+                event.note = "no entry yet after the last stop, take-profit or halt: another candle has to close first"
+            elif target > 0.5 and self.holding <= 0:
+                event.action, event.amount = "buy", self.stake * size / price
+                if size < 1:
+                    event.note = f"sized to {size:.0%} of the stake"
+                if self.guard:
+                    market = self.broker.get_ticker(self.symbol).last if self.risk.price_band else None
+                    veto = self.guard.check_entry(event.amount, price, self.holding, market)
+                    if veto:
+                        event.action, event.amount, event.note = "hold", 0.0, f"rejected: {veto.message}"
+                if event.action == "buy" and self.account is not None:
+                    veto = self.account.check_entry(self, event.amount * price)
+                    if veto:
+                        event.action, event.amount, event.note = "hold", 0.0, f"rejected: {veto}"
+                self.entered, self._before = time.time(), None  # saved with the order, and set again once it has filled
+                if event.action == "buy" and self._order(event, Side.BUY):
+                    self.entered = time.time()
+                    self.holding, self.fraction = event.amount, target
+                    self.entry_price = (event.order.price if event.order else None) or price
+            elif self.holding > 0 and target < fraction - 1e-9:
+                self._sell(event, target)
+        finally:  # also when the exchange refused the order: the position needs its exits inside the candle
+            if self.stream is not None:
+                known, self.levels = self.levels, exit_levels(self.algorithm, df) if self.holding > 0 else None
+                if closed >= self.exit_candle:
+                    self.taken = 0
+                elif self.levels and self.taken:  # a restart in the same candle: these were sold already, lowest first
+                    self.levels["take_profits"] = self.levels["take_profits"][self.taken:]
+                if self.levels is None and self.holding > 0 and self.unsold:  # the strategy is out, the coins are not
+                    self.levels = known
+            self._levels_for = df.index[-1] + to_timedelta(self.timeframe)
+            self._forming = max(self._forming or self._levels_for, self._levels_for)
         return self._finish(event)
+
+    @property
+    def after_failure(self) -> str:
+        return "retrying next candle" if self.holding <= 0 else "it holds a position, so it tries again within seconds"
 
     def _finish(self, event: BotEvent) -> BotEvent:
         self.events.append(event)
@@ -520,15 +548,18 @@ class TradingBot:
         n = 0
         try:
             while max_steps is None or n < max_steps:
+                again, failed, due = self.retry_pause > 0, False, candle_close(time.time(), self.timeframe) + 2
                 try:
                     notify.bot_event(self.step())
                 except Exception:
-                    log.exception("bot step failed for %s; retrying next candle", self.symbol)
-                    notify.notify("error", f"Bot step failed: {self.symbol}", "See the log; retrying next candle.")
+                    failed = True
+                    log.exception("bot step failed for %s; %s", self.symbol, self.after_failure)
+                    if not again:  # the tries in between are not news
+                        notify.notify("error", f"Bot step failed: {self.symbol}", f"See the log; {self.after_failure}.")
                 n += 1
                 if max_steps is not None and n >= max_steps:
                     break
-                self._wait(candle_close(time.time(), self.timeframe) + 2, ticks)  # wake just after the next candle closes
+                self._wait(self.next_step(due, time.time(), failed), ticks)  # wake just after the next candle closes
         finally:
             if ticks is not None:
                 self.stream.off_tick(ticks.put)

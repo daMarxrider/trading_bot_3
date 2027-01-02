@@ -1022,16 +1022,24 @@ class BotManager:
                 return None
             r.stepping = True
         try:
-            r.next_due = candle_close(self.clock(), r.started.timeframe) + 2  # just after the next candle closes
+            again = bot.retry_pause > 0
+            due = r.next_due = candle_close(self.clock(), r.started.timeframe) + 2  # just after the next candle closes
             try:
                 ev = bot.step()
                 r.error = ""
             except Exception as exc:
-                log.exception("bot %s step failed; retrying next candle", name)
-                r.error = in_words(exc)  # saved and shown; the log has the whole text
-                notify.notify("error", f"Bot step failed: {name}", "See the log; retrying next candle.")
+                log.exception("bot %s step failed; %s", name, bot.after_failure)
+                new = in_words(exc)  # saved and shown; the log has the whole text
+                if not again or new != r.error:  # the tries in between are not news
+                    notify.notify("error", f"Bot step failed: {name}", f"See the log; {bot.after_failure}.")
+                r.error = new
+                r.next_due = bot.next_step(due, self.clock(), failed=True)
                 return None
+            r.next_due = bot.next_step(due, self.clock(), failed=False)
             del bot.events[:-EVENTS_KEPT]  # the runner keeps the history
+            last = r.events[-1] if r.events else {}
+            if again and ev.action == "hold" and (last.get("action"), last.get("note")) == ("hold", ev.note):
+                return None  # tried again, and nothing changed
             r.events.append(event_dict(ev))
             notify.bot_event(ev)
             if self.on_event:
