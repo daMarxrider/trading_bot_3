@@ -151,6 +151,8 @@ class CcxtBroker(BaseBroker):
         status = _STATUS.get(raw.get("status"), OrderStatus.OPEN)
         if status is OrderStatus.CANCELED and raw.get("filled") is None:
             status = OrderStatus.OPEN  # over, but not how much of it filled: look it up again, never take it for nothing
+        if status is OrderStatus.CLOSED and raw.get("filled") is not None and float(raw["filled"]) <= 0:
+            status = OrderStatus.OPEN  # filled, and nothing of it: one of the two is wrong, so look again (#498)
         return Order(
             id=str(raw["id"]),
             symbol=raw.get("symbol") or symbol,

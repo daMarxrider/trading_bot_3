@@ -359,3 +359,56 @@ def test_restarting_keeps_the_bots_own_loss_of_the_day_but_not_yesterdays(tmp_pa
     (tmp_path / "state" / "x.json").write_text(json.dumps({**state, "day": "2020-01-01"}))
     _, ev = run(65.0)
     assert not ev.note.startswith("halted"), "a new day, a new allowance"
+
+
+# -- what an incomplete answer about a sale means (#498) ------------------------------------------------------------------
+class Lookup:
+    """ccxt's client: looking an order up gives ``answers`` in turn, the last one for good."""
+
+    has = {"fetchOrder": True}
+
+    def __init__(self, *answers):
+        self.answers, self.lookups, self.cancels = list(answers), 0, 0
+
+    def load_markets(self):
+        pass
+
+    def market(self, symbol):
+        return {}
+
+    def cancel_order(self, *a):
+        self.cancels += 1
+
+    def fetch_order(self, *a):
+        self.lookups += 1
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return {"id": "7", "side": "sell", **answer}
+
+
+def ended(client, poll=0):
+    """How an order for 1 ETH ended that is still open when the time for it is up."""
+    return settle(BinanceBroker(exchange=client), Order("7", "ETH/USDT", Side.SELL, OrderType.MARKET, 1.0), 1.0, 0, poll)
+
+
+def test_a_part_that_filled_never_passes_for_the_whole_order():
+    order, filled = ended(Lookup({"status": "canceled", "filled": 0.4, "amount": None}))
+    assert (order.amount, filled) == (1.0, 0.4)
+
+
+def test_closed_without_a_word_on_the_filling_is_all_but_closed_with_nothing_is_unknown():
+    assert ended(Lookup({"status": "closed", "filled": None, "amount": 1.0}))[1] == 1.0
+    with pytest.raises(OrderUnknown):
+        ended(Lookup({"status": "closed", "filled": 0.0, "amount": 1.0}))
+
+
+def test_the_bot_keeps_the_rest_of_a_sale_that_named_no_amount(tmp_path, algos):  # noqa: F811
+    broker = Exchange()
+    m, bot = desk(tmp_path, broker)
+    step(m, algos, 1.0)
+    broker.answers = [(OrderStatus.CANCELED, 0.4, 100.0)]
+    look = broker.get_order
+    broker.get_order = lambda *a: (o := look(*a), setattr(o, "amount", 0.0))[0]
+    step(m, algos, 0.0)
+    assert bot.holding == pytest.approx(0.6) and not bot.pending

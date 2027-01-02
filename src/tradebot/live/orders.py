@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from dataclasses import replace
 
 from tradebot.brokers.base import BaseBroker, OrderNotSent, ReadOnlyBrokerError
 from tradebot.core.models import Order, OrderStatus
@@ -79,8 +80,10 @@ def ambiguous(exc: BaseException) -> bool:
 def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 30.0, poll: float = 1.0
            ) -> tuple[Order, float]:
     """``(the order as it ended, how much of it filled)``: waits for an open order, and cancels the rest after
-    ``timeout`` seconds. A lookup that fails for a moment is asked again until then. Raises :class:`OrderUnknown`."""
-    o = order
+    ``timeout`` seconds. A lookup that fails for a moment is asked again until then. The order it returns has the amount
+    that was sent: a lookup may leave it out, and a part of it would pass for the whole (#498). Raises
+    :class:`OrderUnknown`."""
+    o, asked = order, order.amount or requested
     deadline = time.monotonic() + timeout
     while o.status is OrderStatus.OPEN:
         if time.monotonic() >= deadline:
@@ -105,6 +108,7 @@ def settle(broker: BaseBroker, order: Order, requested: float, timeout: float = 
         if got is None:
             raise OrderUnknown(f"order {o.id} ({o.symbol}) is open and the broker can't look it up")
         o = got
+    o = replace(o, amount=asked)
     if o.status in (OrderStatus.CLOSED, OrderStatus.PENDING_MANUAL):
-        return o, o.filled if o.filled > 0 else (o.amount or requested)
+        return o, o.filled if o.filled > 0 else asked  # 0: not said (a broker that says 0 leaves it open)
     return o, o.filled  # cancelled (or the rest cancelled): what filled
