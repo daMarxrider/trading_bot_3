@@ -989,7 +989,10 @@ class BotManager:
     def _handle_ticks(self, r: _Runner) -> list[BotEvent]:
         """Act on the prices that came in since the last tick; a sale is saved like a step's."""
         out = []
-        for tick in _condense(r.ticks, r.bot.precedes_entry) if r.ticks is not None else []:
+        bot, ticks = r.bot, r.ticks  # the app may stop the bot in its own thread at any moment
+        if bot is None:
+            return out
+        for tick in _condense(ticks, bot.precedes_entry):
             with self._lock:
                 bot, name = r.bot, r.started.name
                 if bot is None or bot.stopped:
