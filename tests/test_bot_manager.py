@@ -51,6 +51,9 @@ class FakeBroker:
         self.orders.append((symbol, side, amount))
         return Order(str(len(self.orders)), symbol, side, type, amount, fill, OrderStatus.CLOSED)
 
+    def reduce_order(self, symbol, side, amount):
+        return self.place_order(symbol, side, amount)
+
     def get_balance(self):
         return {k: Balance(k, v, 0) for k, v in self.held.items()}
 
@@ -175,7 +178,7 @@ def test_shared_daily_loss_halts_every_bot(tmp_path, algos):
         r.next_due = 0
     ev = dict(m.tick())
     assert "halted" in ev["A"].note or "halted" in ev["B"].note
-    assert m.guard.halted and "shared limit 15" in m.guard.halted
+    assert m.guards["dry"].halted and "shared limit 15" in m.guards["dry"].halted
     assert {r.state for r in m.snapshot()} == {"halted"}
     for r in m._runners.values():  # the bot that stepped first sells at its next check
         r.next_due = 0
@@ -265,7 +268,7 @@ def test_a_failing_step_is_kept_as_error(tmp_path, algos):
     m.start("eth")
     assert m.tick() == []
     row = m.snapshot()[0]
-    assert row.state == "error" and "offline" in row.error
+    assert row.state == "error" and row.error == "ConnectionError (details are in the log)"
 
 
 def test_reload_stops_removed_and_changed_bots(tmp_path, algos):
@@ -538,13 +541,13 @@ def test_a_bot_that_joins_does_not_bring_its_older_loss(tmp_path, algos):
     assert d.step("a").action == "buy"
     d.m.start("b")
     assert d.step("b").action == "buy"
-    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None
 
 
 def test_a_position_that_fell_before_today_is_not_todays_loss(tmp_path, algos):
     d = Desk(tmp_path, algos, b={"position": 1, "fraction": 1, "entry": 200, "last": 200, "day": "2026-12-01"})
     d.m.start("b")
-    assert d.step("b").action == "hold" and d.m.guard.halted is None  # 200 -> 100 happened while it was off
+    assert d.step("b").action == "hold" and d.m.guards["dry"].halted is None  # 200 -> 100 happened while it was off
 
 
 def test_what_a_resumed_position_loses_after_its_start_counts(tmp_path, algos):
@@ -553,7 +556,7 @@ def test_what_a_resumed_position_loses_after_its_start_counts(tmp_path, algos):
     d.step("b")  # today starts at 100
     d.broker.price["B/USDT"] = 45.0
     ev = d.step("b")
-    assert (ev.action, ev.note) == ("sell", "halted: all bots lost 55.00 today (shared limit 50)")
+    assert (ev.action, ev.note) == ("sell", "halted: all dry-run bots lost 55.00 today (shared limit 50)")
 
 
 def test_a_loss_below_the_shared_limit_does_not_halt(tmp_path, algos):
@@ -561,7 +564,7 @@ def test_a_loss_below_the_shared_limit_does_not_halt(tmp_path, algos):
     d.m.start("a")
     d.step("a")
     d.broker.price["A/USDT"] = 51.0  # 49 of the allowed 50
-    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None
 
 
 def test_winners_that_leave_do_not_look_like_a_loss(tmp_path, algos):
@@ -571,7 +574,7 @@ def test_winners_that_leave_do_not_look_like_a_loss(tmp_path, algos):
         d.step(n)
     d.m.stop("b")
     d.m.stop("c")
-    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None
 
 
 def test_todays_losses_of_bots_that_left_still_count(tmp_path, algos):
@@ -583,7 +586,7 @@ def test_todays_losses_of_bots_that_left_still_count(tmp_path, algos):
     d.step("b")
     d.m.stop("b")  # 30 lost
     d.step("c")  # 25 more: together above 50
-    assert "all bots lost 55.00 today" in d.m.guard.halted
+    assert "all dry-run bots lost 55.00 today" in d.m.guards["dry"].halted
     assert d.step("a").action == "sell"
 
 
@@ -600,9 +603,9 @@ def test_stopping_and_starting_a_bot_does_not_count_its_loss_twice(tmp_path, alg
     d.m.stop("b")
     d.m.start("b")
     d.step("b")
-    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None
     d.broker.price["B/USDT"] = 49.0
-    assert "all bots lost 51.00 today" in d.step("b").note
+    assert "all dry-run bots lost 51.00 today" in d.step("b").note
 
 
 def test_restarting_the_app_keeps_todays_loss(tmp_path, algos):
@@ -618,7 +621,7 @@ def test_restarting_the_app_keeps_todays_loss(tmp_path, algos):
     d.m.start("a")  # b, 30 down today, stays off
     assert d.step("a").action == "hold"
     d.broker.price["A/USDT"] = 79.0
-    assert "all bots lost 51.00 today" in d.step("a").note
+    assert "all dry-run bots lost 51.00 today" in d.step("a").note
 
 
 def test_a_new_day_forgets_the_losses_of_a_bot_that_left(tmp_path, algos):
@@ -634,7 +637,7 @@ def test_a_new_day_forgets_the_losses_of_a_bot_that_left(tmp_path, algos):
     d.broker.price["A/USDT"] = 85.0
     d.step("a")
     d.broker.price["A/USDT"] = 60.0
-    assert d.step("a").action == "hold" and d.m.guard.halted is None  # 25 today
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None  # 25 today
 
 
 def test_opening_the_app_the_next_day_starts_a_new_allowance(tmp_path, algos):
@@ -650,7 +653,7 @@ def test_opening_the_app_the_next_day_starts_a_new_allowance(tmp_path, algos):
     d.m.start("a")
     d.step("a")
     d.broker.price["A/USDT"] = 80.0  # 20 today
-    assert d.step("a").action == "hold" and d.m.guard.halted is None
+    assert d.step("a").action == "hold" and d.m.guards["dry"].halted is None
 
 
 # -- order safety (#415): a position stays on the account it was bought on --------------------------------------------

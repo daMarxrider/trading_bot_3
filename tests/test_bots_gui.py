@@ -162,6 +162,8 @@ def test_editor_adds_edits_and_deletes(view, tmp_path):
     view.f_name.setText("ada")
     view.f_symbol.setText("X")
     assert not view.save_bot()  # names are unique
+    view.f_name.setText("ADA.")
+    assert not view.save_bot()  # and lead to their own state file (#482)
     view._select("ada")
     view.f_name.setText("ada2")
     view.f_mode.setCurrentIndex(view.f_mode.findData("paper"))
@@ -192,7 +194,7 @@ def test_shared_limits_are_saved(view, tmp_path):
     view.l_close.setChecked(True)
     assert view.save_limits()
     lim = load_bots(tmp_path / "bots.toml").limits
-    assert lim == AccountLimits(300, 0, 40, True) and view.manager.guard.limits == lim
+    assert lim == AccountLimits(300, 0, 40, True) and all(g.limits == lim for g in view.manager.guards.values())
     assert "exposure ≤ 300" in view.kpis["limits"].value.text()
 
 

@@ -482,7 +482,7 @@ Turn the kill switch off. A bot that already halted needs a restart.
 
 ## `tradebot bot pair-run`
 
-Trade the gap of two assets live: long one and short the other (dry run unless --live). The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart; a trade that didn't finish makes the next start refuse until the account has been checked.
+Trade the gap of two assets live: long one and short the other (dry run unless --live). The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart; a trade that didn't finish makes the next start refuse until the account has been checked. A second --live process on the same pair is refused, in either order of the legs.
 
 Arguments: `LEG_A`, `LEG_B`
 
@@ -505,7 +505,7 @@ Arguments: `LEG_A`, `LEG_B`
 
 ## `tradebot bot pair-state`
 
-Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122).
+Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122). Both are refused while a pair bot runs on the pair: stop it first.
 
 Arguments: `LEG_A`, `LEG_B`
 
@@ -650,7 +650,7 @@ Arguments: `NAME`
 
 ## `tradebot bots limits`
 
-Show or set the account limits all bots share. Without options it only shows them.
+Show or set the limits that the bots of one mode share: live, paper and dry-run bots are measured separately. Without options it only shows them.
 
 | Option | Default | Description |
 |---|---|---|
@@ -661,7 +661,7 @@ Show or set the account limits all bots share. Without options it only shows the
 
 ## `tradebot bots run`
 
-Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes. Live bots are skipped unless --live. `bots stop NAME`, the app's Bots page or `bot kill` stop them.
+Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes. Stops, take-profits and risk halts also act in between. Live bots are skipped unless --live. `bots stop NAME`, the app's Bots page or `bot kill` stop them.
 
 Arguments: `NAMES` (optional)
 
@@ -670,6 +670,7 @@ Arguments: `NAMES` (optional)
 | `--live`, `--no-live` |  | Let the bots with mode = live place real orders |
 | `--once`, `--no-once` |  | Evaluate one candle per bot and exit |
 | `--journal`, `--no-journal` | `True` | Store every order in the trade journal |
+| `--stream`, `--no-stream` | `True` | Watch the prices between closes over a websocket (polling as the fallback): intrabar stops, take-profits and risk halts act at once |
 
 ## `tradebot bots stop`
 

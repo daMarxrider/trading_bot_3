@@ -29,6 +29,21 @@ class OrderUnknown(RuntimeError):
     """Nobody can tell how much of an order filled: no guessing with real money."""
 
 
+def in_words(exc: BaseException) -> str:
+    """What failed, fit for notifications and saved files: the kind of error, and its text only where tradebot or Python
+    wrote it. A library's text can hold the whole address of a signed request; it belongs in the local log only."""
+    from tradebot.live.candles import OldCandles
+
+    kind, text = type(exc).__name__, ""
+    if type(exc) in (ValueError, OrderNotSent, ReadOnlyBrokerError, OldCandles, OrderUnknown):
+        text = str(exc)
+    elif isinstance(exc, OSError) and type(exc).__module__ == "builtins":
+        text = exc.strerror or ""  # "No space left on device"
+    if not isinstance(text, str) or re.search(r"://|[?&=@]|www\.", text):  # a ValueError of a library may quote one too
+        text = ""
+    return f"{kind}: {text}" if text else f"{kind} (details are in the log)"
+
+
 def refused(exc: BaseException, broker: BaseBroker | None = None) -> bool:
     """Whether a failure to place an order means for certain that nothing was placed: the exchange said why it
     refused it, or the broker never sends any. Every other failure leaves the outcome open (#464), also one nobody

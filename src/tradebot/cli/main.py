@@ -1552,6 +1552,20 @@ def bot_run(
         console.print("stopped")
 
 
+def _price_stream(spec, broker, name: str = ""):
+    """A bot's price stream that prints what it is doing, None without one; ``name``: whose it is, where several run."""
+    from tradebot.live.manager import price_stream
+
+    what = f"price stream{name}"
+    try:
+        s = price_stream(spec, broker)
+    except Exception as exc:  # the bot runs without it
+        console.print(f"[yellow]no {what}: {escape(str(exc))}; acting at the closes only[/]")
+        return None
+    s.on_state(lambda state, note: console.print(f"[dim]{what}: {state}" + (f" ({escape(note)})" if note else "") + "[/]"))
+    return s
+
+
 def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None:
     """`bot run --live`: a bot set of one, so its position and an order on its way survive a restart (#480)."""
     from tradebot.journal import Journal
@@ -1565,21 +1579,10 @@ def _run_live_bot(spec, broker, once: bool, journal: bool, stream: bool) -> None
                       + (f" order {e.order.id} {e.order.status.value}" if e.order else "")
                       + (f" ({e.note})" if e.note else ""))
 
-    def prices(spec, broker):
-        from tradebot.data.stream import open_stream
-
-        try:
-            s = open_stream(spec.symbol, spec.timeframe, broker=broker)
-        except ValueError as exc:
-            console.print(f"[yellow]no price stream: {exc}; acting at the closes only[/]")
-            return None
-        s.on_state(lambda state, note: console.print(f"[dim]price stream: {state}" + (f" ({note})" if note else "") + "[/]"))
-        return s
-
     m = BotManager(BotSet([spec]), broker_factory=lambda *_: broker, allow_live=True, state_path=folder,
                    journal_factory=Journal if journal else None, on_event=show,
                    on_risk=lambda e: console.print(f"[red]risk guard {e.kind}:[/] {e.message}"),
-                   stream_factory=prices if stream and not once else None,
+                   stream_factory=_price_stream if stream and not once else None,
                    check_command=f"tradebot bot checked {spec.symbol} --broker {spec.broker}"
                                  + (" --sandbox" if spec.sandbox else ""))
     first = not m.state_path(spec.name).exists()
@@ -1742,7 +1745,10 @@ def bots_add(
     bots = _load_bots()
     if not replace and any(b.name == spec.name for b in bots.bots):
         raise typer.BadParameter(f"there already is a bot named {spec.name!r} (--replace overwrites it)")
-    bots.put(spec)
+    try:
+        bots.put(spec)
+    except ValueError as e:
+        raise typer.BadParameter(str(e)) from None
     _save_bots(bots)
 
 
@@ -1789,7 +1795,9 @@ def bots_limits(
     close_on_halt: Annotated[Optional[bool], typer.Option(
         help="Sell the open positions when that daily limit halts the bots")] = None,
 ):
-    """Show or set the account limits all bots share. Without options it only shows them."""
+    """Show or set the limits that the bots of one mode share: live, paper and dry-run bots are measured separately.
+
+    Without options it only shows them."""
     bots = _load_bots()
     changes = {k: v for k, v in (("max_total_exposure", max_total_exposure), ("max_open_positions", max_open_positions),
                                  ("max_daily_loss", max_daily_loss), ("close_on_halt", close_on_halt)) if v is not None}
@@ -1813,8 +1821,11 @@ def bots_run(
     live: Annotated[bool, typer.Option(help="Let the bots with mode = live place real orders")] = False,
     once: Annotated[bool, typer.Option(help="Evaluate one candle per bot and exit")] = False,
     journal: Annotated[bool, typer.Option(help="Store every order in the trade journal")] = True,
+    stream: Annotated[bool, typer.Option(help="Watch the prices between closes over a websocket (polling as the "
+                                              "fallback): intrabar stops, take-profits and risk halts act at once")] = True,
 ):
-    """Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes.
+    """Run the bot set until Ctrl+C: every bot right away, then just after each of its candles closes. Stops,
+    take-profits and risk halts also act in between.
 
     Live bots are skipped unless --live. `bots stop NAME`, the app's Bots page or `bot kill` stop them."""
     from tradebot.journal import Journal
@@ -1836,7 +1847,9 @@ def bots_run(
                       f"price={e.price:.6g} → [bold]{e.action}[/] {e.amount:.6g}"
                       + (" [yellow](dry run)[/]" if e.dry_run else "") + (f" [{e.note}]" if e.note else ""))
 
-    m = BotManager(bots, allow_live=live, journal_factory=Journal if journal else None, on_event=show)
+    m = BotManager(bots, allow_live=live, journal_factory=Journal if journal else None, on_event=show,
+                   stream_factory=(lambda spec, broker: _price_stream(spec, broker, f" {spec.symbol} {spec.timeframe}"))
+                   if stream and not once else None)
     for spec in wanted:
         try:
             m.start(spec.name)
@@ -1849,7 +1862,7 @@ def bots_run(
         raise typer.Exit(1)
     console.print(f"shared limits: {bots.limits.describe()}")
     try:
-        m.run(max_ticks=1 if once else None)
+        m.run(max_ticks=1 if once else None, poll=0.2 if stream else 1.0)
     except KeyboardInterrupt:
         console.print("stopping")
     finally:
@@ -2004,7 +2017,8 @@ def bot_pair_run(
 
     The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it
     can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart;
-    a trade that didn't finish makes the next start refuse until the account has been checked."""
+    a trade that didn't finish makes the next start refuse until the account has been checked. A second --live
+    process on the same pair is refused, in either order of the legs."""
     from tradebot.journal import Journal
     from tradebot.live import PairBot, PairStateError, pair_state_path
 
@@ -2026,7 +2040,7 @@ def bot_pair_run(
                       state_path=pair_state_path(broker, legs, sandbox) if live else None,
                       journal=Journal() if journal else None,
                       on_event=lambda e: console.print(
-                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair} z={e.z:+.2f} β={e.beta:.2f}"
+                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair}" + (f" z={e.z:+.2f} β={e.beta:.2f}" if e.z == e.z else "")
                           + (f" p={e.probability:.0%}" if e.probability == e.probability else "")
                           + f" → [bold]{e.action}[/]"
                           + (f" {e.amount_a:.6g} {legs[0]} / {e.amount_b:.6g} {legs[1]}" if e.action != "hold" else "")
@@ -2053,6 +2067,7 @@ def bot_pair_run(
 
 @bot_app.command("pair-state")
 def bot_pair_state(
+    ctx: typer.Context,
     leg_a: Annotated[str, typer.Argument(help="First leg, as given to pair-run")],
     leg_b: Annotated[str, typer.Argument(help="Second leg")],
     broker: Broker = "binance",
@@ -2061,12 +2076,16 @@ def bot_pair_state(
     forget: Annotated[bool, typer.Option(help="Mark the pair flat (you closed both legs at the broker)")] = False,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Don't ask")] = False,
 ):
-    """Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122)."""
+    """Show what `bot pair-run --live` remembers for a pair; --keep / --forget clear an unfinished trade (#122).
+
+    Both are refused while a pair bot runs on the pair: stop it first."""
     from datetime import datetime, timezone
 
     from tradebot.live.pairs import (
         STATE_VERSION,
         PairStateError,
+        PairLock,
+        check_swapped,
         describe_pending,
         pair_state_path,
         read_pair_state,
@@ -2077,11 +2096,20 @@ def bot_pair_state(
         raise typer.BadParameter("use --keep or --forget, not both")
     where = f"{broker}{' testnet' if sandbox else ''}"
     path = pair_state_path(broker, (leg_a, leg_b), sandbox)
+    if keep or forget:
+        try:  # before the state is read: a running bot would overwrite the change, or trade on what it replaced (#469)
+            lock = PairLock(path, (leg_a, leg_b))
+        except PairStateError as e:
+            console.print(f"[bold red]not changed:[/] {e}")
+            raise typer.Exit(1) from None
+        ctx.call_on_close(lock.release)
     try:
         s = read_pair_state(path)
+        if s is None:  # somebody may look for the pair with its legs the other way round (#496)
+            check_swapped(path, (leg_a, leg_b))
     except PairStateError as e:
         console.print(f"[bold red]{e}[/]")
-        if not forget:
+        if not (forget and path.is_file()):  # --forget repairs an unreadable file, but only the one it was asked for
             raise typer.Exit(1) from None
         s = None
     if s is None and not forget:
