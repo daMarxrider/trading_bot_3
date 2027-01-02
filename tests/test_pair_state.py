@@ -1332,4 +1332,147 @@ def test_an_open_pair_closes_next_to_a_bot_that_came_later(broker, signal, alert
     assert shared(broker, LEGS).reconcile() == [] and pair.step().action == "hold"
     signal["side"] = 0.0
     assert pair.step().action == "close" and pair.side == 0 and alerts == []
-    assert broker.pos[LEGS[0]] == pytest.approx(2.0 if real else 0.0) and broker.reduced == [LEGS[1]]
+    assert broker.pos[LEGS[0]] == pytest.approx(2.0 if real else 0.0) and broker.reduced == ([LEGS[1]] if side < 0 else [LEGS[1], LEGS[0]])
+
+
+# -- a close never opens a position: stale files next to a liquidated leg -----------------------------------------------------
+STOPPED = {"state": "stopped"}
+
+
+def short_pair(broker, signal):
+    signal["side"] = -1.0
+    pair = shared(broker, LEGS)
+    pair.step()
+    broker.orders.clear()
+    return pair
+
+
+def no_order_ever(pair, broker, signal, alerts, before):
+    for side in (-1.0, 0.0, 0.0):
+        signal["side"] = side
+        try:
+            pair.step()
+        except lp.Unsure:
+            assert side == 0
+    assert broker.orders == [] and broker.pos == before and pair.side == -1 and pair.unfinished, "it keeps looking"
+    assert len(alerts) == 1 and "--forget" in alerts[0][1] and "start that bot" in alerts[0][1]
+
+
+@pytest.mark.parametrize("change", [STOPPED, {"heartbeat": 1000.0}], ids=["stopped", "crashed"])
+def test_a_stale_bot_file_next_to_a_liquidated_leg_sends_nothing(broker, signal, alerts, bot_state, change):
+    pair = short_pair(broker, signal)
+    bot_state(holding=pair.amounts[0], **change)
+    broker.pos[LEGS[0]] = 0.0
+    no_order_ever(pair, broker, signal, alerts, dict(broker.pos))
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_running_bot_whose_position_the_account_contradicted_isnt_believed(broker, signal, alerts, bot_state, restart):
+    """It sold by hand: a single-symbol bot doesn't compare its position with the account while it holds."""
+    pair = short_pair(broker, signal)
+    bot_state(holding=pair.amounts[0])
+    assert pair.step().action == "hold" and alerts == []  # the whole short leg is there, so the bot can't hold anything
+    if restart:
+        pair = shared(broker, LEGS)
+    broker.pos[LEGS[0]] = 0.0
+    no_order_ever(pair, broker, signal, alerts, dict(broker.pos))
+
+
+def test_a_leg_that_is_there_is_closed_next_to_a_stale_file(broker, signal, alerts, bot_state):
+    pair = short_pair(broker, signal)
+    bot_state(holding=pair.amounts[0], **STOPPED)
+    reduced, place = [], broker.place_order
+    broker.reduce_order = lambda s, side, amount: (reduced.append(s), place(s, side, amount))[1]
+    signal["side"] = 0.0
+    assert pair.step().action == "close" and reduced == [LEGS[0], LEGS[1]] and alerts == []
+    assert all(v == pytest.approx(0) for v in broker.pos.values())
+
+
+def test_a_stopped_pair_with_a_stale_file_next_to_a_liquidated_leg_sends_nothing(two, broker, signal, alerts):
+    one, other = two
+    one.lock.release()  # its process ended; its long leg was sold by hand, then the short one of the other was liquidated
+    broker.pos[LEGS[0]] = one.amounts[0] - other.amounts[0]
+    signal["side"] = 0.0
+    with pytest.raises(lp.Unsure, match="doesn't run"):
+        other.step()
+    assert broker.orders == [] and other.side == -1 and saved(other.state_path)["intent"]
+    again = shared(broker, LEGS)  # the other process is back: now they really offset each other
+    assert other.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(again.amounts[0])
+
+
+def test_two_pairs_that_share_a_contract_can_start_one_after_the_other(two, broker, signal, alerts):
+    for bot in two:
+        bot.lock.release()
+    first = shared(broker, LEGS)
+    signal["side"] = 1.0
+    first.run(max_steps=1)
+    assert first.side == 1 and broker.orders == [] and len(alerts) == 1 and "doesn't run" in alerts[0][1]
+    second = shared(broker, OTHER)
+    assert second.reconcile() == [] and first.reconcile() == []
+
+
+# -- what lies on the account when a pair is opened ---------------------------------------------------------------------------
+def with_least(broker, least):
+    def check(symbol, amount, price):
+        if amount < least:
+            raise OrderNotSent(f"{symbol}: too small for an order")
+        return amount
+    broker.check_order = check
+
+
+@pytest.mark.parametrize("side", [1.0, -1.0])
+@pytest.mark.parametrize("leg", [0, 1])
+def test_a_small_rest_against_a_new_pair_is_used_up(broker, signal, alerts, side, leg):
+    direction = side if leg == 0 else -side
+    with_least(broker, 0.3)
+    broker.pos[LEGS[leg]] = -0.2 * direction
+    signal["side"] = side
+    pair = shared(broker, LEGS)
+    assert pair.step().action.startswith("open")
+    assert pair.expected() == (pytest.approx(broker.pos[LEGS[0]]), pytest.approx(broker.pos[LEGS[1]]))
+    assert pair.step().action == "hold" and pair.side == side, "not taken for a loss"
+    signal["side"] = 0.0
+    pair.step()
+    assert all(v == pytest.approx(0) for v in broker.pos.values()) and alerts == []
+
+
+def test_a_rest_in_the_direction_of_the_pair_stays(broker, signal, alerts):
+    with_least(broker, 0.3)
+    broker.pos[LEGS[0]] = 0.2
+    signal["side"] = 1.0
+    pair = shared(broker, LEGS)
+    pair.step()
+    signal["side"] = 0.0
+    pair.step()
+    assert broker.pos[LEGS[0]] == pytest.approx(0.2) and alerts == []
+
+
+def test_a_real_position_against_the_pair_stops_the_opening(broker, signal, alerts):
+    with_least(broker, 0.3)
+    broker.pos[LEGS[1]] = 0.5
+    signal["side"] = 1.0
+    pair = shared(broker, LEGS)
+    for _ in range(3):
+        ev = pair.step()
+    assert ev.action == "hold" and "already holds +0.5" in ev.note and broker.orders == [] and len(alerts) == 1
+    assert pair.side == 0 and not pair.state_path.exists()
+
+
+def test_the_undo_leaves_out_the_rest_that_the_purchase_used_up(broker, signal, alerts):
+    with_least(broker, 0.3)
+    broker.pos[LEGS[0]] = -0.2
+    broker.fail[(LEGS[1], "sell")] = ccxt.InsufficientFunds("can't short")
+    signal["side"] = 1.0
+    pair = shared(broker, LEGS)
+    with pytest.raises(ccxt.InsufficientFunds):
+        pair.step()
+    assert broker.pos[LEGS[0]] == pytest.approx(0) and pair.side == 0 and not pair.halted
+
+
+def test_an_account_that_cant_be_read_opens_nothing(broker, signal, alerts):
+    signal["side"] = 1.0
+    pair = shared(broker, LEGS)
+    broker.leg_position = dead
+    with pytest.raises(ccxt.NetworkError):
+        pair.step()
+    assert broker.orders == [] and not pair.state_path.exists()
