@@ -388,6 +388,14 @@ def test_a_stop_request_during_a_price_waits_for_its_end(desk):
     assert json.loads((desk.folder / "a.json").read_text())["state"] == "stopped"
 
 
+def test_a_bot_stopped_by_the_app_just_before_its_prices_are_read(desk):
+    desk.open()
+    runner = desk.m._runners["a"]
+    runner.bot, bot = None, runner.bot  # as in the middle of `_finish_stop`
+    assert desk.m._handle_ticks(runner) == []
+    runner.bot = bot
+
+
 def test_a_sale_refused_again_leaves_no_question_in_the_state(desk):
     desk.open()
     now = [0.0]
