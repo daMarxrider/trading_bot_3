@@ -44,7 +44,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.candles import check_candles, drop_forming
+from tradebot.live.candles import check_candles, closes_at, drop_forming
 from tradebot.live.orders import FEE_TOLERANCE, in_words, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
@@ -100,11 +100,11 @@ class TradingBot:
     poll_seconds: float = 1.0
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
     entered: float = 0.0  #: when the position was bought (epoch seconds); prices from before it don't count against it
-    exit_candle: float = 0.0  #: start of the candle a stop, take-profit or halt last sold in: no entry until a later one has closed
+    exit_candle: float = 0.0  #: end of the candle a stop, take-profit or halt last sold in: no entry until a later one has closed
     taken: int = 0  #: how many take-profits were sold in that candle
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _forming: pd.Timestamp | None = field(default=None, init=False, repr=False)  #: the newest candle heard of
-    _before: tuple[float, float] | None = field(default=None, init=False, repr=False)  #: the entry candle's low and high before the entry
+    _before: tuple[float, float] | None = field(default=None, init=False, repr=False)  #: the entry candle's low and high before the entry; saved, or a restart would take a newer low for an old one
     _retry: dict[str, tuple[float, float]] = field(default_factory=dict, init=False, repr=False)  #: exit that failed -> (not before, pause)
     _told: set[str] = field(default_factory=set, init=False, repr=False)  #: why it failed, as far as the user was told (#477)
 
@@ -298,8 +298,14 @@ class TradingBot:
         except Exception:
             return False
 
+    def _end(self, start: pd.Timestamp) -> float:
+        """When the candle from ``start`` ends. Exits are compared by it: the next candle may have another timeframe, and a
+        stream may date a stock's day from midnight UTC instead of the exchange's."""
+        return closes_at(start, self.timeframe, self.symbol).timestamp()
+
     def _get_out(self, event: BotEvent, candle: float, target: float = 0.0, reason: str = "", taken: int = 0) -> None:
-        """A sale the closed candles don't show: a stop, a take-profit or a halt in ``candle``. That is remembered (and
+        """A sale the closed candles don't show: a stop, a take-profit or a halt in the candle that
+        ends at ``candle``. That is remembered (and
         saved with the order), or the strategy, which still wants in, would buy right back after a restart."""
         before, done = (self.exit_candle, self.taken), False
         self.exit_candle, self.taken = candle, (self.taken if self.exit_candle == candle else 0) + taken
@@ -329,7 +335,7 @@ class TradingBot:
         else:
             target = float(self.algorithm.run(df).iloc[-1])
         price = self.last_price = float(df["close"].iloc[-1])
-        closed = df.index[-1].timestamp()
+        closed = self._end(df.index[-1])
         event = BotEvent(datetime.now(timezone.utc), self.symbol, target, "hold", price, dry_run=self.dry_run)
         fraction = self.fraction if self.fraction > 0 else 1.0
         halted = self.guard.check(self.holding * (price - self.entry_price) if self.holding > 0 else 0.0) \
@@ -443,7 +449,7 @@ class TradingBot:
         """A sale inside the candle. One that fails is told once and tried again after a pause (#477): prices come many
         times a second, and as many refused orders would only get the account blocked."""
         event.target, told = target, len(self._told)
-        candle = self._forming.timestamp() if self._forming is not None else 0.0
+        candle = self._end(self._forming) if self._forming is not None else 0.0
         try:
             self._get_out(event, candle, target, reason, taken)
         except Exception as exc:
