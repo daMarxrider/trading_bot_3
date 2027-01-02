@@ -44,7 +44,7 @@ from tradebot.brokers.base import BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.journal import Journal
-from tradebot.live.candles import check_candles, drop_forming
+from tradebot.live.candles import check_candles, drop_forming, too_old
 from tradebot.live.orders import FEE_TOLERANCE, in_words, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
@@ -510,6 +510,9 @@ class TradingBot:
         low, high = (tick.candle[3], tick.candle[2]) if current else (None, None)  # a later candle: its price only
         if isinstance(start, pd.Timestamp):
             self._forming = start if self._forming is None else max(self._forming, start)
+            if too_old(start, self.symbol, self.timeframe):  # a source stuck in the past: not the price now (#503)
+                log.debug("%s: ignored a price from the candle of %s", self.symbol, start)
+                return None
         old = self.precedes_entry(tick)
         if current and self.entered >= start.timestamp():  # bought in this candle: only a new low or high is news
             seen = self._before

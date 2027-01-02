@@ -166,8 +166,9 @@ def test_a_state_file_of_an_older_version_still_works(desk):
 
 @pytest.mark.parametrize("stop, want", [(3, [1, 1, 1, 0, 1, 1]), (4, [1, 1, 1, 1, 0, 1])])  # on a Friday, on a Monday
 @pytest.mark.parametrize("zone", ["UTC", "America/New_York"])
-def test_live_enters_again_when_the_backtest_does(zone, stop, want):
+def test_live_enters_again_when_the_backtest_does(zone, stop, want, monkeypatch):
     """Flat at the close of the candle with the stop, in again at the close of the next one."""
+    monkeypatch.setattr(live, "too_old", lambda *a: False)  # candles of last summer
     days = pd.DatetimeIndex([pd.Timestamp(d, tz=zone) for d in
                              ("2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10", "2026-07-13", "2026-07-14")])
     df = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 100.0), index=days.tz_convert("UTC"))
@@ -470,3 +471,13 @@ def test_a_rest_lost_to_fees_ends_the_pauses(desk):
     bot._retry, bot._told = {"stop": (1e9, 60.0)}, {"some reason"}
     assert "went into fees" in desk.step(target=0.0).note
     assert bot.holding == 0 and not bot._retry and not bot._told
+
+
+# -- a price from an old candle (#503) -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("symbol, days, counts", [("A/USDT", 0, True), ("A/USDT", -9, False), ("AAPL", -4, True),
+                                                  ("AAPL", -9, False)])
+def test_a_price_from_a_candle_that_is_too_old_is_ignored(symbol, days, counts):
+    bot = TradingBot(FakeBroker(), Scripted(), symbol, "1d", stake=100.0, dry_run=True)
+    bot.holding, bot.levels = 1.0, {"stop": 95.0, "take_profits": []}
+    ev = bot._on_tick(At(94.0, day=days))
+    assert (ev is not None and ev.action == "sell") is counts and (bot.holding == 0) is counts

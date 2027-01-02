@@ -393,3 +393,74 @@ def test_bot_run_cli_attaches_a_stream(tmp_path, monkeypatch):
         ran.clear()
         assert CliRunner().invoke(cli.app, args + extra).exit_code == 0 and ran[0][0] is None
     assert len(opened) == 1
+
+
+# -- a websocket that is connected and sends nothing (#503) -------------------------------------------------------------------
+def moving(step=1.0):
+    """A poll whose price goes up by ``step`` every time; ``calls``: how often it was asked."""
+    def poll():
+        poll.calls += 1
+        p = 100 + poll.calls * step
+        return pd.DataFrame({"open": [100.0], "high": [p], "low": [100.0], "close": [p]},
+                            index=[pd.Timestamp(0, tz="UTC")])
+
+    poll.calls = 0
+    return poll
+
+
+def quiet_stream(sessions, poll, **kw):
+    clients, sessions = [], iter(sessions)
+    kw = {"silence": 0.05, "poll_interval": 0.01, "retry_after": 30, **kw}
+    return MarketStream("BTC/USDT", "1h", lambda: FakeOHLCVClient(next(sessions, []), clients), poll, **kw), clients
+
+
+def test_a_silent_websocket_falls_back_to_polling_and_says_so():
+    s, clients = quiet_stream([], moving())
+    ticks, states = collect(s)
+    with s:
+        assert wait_for(lambda: s.state == "polling") and s.note == "the websocket sends nothing"
+        seen = len(ticks)
+        assert wait_for(lambda: len(ticks) > seen + 3)
+        assert len(clients) == 1 and not clients[0].closed, "it may still speak"
+    assert states == ["connecting", "polling", "stopped"] and ticks[-1].source == "polling" and clients[0].closed
+
+
+def test_a_quiet_market_changes_nothing_and_is_asked_ever_less_often():
+    poll = moving(0.0)
+    s, clients = quiet_stream([[[[0, 1, 1, 1, 1, 1]]]], poll)
+    _, states = collect(s)
+    with s:
+        assert wait_for(lambda: poll.calls >= 3)
+        time.sleep(0.3)
+        assert s.state == "streaming" and len(clients) == 1 and poll.calls <= 6
+    assert states == ["connecting", "streaming", "stopped"]
+
+
+def test_a_silent_websocket_is_opened_anew_without_messages_until_it_speaks():
+    s, clients = quiet_stream([[], [], [[[2 * H, 5, 5, 5, 5, 1]]]], moving(), retry_after=0.1, silence=0.02)
+    _, states = collect(s)
+    with s:
+        assert wait_for(lambda: s.state == "streaming")
+    assert states == ["connecting", "polling", "streaming", "stopped"]
+    assert len(clients) == 3 and all(c.closed for c in clients)
+
+
+def test_prices_of_shares_from_outside_the_trading_hours_are_left_out():
+    from yfinance.pricing_pb2 import PricingData
+
+    class Socket:
+        def __init__(self, *messages):
+            self.messages = list(messages)
+
+        async def recv(self):
+            raw = PricingData(id="X", **self.messages.pop(0)).SerializeToString()
+            return json.dumps({"message": base64.b64encode(raw).decode()})
+
+    def first(quote_type, *hours):
+        client = YahooStreamClient()
+        client._wanted = "X"
+        client._ws = Socket(*({"price": 10.0 + h, "quote_type": quote_type, "market_hours": h} for h in hours))
+        return asyncio.run(client.watch_ticker("X"))["last"]
+
+    assert first(8, 0, 2, 3, 1) == 11.0 and first(20, 2, 1) == 11.0
+    assert first(41, 0) == 10.0, "crypto has no hours"
