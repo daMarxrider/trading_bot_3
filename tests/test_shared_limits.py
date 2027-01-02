@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, load_bots, save_bots
+from tradebot.live.manager import AccountGuard, AccountLimits, BotManager, BotSet, BotSpec, load_bots, save_bots
 
 from .test_bot_manager import DAY, NOON, Account, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -530,3 +530,91 @@ def test_a_bot_with_a_position_starts_although_an_older_result_cant_be_converted
     fund.broker.contract_size = lambda symbol: 1.0  # the exchange answers again
     fund.step("a")
     assert "halted: all live bots lost 13.00" in fund.step("a").note
+
+
+# -- what a review found no test for (#510) ----------------------------------------------------------------------------
+def test_stopping_the_odd_bot_gives_the_others_their_limits_back_at_once(fund):
+    bots = [bot("a"), bot("b", symbol="ETH/BTC", enabled=False)]
+    fund.open(*bots)
+    fund.m.start("a")
+    fund.m.start("b")
+    fund.step("a")
+    fund.m.reload(BotSet(bots, AccountLimits(max_daily_loss=5)))
+    fund.step("a", price=90.0)
+    assert fund.m.guards["live"].halted is None, "mixed"
+    fund.m.stop("b")
+    assert "halted: all live bots lost 10.00" in fund.step("a").note
+
+
+def test_a_limit_switched_on_holds_for_the_next_price(fund):
+    fund.open(bot("a"))
+    fund.m.start("a")
+    fund.step("a")
+    fund.m.reload(BotSet([bot("a")], AccountLimits(max_daily_loss=5)))
+    assert "halted: all live bots lost 10.00" in fund.step("a", price=90.0).note
+
+
+def test_a_check_right_after_a_bot_joined_does_not_add_up_its_currency(fund, monkeypatch):
+    """The scheduler's thread may check at that moment."""
+    fund.save("b", symbol="ETH/BTC", position=1, fraction=1, entry=100, last=100)
+    fund.open(bot("a"), bot("b", symbol="ETH/BTC", enabled=False), max_daily_loss=5)
+    fund.m.start("a")
+    fund.step("a")
+    join = AccountGuard.join
+
+    def join_and_check(self, *args, **kw):
+        join(self, *args, **kw)
+        other = fund.m._runners["a"].bot
+        other.last_price = 90.0
+        assert self.check(other) is None
+
+    monkeypatch.setattr(AccountGuard, "join", join_and_check)
+    fund.m.start("b")
+    assert fund.m.guards["live"].halted is None
+
+
+def test_a_start_that_cant_be_saved_does_not_count_the_loss_twice(fund, monkeypatch):
+    fund.save("a", day_pnl=-30)
+    fund.open(bot("a"), bot("b"), max_daily_loss=50)
+
+    def full(*_a):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as broken:
+        broken.setattr("tradebot.live.state.os.replace", full)
+        with pytest.raises(ValueError, match="state can't be saved"):
+            fund.m.start("a")
+    fund.m.start_all()
+    assert fund.step("b", 0.0).note == "", "30 lost, not 60"
+
+
+def test_what_another_process_lost_meanwhile_counts(fund):
+    fund.open(bot("a"), bot("b"), max_daily_loss=50)
+    fund.save("a", day_pnl=-30)  # after this process looked
+    fund.m.start_all()
+    fund.step("b")
+    assert "halted: all live bots lost 51.00" in fund.step("b", price=79.0).note
+
+
+def test_the_result_of_a_bot_in_another_process_mixes_nothing(fund):
+    fund.save("far", symbol="ETH/BTC", day_pnl=-0.08, state="running", heartbeat=fund.now[0])
+    fund.open(bot("a"), max_daily_loss=50)
+    fund.m.start("a")  # its own process counts it
+    assert fund.m.guards["live"].blocked == ""
+
+
+def test_an_unknown_price_of_another_bot_rejects_the_entry(fund):
+    fund.open(bot("a"), bot("b"), max_total_exposure=1000)
+    fund.m.start_all()
+    fund.step("a")
+    fund.m._runners["a"].bot.last_price = float("nan")
+    assert "above the shared limit 1000" in fund.m.guards["live"].check_entry(fund.m._runners["b"].bot, 50.0)
+
+
+def test_an_older_position_in_contracts_of_unknown_size_rejects_the_entry(fund):
+    fund.save("old", symbol="BTC/USDT:USDT", position=1, last=1, pending="sell 1 BTC/USDT:USDT was sent at noon")
+    state = {k: v for k, v in fund.saved("old").items() if k != "unit"}
+    (fund.folder / "old.json").write_text(json.dumps(state))
+    fund.open(bot("a"), max_total_exposure=1000)
+    fund.m.start("a")
+    assert "nobody knows how much the unchecked order of old is worth" in fund.step("a").note
