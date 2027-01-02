@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs the tests marked `slow` (minutes long) on PRs with the label `slow tests`: when the label is added, and at every
+# push after that. Not a required check, and apart from tests.yml so that a label never restarts that one (#371).
+name: slow tests
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+
+jobs:
+  slow:
+    name: slow (${{ matrix.os }})
+    # another label on a PR that already has this one changes nothing
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'slow tests')
+      && (github.event.action != 'labeled' || github.event.label.name == 'slow tests')
+    concurrency:  # of the job: a skipped one must not cancel the run that is going on
+      group: slow-tests-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --extra gui --python 3.14
+
+      - name: Test
+        # only the files with such a test: importing the GUI tests would need the Qt libraries of tests.yml
+        shell: bash
+        run: uv run pytest -q --slow -m slow $(grep -rlE '^ *@pytest\.mark\.slow' tests)
+        env:
+          QT_QPA_PLATFORM: offscreen
