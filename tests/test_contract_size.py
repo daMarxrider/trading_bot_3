@@ -361,3 +361,27 @@ def test_a_position_without_its_size_is_not_zero():
         BinanceBroker(exchange=ex).leg_position(BTC)
     ex.fetch_positions = lambda s: []  # how exchanges report that nothing is open
     assert BinanceBroker(exchange=ex).leg_position(BTC) == 0.0
+
+
+def test_the_rest_of_a_contract_below_binances_least_value_counts_as_closed(tmp_path, monkeypatch):
+    """With the limits as ccxt reads them from the market (#507)."""
+    sent, told = [], []
+    monkeypatch.setattr(pairs.notify, "notify", lambda kind, title, text: told.append(text))
+
+    class Ex(Plain):
+        has = {"fetchPositions": True}
+
+        def fetch_positions(self, symbols):
+            return [{"symbol": BTC, "contracts": 0.001, "contractSize": 1, "side": "long"}] if symbols == [BTC] else []
+
+        def fetch_ticker(self, symbol):
+            return {"last": 50_000.0}
+
+        def create_order(self, symbol, type, side, amount, price, *extra):
+            sent.append((side, amount, *extra))
+            raise ccxt.InvalidOrder('binance {"code":-4164,"msg":"Order\'s notional must be no smaller than 100"}')
+    ex = Ex(market(BTC, 1.0, limits={"amount": {"min": 0.001}, "cost": {"min": 100.0}}))
+    bot = PairBot(BinanceBroker(exchange=ex), (BTC, DOGE), "1d", dry_run=False, poll_seconds=0, state_path=tmp_path / "p.json")
+    bot.side, bot.amounts, bot.closing = 1.0, (0.001, 0.0), True
+    bot._close(event())
+    assert sent == [("sell", 0.001, {"reduceOnly": True})] and bot.side == 0 and "0.001 BTC/USDT:USDT" in told[0]

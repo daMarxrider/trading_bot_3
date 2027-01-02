@@ -104,6 +104,11 @@ fresh prices. The same goes for an open pair whose account couldn't be read, als
 looks at the account and closes, it never opens. Each kind of failure is notified once per candle, not at every try. When the
 outcome of an order is unknown, nothing is tried again: the bot halts until you have checked. `--once` makes one try only. With the kill switch on it only finishes a close that has already changed a leg.
 
+A rest can be too small for any order of the exchange, for example after a partly filled close. When the exchange refuses the
+order for that reason and its published limits confirm it, the bot sends one `error` notification with the amount, stops
+counting the rest and treats the leg as closed. The rest stays on your account. An order that fails for any other reason is
+still tried again.
+
 **Checking the account.** While a pair is open, a `--live` bot reads both positions at every candle, before it looks at the
 prices, so the check also runs when the data source is down. When a leg is missing, or a contract is smaller than the pair
 bought, it looks a second time a few seconds later, and a third time when everything seems gone. An empty or incomplete

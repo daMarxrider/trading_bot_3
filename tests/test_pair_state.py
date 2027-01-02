@@ -8,7 +8,7 @@ import ccxt
 import pytest
 
 import tradebot.live.pairs as lp
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import BaseBroker, OrderNotSent
 from tradebot.core.models import Balance, Order, OrderStatus, OrderType, Ticker
 from tradebot.live import PairBot, PairStateError
 
@@ -1138,3 +1138,88 @@ def test_a_start_with_an_open_pair_waits_for_the_account(tmp_path, broker, signa
     run_a_day(bot)
     assert clock.naps[:2] == [15, 30] and bot.side == 1 and broker.orders == []
     assert len(alerts) == 1 and "isn't watched" in alerts[0][1]
+
+
+# -- a rest below the least order (#507) -------------------------------------------------------------------------------------
+TOO_SMALL = [ccxt.InvalidOrder("binance Filter failure: NOTIONAL"), ccxt.InvalidOrder('{"code":-4164,"msg":"Order\'s notional must be '
+             'no smaller than 100 (unless you choose reduce only)."}'), OrderNotSent("x: 0.1 is too small for an order"),
+             ccxt.InvalidOrder("amount of X must be greater than minimum amount precision of 0.1")]
+
+
+def with_rest(path, signal, legs, least=1e6):
+    """A close that left a tenth of leg A; from now on an order must be worth ``least``."""
+    if legs is MIXED:
+        bot, broker = spot_pair(path, signal)
+    else:
+        a, b = synthetic_pair(n=120, seed=11)
+        broker = Futures(StubData(a, b))
+        bot = opened(broker, path, signal)
+    broker.fill_ratio[(legs[0], "sell")] = 0.9
+    bot.step()
+    assert bot.closing and bot.amounts[0] > 0 and bot.amounts[1] == 0
+
+    def check(symbol, amount, price):
+        if amount * price < least:
+            raise OrderNotSent(f"{symbol}: {amount} is too small for an order")
+        return amount
+    broker.check_order = check
+    return bot, broker
+
+
+@pytest.mark.parametrize("legs", [LEGS, MIXED], ids=["contracts", "spot"])
+@pytest.mark.parametrize("exc", TOO_SMALL, ids=["filter", "code", "own check", "ccxt"])
+def test_a_rest_below_the_least_order_is_reported_once_and_counts_as_closed(tmp_path, signal, alerts, legs, exc):
+    path = tmp_path / "pair.json"
+    bot, broker = with_rest(path, signal, legs)
+    rest = bot.amounts[0]
+    broker.fail[(legs[0], "sell")] = exc
+    ev = bot.step()
+    assert ev.action == "close" and "too small" in ev.note and bot.side == 0 and not bot.unfinished
+    s = saved(path)
+    assert s["side"] == 0 and not s["closing"] and not s["intent"] and s["pending"] is None
+    assert len(alerts) == 1 and legs[0] in alerts[0][1] and f"{rest:.3g}"[:4] in alerts[0][1]
+    broker.check_order, signal["side"] = BaseBroker.check_order.__get__(broker), 1.0
+    assert bot.step().action == "open long", "it trades again"
+
+
+@pytest.mark.parametrize("exc, least", [
+    (ccxt.InsufficientFunds("below the minimum margin"), 1e9), (ccxt.InvalidOrder("-2022 ReduceOnly Order is rejected."), 1e9),
+    (ccxt.InvalidOrder("market is closed"), 1e9), (ccxt.InvalidOrder("Filter failure: NOTIONAL"), 0.0),
+], ids=["funds", "reduce-only", "closed market", "limits disagree"])
+def test_a_rest_whose_order_failed_for_another_reason_is_still_closed_later(tmp_path, broker, signal, alerts, exc, least):
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS, least)
+    broker.fail[(LEGS[0], "sell")] = exc
+    with pytest.raises(type(exc)):
+        bot.step()
+    assert bot.closing and bot.side == 1 and bot.unfinished
+    bot.step()
+    assert bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0)
+
+
+def test_without_a_price_a_small_rest_is_kept(tmp_path, signal, alerts):
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS)
+    broker.get_ticker = dead
+    broker.fail[(LEGS[0], "sell")] = TOO_SMALL[0]
+    with pytest.raises(ccxt.InvalidOrder):
+        bot.step()
+    assert bot.closing and alerts == []
+
+
+def test_a_small_rest_the_exchange_takes_anyway_is_closed(tmp_path, signal, alerts):
+    """Binance takes reduce-only orders below its least value."""
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS)
+    bot.step()
+    assert bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0) and alerts == []
+
+
+def test_a_first_leg_too_small_does_not_keep_the_other_open(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    bot.amounts = (bot.amounts[0], 0.001)
+    broker.pos[LEGS[1]] = -0.001
+
+    def check(symbol, amount, price):
+        raise OrderNotSent("too small")
+    broker.check_order = check
+    broker.fail[(LEGS[1], "buy")] = TOO_SMALL[0]
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[0]] and bot.side == 0 and len(alerts) == 1

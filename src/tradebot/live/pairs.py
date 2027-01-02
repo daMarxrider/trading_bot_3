@@ -57,6 +57,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -71,7 +72,7 @@ from tradebot import notify
 from tradebot.analysis.pairs import kalman_pair, rolling_pair
 from tradebot.analysis.reversion import check_filter, reversion
 from tradebot.backtest.pairs import next_side
-from tradebot.brokers.base import AccountUnclear, BaseBroker
+from tradebot.brokers.base import AccountUnclear, BaseBroker, OrderNotSent
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close
 from tradebot.journal import Journal
@@ -91,6 +92,10 @@ FULL = 1 - 1e-3  #: a fill this close to the order counts as complete (exchange 
 class PairStateError(RuntimeError):
     """The pair bot can't trust what it holds (state file unreadable, a trade interrupted, broker disagrees):
     it refuses to trade until the account has been checked."""
+
+
+#: an exchange (or ccxt, before sending) saying that an order is too small: Binance's filters and -4164, KuCoin's minimum
+_TOO_SMALL = re.compile(r"notional|lot_size|minimum|too small|smaller than|less than or equal to zero", re.I)
 
 
 class AccountUnread(PairStateError):
@@ -654,6 +659,35 @@ class PairBot:
             return 0.0
         return sent - filled
 
+    def _too_small(self, leg: str, amount: float, exc: Exception) -> bool:
+        """Whether ``exc`` refused the closing order for ``amount`` because the exchange takes no order that small (#507).
+        It has to say so, and its published limits have to agree at the current price: a rest whose order failed for any
+        other reason is still to be closed. The order itself is always tried first, as a reduce-only one may be smaller."""
+        import ccxt
+
+        kinds = (OrderNotSent, ccxt.InvalidOrder, ccxt.BadRequest)  # not InsufficientFunds: "below the minimum margin"
+        if not isinstance(exc, kinds) or not refused(exc, self.broker) or not _TOO_SMALL.search(str(exc)):
+            return False
+        try:
+            self.broker.contract_size(leg)  # so that a refusal below is about the amount
+            price = float(self.broker.get_ticker(leg).last)
+        except Exception as err:
+            log.warning("%s: can't check the least order for %s (%r)", self.name, leg, err)
+            return False
+        if not (math.isfinite(price) and price > 0):
+            return False
+        try:
+            self.broker.check_order(leg, amount, price)
+        except Exception as err:
+            if not (refused(err) and _TOO_SMALL.search(str(err))):
+                return False
+            text = (f"{amount:.8g} {leg} (worth about {amount * price:.4g}) stay on the account: the exchange takes no order that "
+                    "small. The bot no longer counts them and treats this leg as closed.")
+            log.warning("%s: %s", self.name, text)
+            notify.notify("error", f"Pair bot: a rest can't be closed ({self.name})", text)
+            return True
+        return False
+
     def _close(self, event: PairEvent) -> None:
         if not self.intent:  # saved first: whatever fails from here on, the next candle closes, also after a restart
             self.intent = True
@@ -678,6 +712,10 @@ class PairBot:
             except PairStateError:
                 raise
             except Exception as exc:
+                if self._too_small(self.legs[leg], send[leg], exc):
+                    closed, left[leg] = True, 0.0
+                    event.note = f"{send[leg]:.8g} {self.legs[leg]} left: too small for an order"
+                    continue
                 error = exc
                 break  # the other leg stays open as well: still hedged when nothing was closed
             event.orders.append(order)
