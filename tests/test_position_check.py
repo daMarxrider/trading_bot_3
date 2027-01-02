@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 daMarxrider
-"""A live bot compares its saved position with the account at every candle (#511): a loss counts after a third look, is
-told once and saved, and nothing is sent for what isn't there. Offline, with a fake account and a fake clock."""
+"""A live bot compares its saved position with the account at every candle (#511): a loss counts when every look for five
+minutes shows it, is told once and saved, and nothing is sent for what isn't there. Offline, with a fake account and a fake clock."""
 
 import json
 
@@ -51,7 +51,11 @@ class Desk:
         self.m = BotManager(BotSet(list(specs) or [self.spec]), broker_factory=lambda *_: self.broker, allow_live=True,
                             state_path=self.folder, stream_factory=lambda *_: self.stream, clock=lambda: self.now)
         self.algos["x"].next = 1.0
-        return self.m.start_all() if only is None else self.m.start(only)
+        failed = self.m.start_all() if only is None else self.m.start(only)
+        for r in self.m._runners.values():
+            if r.bot:
+                r.bot.clock = lambda: self.now
+        return failed
 
     def open(self, symbol):
         from .test_services import Scripted
@@ -73,8 +77,8 @@ class Desk:
         return self.later(0)
 
     def confirm(self):
-        """The second look, and the third."""
-        return self.later(5) + self.later(10)
+        """All the looks until a loss counts."""
+        return [ev for pause in (5, 10, 20, 40, 80, 160) for ev in self.later(pause)]
 
     def wait(self, times=60):
         for _ in range(times):
@@ -103,11 +107,13 @@ def desk(tmp_path, algos, monkeypatch):  # noqa: F811
 def test_a_loss_is_told_once_and_saved_and_the_position_stays(desk, symbol, left):
     desk.open(symbol).broker.held["ETH"] = left
     assert desk.candle()[0].note == "" and desk.sent == [] and desk.saved()["found"] is None, "one look is not enough"
-    assert desk.later(5) == [] and desk.sent == [] and desk.saved()["found"] is None, "nor are two"
-    ev, = desk.later(10)
+    for pause in (5, 10, 20, 40, 80):
+        assert desk.later(pause) == [] and desk.sent == [] and desk.saved()["found"] is None
+    ev, = desk.later(160)
     assert ev.action == "hold" and ev.note == f"the bot holds 1 ETH, the account had {'only 0.4' if left else 'none'}"
     (kind, title, text), = desk.sent
     assert (kind, title) == ("error", f"Not on the account: {symbol}") and "`tradebot bots checked x --position AMOUNT`" in text
+    assert "at every look for 5 minutes" in text
     assert desk.saved()["found"] == left and desk.saved()["position"] == 1.0 and desk.broker.orders == []
     row, = desk.m.snapshot()
     assert row.state == "error" and "the account had" in row.error
@@ -129,11 +135,56 @@ def test_it_looks_at_the_start_and_before_the_candles(desk):
     assert [title for _, title, _ in desk.sent if "Not on" in title] and desk.bot.found == 0
 
 
-def test_two_wrong_answers_are_no_loss(desk):
-    desk.open(PERP).broker.glitches = [0.0, 0.0]
+@pytest.mark.parametrize("symbol", [COIN, PERP])
+def test_wrong_answers_for_four_minutes_change_nothing(desk, symbol):
+    desk.open(symbol)
+    held, desk.broker.held = desk.broker.held, {"USDT": 5.0}
     desk.candle()
-    desk.wait()
-    assert desk.sent == [] and desk.bot.found is None and desk.broker.looks == 3
+    for _ in range(4 * 60):
+        desk.later(1)
+    desk.stream.send(94.0)
+    desk.later(1)
+    assert desk.bot.holding == 1.0 and desk.broker.orders == [], "nothing there to sell, so it tries again"
+    desk.broker.held = held
+    desk.later(3)
+    desk.stream.send(94.0)
+    assert [ev.action for ev in desk.later(1)] == ["sell"] and desk.broker.sales == [1.0]
+    assert [title for _, title, _ in desk.sent] == [f"Not sold: {symbol}"], "the stop could not sell for a moment"
+
+
+def test_the_signal_is_followed_after_wrong_answers(desk):
+    desk.open(PERP)
+    held, desk.broker.held = desk.broker.held, {}
+    desk.candle(0.0)
+    desk.wait(3)
+    desk.broker.held = held
+    desk.wait(5)
+    assert desk.broker.sales == [1.0] and desk.bot.holding == 0
+
+
+def test_a_small_rest_on_a_contract_survives_a_wrong_answer(desk):
+    """A fee taken in coins can explain a missing rest of a purchase, but not on a contract."""
+    desk.open(PERP)
+    desk.bot.holding, desk.bot.fraction, held, desk.broker.held = 0.01, 0.01, {"ETH": 0.01}, {}
+    desk.candle(0.0)
+    assert desk.bot.holding == 0.01
+    desk.broker.held = held
+    desk.wait(5)
+    assert desk.broker.sales == [0.01]
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_candles_of_a_minute_neither_hurry_nor_start_over(desk, gone):
+    desk.open(PERP).broker.held["ETH"] = 0.0
+    for minute in range(5):
+        desk.candle()
+        for _ in range(3):
+            desk.later(15)
+        assert desk.bot.found is None, f"after {minute} minutes"
+        desk.now += 15
+    desk.broker.held["ETH"] = 0.0 if gone else 1.0
+    desk.candle()
+    assert desk.bot.found == (0.0 if gone else None) and len(desk.sent) == gone
 
 
 def test_a_healthy_bot_looks_once_per_candle(desk):
@@ -150,23 +201,56 @@ def test_tries_for_another_reason_do_not_look_again(desk):
     assert desk.broker.looks == 1 and desk.broker.asked > 5
 
 
-def test_the_looks_have_to_miss_it_in_a_row(desk):
-    desk.open(PERP).broker.glitches = [0.0, 0.0, 1.0, 0.0, 0.0]
-    for _ in range(2):
-        desk.candle()
-        desk.confirm()
-    assert desk.sent == [] and desk.bot.found is None
-
-
-def test_failed_looks_in_between_neither_confirm_nor_reset(desk):
+def test_one_look_that_shows_it_starts_over(desk):
     desk.open(PERP).broker.held["ETH"] = 0.0
     desk.candle()
-    desk.broker.broken = ConnectionError("no route")
-    desk.wait(5)
+    for pause in (5, 10, 20, 40, 80):
+        desk.later(pause)
+    desk.broker.glitches = [1.0]
+    desk.later(160)
+    desk.candle()
+    for pause in (5, 10, 20, 40, 80):
+        desk.later(pause)
     assert desk.sent == [] and desk.bot.found is None
-    desk.broker.broken, desk.broker.looks = None, 0
-    desk.wait(12)
-    assert len(desk.sent) == 1 and desk.bot.found == 0 and desk.broker.looks == 2
+    desk.later(160)
+    assert len(desk.sent) == 1
+
+
+def test_two_looks_five_minutes_apart_are_not_enough(desk):
+    desk.open(PERP).broker.held["ETH"] = 0.0
+    desk.candle()
+    desk.bot.retry_pause, desk.m._runners["x"].next_due = 300.0, desk.now + 300
+    desk.later(300)
+    assert desk.broker.looks == 2 and desk.bot.found is None
+    desk.later(300)
+    assert desk.bot.found == 0
+
+
+def test_a_small_rest_on_a_contract_that_is_gone_is_told(desk):
+    desk.open(PERP)
+    desk.bot.holding = desk.bot.fraction = 0.01
+    desk.broker.held["ETH"] = 0.0
+    desk.candle()
+    desk.confirm()
+    assert desk.bot.found == 0
+
+
+def test_the_time_around_a_failed_look_does_not_count(desk):
+    """An exchange that comes back after an hour may still answer wrongly at first."""
+    desk.open(PERP).broker.held["ETH"] = 0.0
+    desk.candle()
+    for pause in (5, 10, 20, 40, 80):  # 155 seconds
+        desk.later(pause)
+    desk.broker.broken = ConnectionError("no route")
+    desk.wait()
+    assert desk.sent == [] and desk.bot.found is None
+    desk.broker.broken = None
+    desk.candle()
+    for pause in (5, 10, 20, 40):  # 75 more
+        desk.later(pause)
+    assert desk.bot.found is None
+    desk.later(80)
+    assert desk.bot.found == 0 and len(desk.sent) == 1, "nor does it start over"
 
 
 @pytest.mark.parametrize("symbol", [COIN, PERP])
@@ -253,13 +337,14 @@ def test_nothing_is_sent_for_what_is_gone_and_it_is_told_once(desk, symbol):
     assert desk.broker.orders == [] and len(desk.sent) == 1 and desk.bot.holding == 1.0
 
 
-def test_a_sale_that_found_nothing_has_told_it_already(desk):
+def test_a_sale_that_found_nothing_is_told_and_later_that_the_exits_are_off(desk):
     desk.open(PERP).broker.held["ETH"] = 0.0
     desk.stream.send(94.0)
     desk.later(1)
     desk.candle()
     desk.confirm()
-    assert [title for _, title, _ in desk.sent] == [f"Not sold: {PERP}"] and desk.bot.found == 0
+    desk.wait()
+    assert [title for _, title, _ in desk.sent] == [f"Not sold: {PERP}", f"Not on the account: {PERP}"]
 
 
 def test_what_is_left_still_has_its_stop_and_is_sold_only_once(desk):
@@ -327,7 +412,7 @@ def test_while_a_pair_trades_the_contract_nothing_is_decided(desk):
     desk.confirm()
     assert desk.sent == [] and desk.bot.found is None
     path.unlink()
-    desk.wait(5)
+    desk.wait(20)  # the pauses have grown
     assert desk.bot.found == 0
 
 
