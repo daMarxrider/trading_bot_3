@@ -49,6 +49,7 @@ from tradebot.live.orders import FEE_TOLERANCE, in_words, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
+LOOKS = 3  #: so many looks in a row have to miss a position before the account counts as contradicting it (#511)
 RETRY_FIRST, RETRY_MAX = 2.0, 60.0  #: seconds between two attempts at an exit that fails: doubling up to the maximum
 STEP_RETRY_FIRST, STEP_RETRY_MAX = 5.0, 300.0  #: the same for a whole step that left a position without its exit (#500)
 
@@ -108,7 +109,7 @@ class TradingBot:
     found: float | None = None  #: how much of :attr:`holding` the account had when it contradicted it (#511); None: it didn't
     offset: Callable[[], float] = field(default=float, repr=False)  #: what saved pairs are short in the bot's contract: the exchange shows the sum
     check_command: str = "the `checked` command"  #: how the user corrects the position
-    _doubt: bool = field(default=False, init=False, repr=False)  #: the last look found less than the bot holds; the next one decides
+    _doubt: int = field(default=0, init=False, repr=False)  #: how many looks in a row found less than the bot holds
     _unread: bool = field(default=False, init=False, repr=False)  #: the last look at the account failed
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _forming: pd.Timestamp | None = field(default=None, init=False, repr=False)  #: the newest candle heard of
@@ -232,14 +233,15 @@ class TradingBot:
         return held.free if held else None
 
     def _look(self) -> None:
-        """Compare the position with the account (#511): with the first step in a candle, and again in the next one, some
-        seconds later, when the account had less or didn't answer. Only the second look counts as a contradiction, which is
-        told once and saved. The position stays as it is until the user corrects it, and the exits stay on: a sale never
-        sends more than the account has."""
+        """Compare the position with the account (#511): with the first step in a candle, and again 5 and 10 seconds later
+        when the account had less or didn't answer. Only the third such look in a row counts as a contradiction, which is
+        told once and saved. The position stays as it is until the user corrects it, and the exits stay on for what was
+        found. That isn't taken back when the account has more again: nobody can tell whether the answers were wrong, or the
+        user bought for themselves, or the coins are another bot's, and selling those is worse."""
         if self.holding <= 0:
             self.found = None
         if self.mode != "live" or self.holding <= 0 or self.pending:
-            self._doubt = self._unread = False
+            self._doubt, self._unread = 0, False
             return
         if self.retry_pause and not (self._doubt or self._unread):  # looked already in this candle
             return
@@ -249,23 +251,23 @@ class TradingBot:
             log.warning("%s: can't compare the position with the account (%r)", self.symbol, exc)
             self._unread = True
             return
-        doubted, self._doubt, self._unread = self._doubt, False, False
+        doubted, self._doubt, self._unread = self._doubt, 0, False
         fee = FEE_TOLERANCE * self.holding / (self.fraction if self.fraction > 0 else 1.0)  # of the whole purchase
         if there is None or there >= self.holding - fee:
             return
         there = there if there > fee else 0.0  # selling by hand may leave some dust
         if self.found is not None and there >= self.found - fee:  # known
             return
-        if not doubted:
-            self._doubt = True
+        if doubted + 1 < LOOKS:
+            self._doubt = doubted + 1
             return
         self.found = there
         log.error("%s: %s", self.symbol, self.contradiction)
         if _cause(self._no_position) not in self._told:  # a sale that found nothing said the same
             notify.notify("error", f"Not on the account: {self.symbol}",
                           f"{self.contradiction[0].upper()}{self.contradiction[1:]}. The rest was sold, moved, closed or liquidated "
-                          f"outside the bot, which sends nothing for what isn't there. Check the account, stop the bot and tell it "
-                          f"what it holds with {self.check_command}.")
+                          f"outside the bot, which sells no more than that from now on. Check the account, stop the bot and tell it "
+                          f"what it holds with {self.check_command}, also when all of it is there.")
 
     def _there(self) -> float | None:
         """How much of the holding the account can have, locked coins included; None when the broker never tells. On a
@@ -280,7 +282,7 @@ class TradingBot:
     def contradiction(self) -> str:
         """What the account said against the position, "" when it didn't."""
         return "" if self.found is None or self.holding <= 0 else \
-            f"the bot holds {self.holding:.8g} {self.base_asset}, the account has {f'only {self.found:.8g}' if self.found else 'none'}"
+            f"the bot holds {self.holding:.8g} {self.base_asset}, the account had {f'only {self.found:.8g}' if self.found else 'none'}"
 
     def _unsold(self, event: BotEvent, reason: str = "") -> None:
         """The position should be sold and can't be: tell the user, once per cause until a sale works again (#477)."""
@@ -307,8 +309,9 @@ class TradingBot:
         self.unsold = self.holding > 0 and left > target + 1e-9 and not self.pending
 
     def _sell_now(self, event: BotEvent, target: float, reason: str) -> None:
-        free = self._sellable() if not self.dry_run else None
-        free = self.found if free is None else free  # no answer: what was there at the last look
+        free = self._sellable() if not self.dry_run and self.found != 0 else self.found
+        if self.found is not None:  # more than that isn't the bot's (#511)
+            free = self.found if free is None else min(free, self.found)
         fraction = self.fraction if self.fraction > 0 else 1.0
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
@@ -323,7 +326,7 @@ class TradingBot:
             return
         if event.amount <= 0:  # an order would be refused, or open a short
             event.action, event.amount = "hold", 0.0
-            event.note = self._no_position if self.is_contract else \
+            event.note = f"nothing sold: {self.contradiction}" if self.found == 0 else self._no_position if self.is_contract else \
                 f"nothing sold: the account has no free {self.base_asset} (locked in other orders, or sold by hand)"
             if self.found != 0:  # else it is known and told
                 self._unsold(event, reason)
@@ -407,7 +410,7 @@ class TradingBot:
         whose step failed, couldn't sell or has to look at the account again, after a short pause that grows (#500)."""
         pause = min(2 * self.retry_pause, STEP_RETRY_MAX) if self.retry_pause else STEP_RETRY_FIRST
         repeat = self.holding > 0 and not self.pending and not self.stopped \
-            and (failed or self.unsold or self._doubt or self._unread)
+            and (failed or self.unsold and self.found != 0 or self._doubt or self._unread)
         self.retry_pause = pause if repeat and now + pause < due else 0.0
         return now + pause if self.retry_pause else due
 

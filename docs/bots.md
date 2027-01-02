@@ -198,10 +198,12 @@ tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds not
 ```
 
 The same command helps when you sold a bot's coins by hand or its futures position was liquidated. A live bot with a position
-compares it with the account when it starts and at every candle. When the account has less, it looks again some seconds
-later, and then sends one `error` notification, `Not on the account`. The list shows the bot as `error` with what the account
-has. It doesn't change its position by itself, so its profit still counts toward the limits, and it buys nothing until you
-tell it what it holds. What is left keeps its stop and its exits; nothing is sent for what isn't there.
+compares it with the account when it starts and at every candle. When the account has less, it looks again 5 and 15 seconds
+after that, and when all three looks agree, it sends one `error` notification, `Not on the account`. The list shows the bot as `error` with what the account
+had. It doesn't change its position by itself, so its profit still counts toward the limits, and it buys nothing until you
+tell it what it holds. What is left keeps its stop and its exits, and the bot sells no more than that. This stays so when the
+account has the whole amount again: the coins may be yours, or another bot's. If the exchange's answers were wrong and the
+position was there all along, run `checked` with the full amount, or its stop stays off.
 
 Coins that are locked in an order count as there, and so does a fee taken in the coin (up to 1 % of the purchase). If you hold
 more of the coin than the bot bought, it can only notice when less than its share is left. An account that doesn't answer is
