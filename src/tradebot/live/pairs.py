@@ -35,7 +35,8 @@ tries look at the account and close; they never read a signal, so nothing is ope
 
 Two pairs with one contract: the exchange adds them up to one position. A pair isn't opened on a contract that another
 saved pair of the account uses. Pairs that already share one are read as the account minus what the others have saved, and
-closed there with ordinary orders, since a reduce-only one may be refused. A loss on such a leg can't be assigned to one of
+closed there with ordinary orders, since a reduce-only one may be refused. Positions that live single-symbol bots have
+saved (``bots run``, the app, ``bot run --live``) count as well: no pair is opened on them. A loss on such a leg can't be assigned to one of
 them: nothing is sent, and the user is told.
 
 Closing (#479): the account is read before the first order of a close. A leg that is gone or reversed (closed by hand,
@@ -369,8 +370,34 @@ class PairBot:
                 found.append((path, s))
         return found
 
+    def _bots(self, leg: str) -> list[tuple[str, float, Path]]:
+        """``(name, coins, state file)`` of the live single-symbol bots of this account that hold, or may hold, the contract
+        ``leg``. A file that can't be read is skipped: nothing tells which symbol it is about."""
+        from tradebot.config import os_config_dir
+
+        found = []
+        if self.state_path is None or ":" not in leg:
+            return found
+        for folder in ("bots", "bot_run"):  # `bots run` and the app; `bot run --live`
+            for path in sorted((os_config_dir() / folder).glob("*.json")):
+                try:
+                    s = json.loads(path.read_text(encoding="utf-8"))
+                    if s["symbol"] != leg or s["mode"] != "live":
+                        continue
+                    coins = float(s.get("position") or 0)
+                    if not (coins > 0 or s.get("pending")):
+                        continue
+                    if s.get("broker") and pair_account(s["broker"], bool(s.get("sandbox"))) != self.account:
+                        continue
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    log.warning("%s: can't read the saved state of a bot, %s (%r)", self.name, path, exc)
+                    continue
+                unit = 1.0 if "unit" in s else self.broker.contract_size(leg)  # older versions saved contracts (#465)
+                found.append((str(s.get("name") or path.stem), coins * unit, path))
+        return found
+
     def _clash(self) -> str:
-        """Why no pair may be opened now: another one uses a contract of it. Empty when nothing is in the way."""
+        """Why no pair may be opened now: another one, or a bot, uses a contract of it. Empty when nothing is in the way."""
         try:
             for leg in self.legs:
                 for path, s in self._sharing(leg):
@@ -378,6 +405,10 @@ class PairBot:
                             "both up to one position, so neither could be checked or closed by itself. Close that pair first, "
                             "or trade another contract. If it is flat already, run `tradebot bot pair-state "
                             f"{' '.join(s['legs'])}` with --forget")
+                for bot, _, path in self._bots(leg):
+                    return (f"the bot {bot!r} on the same account already holds {leg}, or has an order there ({path}). The exchange "
+                            "adds both up to one position, so neither could be checked or closed by itself. Let that bot sell "
+                            "first, or trade another contract")
         except CloseRefused as exc:
             return str(exc)
         return ""
@@ -401,12 +432,19 @@ class PairBot:
         if self.poll_seconds:
             time.sleep(times * self.poll_seconds)
 
-    def _look(self, leg: str) -> float | None:
-        """This pair's signed position in ``leg``, None when the broker never tells. Asks three times before it gives up."""
+    def _look(self, leg: str, want: float) -> float | None:
+        """This pair's signed position in ``leg``, None when the broker never tells. Asks three times before it gives up.
+        What a single-symbol bot has saved is counted only when ``want`` isn't there without it: such a bot can have started
+        after the pair was opened."""
         for last in (False, False, True):
             try:
                 held = self.broker.leg_position(leg)
-                return None if held is None else held - self._others(leg)
+                if held is None:
+                    return None
+                held -= self._others(leg)
+                if want and held * (1 if want > 0 else -1) < abs(want) * (1 - FEE_TOLERANCE):
+                    held -= sum(coins for _, coins, _ in self._bots(leg))
+                return held
             except Exception as exc:
                 if last:
                     raise
@@ -421,7 +459,7 @@ class PairBot:
         problems, notes = [], []
         for leg, want in zip(self.legs, self.expected()):
             try:
-                held = self._look(leg)
+                held = self._look(leg, want)
             except Exception as exc:
                 why = str(exc) if isinstance(exc, (CloseRefused, AccountUnclear)) else "see the log"
                 raise AccountUnread(f"{self.name}: can't read the position in {leg} ({why})") from exc
@@ -557,7 +595,7 @@ class PairBot:
         for look in range(2):
             if look:
                 self._pause()
-            got = self._look(leg)
+            got = self._look(leg, want)
             if got is None:
                 return None, 0.0
             now = max(got if want > 0 else -got, 0.0)
@@ -576,7 +614,7 @@ class PairBot:
                 continue
             try:
                 there, held = self._there(leg, want)
-                others = self._sharing(leg)
+                others = [":".join(s["legs"]) for _, s in self._sharing(leg)] + [f"bot {name}" for name, _, _ in self._bots(leg)]
             except Exception as exc:
                 unread = exc  # the other leg may still tell of a loss
                 continue
@@ -591,10 +629,10 @@ class PairBot:
                 continue
             if there < left[i] * (1 - FEE_TOLERANCE):
                 if others:
-                    shared = (f"{leg}: this pair holds {want:+.8g}, but next to the other pairs with this contract "
-                              f"({', '.join(':'.join(s['legs']) for _, s in others)}) the account has only {held:+.8g} for it. It "
-                              "can't be told whose position is gone, so nothing is sent. Stop these bots, close the pairs by "
-                              "hand and run `tradebot bot pair-state` with --forget for each")
+                    shared = (f"{leg}: this pair holds {want:+.8g}, but next to what else trades this contract "
+                              f"({', '.join(others)}) the account has only {held:+.8g} for it. It "
+                              "can't be told whose position is gone, so nothing is sent. Stop these bots, close the "
+                              "positions by hand and run `tradebot bot pair-state` with --forget for each pair")
                     continue
                 lost[leg] = f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}"
             left[i] = min(left[i], there)  # never more than there is, also when it is only a little less
@@ -705,7 +743,7 @@ class PairBot:
             self.intent = True
             self._save()
         left, lost = self._still_held()  # before anything is sent
-        alone = [not self._sharing(leg) for leg in self.legs]  # else reduce-only may be refused: the account nets the pairs
+        alone = [not (self._sharing(leg) or self._bots(leg)) for leg in self.legs]  # else reduce-only may be refused: the account nets them all
         sell_leg = 0 if self.side > 0 else 1
         send = list(left)
         if left[sell_leg] > EPS:

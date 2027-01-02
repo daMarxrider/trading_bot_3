@@ -120,14 +120,17 @@ open until you close it.
 At a start, a saved pair that doesn't match the account is refused. That also sends a notification, because a leg may still
 be open.
 
-**Two pairs with one contract.** An exchange adds up all orders in a contract to one position, so long in one pair and short in
+**Two bots with one contract.** An exchange adds up all orders in a contract to one position, so long in one pair and short in
 another cancel out. The bot therefore opens no pair on a contract that another saved pair of the same broker (testnet apart)
 holds: the start is refused, and a bot that already runs notifies you and opens nothing. Pairs from older versions that
 already share a contract keep running and can close. The bot then takes the account's position minus what the other pairs have
 saved as its own, and closes that leg with an ordinary order, because the exchange may refuse a reduce-only one. If a
 position is missing, it can't tell whose it was. Then it sends nothing for the pair, notifies you and keeps it saved: stop
-these bots, close the pairs by hand and run `pair-state --forget` for each. Single-symbol bots and your own trades in the
-contract aren't noticed. Sharing coins on a spot market is allowed.
+these bots, close the pairs by hand and run `pair-state --forget` for each.
+
+The same goes for a contract that a live single-symbol bot holds (`bots run`, the app or `bot run --live`, also a stopped bot
+that still has a position): no pair is opened on it. The other way round nothing is checked: a single-symbol bot does start on
+a contract of an open pair, so keep them apart. Your own trades in the contract aren't noticed either. Sharing coins on a spot market is allowed.
 
 **One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
 ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and

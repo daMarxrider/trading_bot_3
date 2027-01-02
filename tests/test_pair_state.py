@@ -1255,3 +1255,81 @@ def test_an_older_file_without_an_account_is_known_by_its_name(broker, signal, a
     assert again.side == 1
     again._save()
     assert saved(one.state_path)["account"] == "fake"
+
+
+# -- a live single-symbol bot on the same contract ---------------------------------------------------------------------------
+@pytest.fixture
+def bot_state(tmp_path, monkeypatch):
+    """Writes the saved state of a single-symbol bot with the code of the bot manager."""
+    from tradebot.config import os_config_dir
+    from tradebot.live.manager import BotManager, BotSet, BotSpec, single_bot
+
+    from .test_bot_manager import FakeBroker
+    from .test_services import Scripted
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(BotSpec, "build_algorithm", lambda self: Scripted())
+
+    def write(folder="bots", symbol=LEGS[0], holding=2.0, pending="", mode="live", sandbox=False, **change):
+        spec = BotSpec("x", symbol, "x", broker="fake", mode=mode, sandbox=sandbox, timeframe="1d")
+        path = None
+        if folder == "bot_run":
+            spec, path = single_bot(spec)
+        account = type("Live", (FakeBroker,), {"simulated": False, "name": "fake", "leg_position": lambda self, s: holding})()
+        m = BotManager(BotSet([spec]), broker_factory=lambda *_: account, allow_live=True, state_path=path)
+        m.start(spec.name)
+        r = m._runners[spec.name]
+        r.bot.holding, r.bot.pending = holding, pending
+        m._write_state(r, must=True)
+        file, = (os_config_dir() / folder).glob("*.json")
+        if change:
+            file.write_text(json.dumps({**json.loads(file.read_text()), **change}))
+        r.lock and r.lock.release()
+        return file
+    yield write
+    from tradebot.brokers.base import BROKERS
+    if "fake" in BROKERS:
+        BROKERS.unregister("fake")
+
+
+@pytest.mark.parametrize("folder", ["bots", "bot_run"])
+@pytest.mark.parametrize("state", [{}, {"holding": 0.0, "pending": "buy 1 was sent"}], ids=["holds", "order on its way"])
+def test_no_pair_is_opened_on_a_contract_a_live_bot_holds(broker, signal, alerts, bot_state, folder, state):
+    running = shared(broker, LEGS)
+    bot_state(folder, **state)
+    with pytest.raises(PairStateError, match="the bot .* already holds AAA/USDT:USDT"):
+        shared(broker, LEGS)
+    signal["side"] = 1.0
+    ev = running.step()
+    assert ev.action == "hold" and "already holds" in ev.note and broker.orders == [] and running.side == 0 and len(alerts) == 1
+
+
+@pytest.mark.parametrize("other", [{"holding": 0.0}, {"mode": "dry"}, {"sandbox": True}, {"symbol": THIRD}, {"broker": "another"}],
+                         ids=["flat", "dry", "testnet", "other symbol", "other broker"])
+def test_other_bots_dont_stop_a_pair(broker, signal, bot_state, other):
+    bot_state(**other)
+    signal["side"] = 1.0
+    assert shared(broker, LEGS).step().action == "open long"
+
+
+def test_a_damaged_bot_state_is_no_obstacle(broker, signal, bot_state, caplog):
+    bot_state().write_text("{not json")
+    signal["side"] = 1.0
+    assert shared(broker, LEGS).step().action == "open long" and "can't read the saved state of a bot" in caplog.text
+
+
+@pytest.mark.parametrize("side, real", [(1.0, True), (-1.0, True), (1.0, False)], ids=["long", "short", "stale bot state"])
+def test_an_open_pair_closes_next_to_a_bot_that_came_later(broker, signal, alerts, bot_state, side, real):
+    signal["side"] = side
+    pair = shared(broker, LEGS)
+    pair.step()
+    bot_state(holding=2.0)
+    broker.pos[LEGS[0]] += 2.0 if real else 0.0
+    broker.reduced, place = [], broker.place_order
+    broker.reduce_order = lambda s, sd, amount: (broker.reduced.append(s), place(s, sd, amount))[1]
+    assert shared(broker, LEGS).reconcile() == [] and pair.step().action == "hold"
+    signal["side"] = 0.0
+    assert pair.step().action == "close" and pair.side == 0 and alerts == []
+    assert broker.pos[LEGS[0]] == pytest.approx(2.0 if real else 0.0) and broker.reduced == [LEGS[1]]
