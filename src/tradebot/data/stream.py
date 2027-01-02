@@ -33,6 +33,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable
 
 import pandas as pd
@@ -344,8 +345,8 @@ class YahooStreamClient:
     protobuf, the subscription repeated every 15 s as a heartbeat) over ``websockets`` itself, as yfinance's
     ``listen`` loops forever on a closed connection instead of ending, which a reconnect needs.
 
-    Prices of shares and ETFs from before and after the exchange's hours are left out: few trades make them, the candles
-    don't have them, and a bot's stop must not go off on one."""
+    ``regular_hours`` leaves out the prices of shares and ETFs from before and after the exchange's hours, for bots: few
+    trades make them, the candles don't have them, and a stop must not go off on one."""
 
     URL = "wss://streamer.finance.yahoo.com/?version=2"
     HEARTBEAT = 15.0
@@ -353,8 +354,8 @@ class YahooStreamClient:
     REGULAR = 1  #: its ``market_hours`` during trading (0: before, 2: after)
     has = {"watchTicker": True}
 
-    def __init__(self, url: str | None = None):
-        self.url = url or self.URL
+    def __init__(self, url: str | None = None, regular_hours: bool = False):
+        self.url, self.regular_hours = url or self.URL, regular_hours
         self._ws = self._beat = None
         self._wanted = ""
 
@@ -381,7 +382,7 @@ class YahooStreamClient:
             data = PricingData()
             data.ParseFromString(base64.b64decode(json.loads(raw).get("message", "")))
             msg = MessageToDict(data, preserving_proto_field_name=True)
-            if msg.get("quote_type") in self.SHARES and msg.get("market_hours", 0) != self.REGULAR:
+            if self.regular_hours and msg.get("quote_type") in self.SHARES and msg.get("market_hours", 0) != self.REGULAR:
                 continue
             if msg.get("price") and msg.get("id", self._wanted) == self._wanted:
                 stamp = msg.get("time")
@@ -442,12 +443,13 @@ def provider_poller(engine, symbol: str, timeframe: str) -> Callable[[], pd.Data
 
 
 def open_stream(symbol: str, timeframe: str = "1m", *, broker=None, engine=None, exchange_id: str | None = None,
-                websocket: bool = True, **kwargs) -> MarketStream:
+                websocket: bool = True, regular_hours: bool = False, **kwargs) -> MarketStream:
     """A :class:`MarketStream` for ``symbol``: the websocket that fits it, polling as the fallback.
 
     Crypto streams from ``exchange_id``, else the broker's exchange (a ccxt broker), else the first exchange
     of the data engine (Binance by default). Polling goes through the broker's candles for a ccxt broker and
-    the data providers otherwise. ``websocket=False`` only polls. Not started yet: call ``start()``."""
+    the data providers otherwise. ``websocket=False`` only polls. ``regular_hours`` is for bots: no prices of shares from
+    before and after the trading hours, which a chart shows. Not started yet: call ``start()``."""
     factory = None
     if websocket:
         if guess_asset_class(symbol) is AssetClass.CRYPTO:
@@ -459,7 +461,7 @@ def open_stream(symbol: str, timeframe: str = "1m", *, broker=None, engine=None,
             sandbox = bool(getattr(getattr(broker, "exchange", None), "isSandboxModeEnabled", False))
             factory = ccxt_pro_factory(ex or "binance", sandbox)
         else:
-            factory = YahooStreamClient
+            factory = partial(YahooStreamClient, regular_hours=True) if regular_hours else YahooStreamClient
     poll = None
     if broker is not None and hasattr(broker, "exchange_id"):
         poll = lambda: broker.get_klines(symbol, timeframe, 3)  # noqa: E731

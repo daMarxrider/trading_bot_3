@@ -239,7 +239,13 @@ def test_bots_run_streams_unless_told_not_to(monkeypatch, algos, options, stream
     opened, broker, run = [], FakeBroker(), BotManager.run
     save_bots(BotSet([spec("a"), spec("b")]))
     monkeypatch.setattr(mgr, "_default_broker", lambda *a: broker)
-    monkeypatch.setattr("tradebot.data.stream.open_stream", lambda symbol, tf, broker=None: opened.append(Stream()) or opened[-1])
+
+    def open_stream(symbol, tf, broker, regular_hours):
+        assert regular_hours is True, "no prices of shares from before and after the trading hours"
+        opened.append(Stream())
+        return opened[-1]
+
+    monkeypatch.setattr("tradebot.data.stream.open_stream", open_stream)
     monkeypatch.setattr(BotManager, "run", lambda self, max_ticks=None, **kw: run(self, max_ticks=1))
     res = CliRunner().invoke(main.app, ["bots", "run", "--no-journal", *options])
     assert res.exit_code == 0, res.output

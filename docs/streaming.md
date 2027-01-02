@@ -9,7 +9,7 @@ app's [Bots page](bots.md)).
 | Symbol | Stream | Fallback |
 |---|---|---|
 | Crypto (`BTC/USDT`) | The exchange's websocket through ccxt pro (bundled with ccxt): the candle stream where the exchange has one, else the ticker on top of one REST snapshot of the candle | Polling the exchange's candles |
-| Stocks and ETFs (`AAPL`, `SAP.DE`) | Yahoo Finance's price stream (only during market hours; prices from before and after them are left out) | Polling Yahoo's candles |
+| Stocks and ETFs (`AAPL`, `SAP.DE`) | Yahoo Finance's price stream (also before and after trading hours, where it has prices; bots leave those out) | Polling Yahoo's candles |
 
 The bot streams from its broker's exchange (Binance for `--broker binance`, the testnet with `--sandbox`); the
 chart and the paper broker from the first exchange of the data sources, Binance by default. Polling asks for the
@@ -28,6 +28,10 @@ and then. When the price moves there twice in a row and the websocket stays sile
 (`price stream: polling (the websocket sends nothing)`) until the websocket speaks again, and opens it anew after 5
 minutes, then 10 and so on, at most an hour apart. In a quiet market or on a closed exchange nothing moves in either, so
 nothing changes.
+
+The chart also shows the prices of shares and ETFs from before and after the trading hours. Bots don't see them, neither as
+the price nor in the high and low of their candle: few trades make them, and the closed candles don't have them, so a stop
+must not go off on one.
 
 A bot ignores a price that comes from a candle too old to be the current one: on 1h candles one that closed more than 75
 minutes ago. Stocks get five days more, for weekends and holidays.

@@ -1449,7 +1449,7 @@ def price_stream(spec: BotSpec, broker):
     when there is neither."""
     from tradebot.data.stream import open_stream
 
-    return open_stream(spec.symbol, spec.timeframe, broker=broker)
+    return open_stream(spec.symbol, spec.timeframe, broker=broker, regular_hours=True)
 
 
 def _default_broker(name: str, sandbox: bool = False):

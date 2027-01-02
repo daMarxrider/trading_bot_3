@@ -1541,7 +1541,7 @@ def bot_run(
         from tradebot.data.stream import open_stream
 
         try:
-            bot.stream = open_stream(symbol, tf, broker=b)
+            bot.stream = open_stream(symbol, tf, broker=b, regular_hours=True)
             bot.stream.on_state(lambda state, note: console.print(f"[dim]price stream: {state}"
                                                                   + (f" ({note})" if note else "") + "[/]"))
         except ValueError as exc:
