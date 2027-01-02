@@ -243,6 +243,13 @@ def test_a_clock_set_back_after_the_entry_does_not_switch_the_stop_off(desk):
     assert [ev.action for ev in desk.prices(At(94.0))] == ["sell"]
 
 
+def test_a_stop_hit_while_the_bot_was_down_still_sells_in_the_entry_candle(desk):
+    desk.open()
+    assert desk.prices(At(100.0, low=99.0)) == []
+    desk.restart()  # meanwhile the price fell to 94 and came back
+    assert [ev.action for ev in desk.prices(At(97.0, low=94.0))] == ["sell"] and desk.sides == ["buy", "sell"]
+
+
 # -- #258 3 / #259 8: a sale on a contract never opens a short ----------------------------------------------------------
 class Futures:
     """One contract is one coin. ``vanish``: the position is closed right after the next look at it."""
@@ -470,3 +477,40 @@ def test_a_rest_lost_to_fees_ends_the_pauses(desk):
     bot._retry, bot._told = {"stop": (1e9, 60.0)}, {"some reason"}
     assert "went into fees" in desk.step(target=0.0).note
     assert bot.holding == 0 and not bot._retry and not bot._told
+
+
+# -- another timeframe after an exit -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("timeframe, first, days, entry", [
+    ("1d", "2026-07-13", "1D", "2026-07-15"), ("1w", "2026-06-29", "7D", "2026-07-13"), ("1mo", "2026-05-01", "MS", "2026-07-01")])
+def test_a_longer_timeframe_enters_at_the_first_close_after_the_exit(timeframe, first, days, entry):
+    """Stopped out in the 1h candle of Wednesday 15 July 15:00; ``entry`` is the start of the candle that ends next."""
+    algo = Scripted()
+    algo.next = 1.0
+    bot = TradingBot(FakeBroker(), algo, "ETH/USDT", timeframe)
+    bot.exit_candle = pd.Timestamp("2026-07-15 16:00", tz="UTC").timestamp()
+    starts = pd.date_range(first, periods=6, freq=days, tz="UTC")
+    for i in range(1, 7):
+        bot.closed_candles = lambda i=i: pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 100.0), index=starts[:i])
+        if bot.step().action == "buy":
+            break
+    assert starts[i - 1] == pd.Timestamp(entry, tz="UTC")
+
+
+def test_a_us_stock_waits_for_the_next_day_however_the_stream_dates_its_candle():
+    """The day starts at 04:00 UTC in the history, and at 00:00 in a stream that had no candle to begin with."""
+    algo = Scripted()
+    algo.next = 1.0
+    bot = TradingBot(FakeBroker(), algo, "AAPL", "1d", stream=object())
+    days = pd.DatetimeIndex([pd.Timestamp(d, tz="America/New_York") for d in
+                             ("2026-07-09", "2026-07-10", "2026-07-13", "2026-07-14")]).tz_convert("UTC")
+    candles = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 100.0), index=days)
+    bot.closed_candles = lambda: candles[:2]
+    assert bot.step().action == "buy"
+    bot.entered, bot.levels = 0.0, {"stop": 95.0, "take_profits": []}
+    tick = At(94.0)
+    tick.candle = (pd.Timestamp("2026-07-13", tz="UTC"), *tick.candle[1:])
+    assert bot._on_tick(tick).action == "sell"
+    bot.closed_candles = lambda: candles[:3]
+    assert bot.step().action == "hold", "Monday's close: the day of the stop"
+    bot.closed_candles = lambda: candles
+    assert bot.step().action == "buy"
