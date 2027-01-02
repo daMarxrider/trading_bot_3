@@ -105,6 +105,11 @@ class TradingBot:
     taken: list[float] = field(default_factory=list)  #: the prices of the take-profits sold in that candle
     unsold: bool = field(default=False, init=False)  #: the last step should have sold (more) and couldn't
     retry_pause: float = field(default=0.0, init=False, repr=False)  #: seconds until the step is tried again in the same candle; 0: it isn't
+    found: float | None = None  #: how much of :attr:`holding` the account had when it contradicted it (#511); None: it didn't
+    offset: Callable[[], float] = field(default=float, repr=False)  #: what saved pairs are short in the bot's contract: the exchange shows the sum
+    check_command: str = "the `checked` command"  #: how the user corrects the position
+    _doubt: bool = field(default=False, init=False, repr=False)  #: the last look found less than the bot holds; the next one decides
+    _unread: bool = field(default=False, init=False, repr=False)  #: the last look at the account failed
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     _forming: pd.Timestamp | None = field(default=None, init=False, repr=False)  #: the newest candle heard of
     _before: tuple[float, float] | None = field(default=None, init=False, repr=False)  #: the entry candle's low and high before the entry; saved, or a restart would take a newer low for an old one
@@ -226,9 +231,60 @@ class TradingBot:
             return 0.0  # brokers leave out what the account doesn't have
         return held.free if held else None
 
+    def _look(self) -> None:
+        """Compare the position with the account (#511): with the first step in a candle, and again in the next one, some
+        seconds later, when the account had less or didn't answer. Only the second look counts as a contradiction, which is
+        told once and saved. The position stays as it is until the user corrects it, and the exits stay on: a sale never
+        sends more than the account has."""
+        if self.holding <= 0:
+            self.found = None
+        if self.mode != "live" or self.holding <= 0 or self.pending:
+            self._doubt = self._unread = False
+            return
+        if self.retry_pause and not (self._doubt or self._unread):  # looked already in this candle
+            return
+        try:
+            there = self._there()
+        except Exception as exc:
+            log.warning("%s: can't compare the position with the account (%r)", self.symbol, exc)
+            self._unread = True
+            return
+        doubted, self._doubt, self._unread = self._doubt, False, False
+        fee = FEE_TOLERANCE * self.holding / (self.fraction if self.fraction > 0 else 1.0)  # of the whole purchase
+        if there is None or there >= self.holding - fee:
+            return
+        there = there if there > fee else 0.0  # selling by hand may leave some dust
+        if self.found is not None and there >= self.found - fee:  # known
+            return
+        if not doubted:
+            self._doubt = True
+            return
+        self.found = there
+        log.error("%s: %s", self.symbol, self.contradiction)
+        if _cause(self._no_position) not in self._told:  # a sale that found nothing said the same
+            notify.notify("error", f"Not on the account: {self.symbol}",
+                          f"{self.contradiction[0].upper()}{self.contradiction[1:]}. The rest was sold, moved, closed or liquidated "
+                          f"outside the bot, which sends nothing for what isn't there. Check the account, stop the bot and tell it "
+                          f"what it holds with {self.check_command}.")
+
+    def _there(self) -> float | None:
+        """How much of the holding the account can have, locked coins included; None when the broker never tells. On a
+        contract the exchange shows one position for all: a pair's short leg may hide what this bot holds."""
+        held = self.broker.leg_position(self.symbol)
+        if held is None or held >= self.holding or not self.is_contract:
+            return held
+        offset = self.offset()  # before the account: it has them then
+        return max(self.broker.leg_position(self.symbol) + offset, 0.0) if offset else max(held, 0.0)
+
+    @property
+    def contradiction(self) -> str:
+        """What the account said against the position, "" when it didn't."""
+        return "" if self.found is None or self.holding <= 0 else \
+            f"the bot holds {self.holding:.8g} {self.base_asset}, the account has {f'only {self.found:.8g}' if self.found else 'none'}"
+
     def _unsold(self, event: BotEvent, reason: str = "") -> None:
         """The position should be sold and can't be: tell the user, once per cause until a sale works again (#477)."""
-        cause = re.sub(r"\S*\d\S*", "#", event.note)  # the same with another order id, amount or time is not news
+        cause = _cause(event.note)
         if cause in self._told:
             return
         self._told.add(cause)
@@ -252,6 +308,7 @@ class TradingBot:
 
     def _sell_now(self, event: BotEvent, target: float, reason: str) -> None:
         free = self._sellable() if not self.dry_run else None
+        free = self.found if free is None else free  # no answer: what was there at the last look
         fraction = self.fraction if self.fraction > 0 else 1.0
         event.action = "sell"
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
@@ -268,7 +325,8 @@ class TradingBot:
             event.action, event.amount = "hold", 0.0
             event.note = self._no_position if self.is_contract else \
                 f"nothing sold: the account has no free {self.base_asset} (locked in other orders, or sold by hand)"
-            self._unsold(event, reason)
+            if self.found != 0:  # else it is known and told
+                self._unsold(event, reason)
             return
         limited = event.amount < share - FEE_TOLERANCE * bought  # part of the coins is locked in other orders
         if target > 1e-9:
@@ -295,6 +353,8 @@ class TradingBot:
             self.holding, self.fraction = 0.0, 0.0
         else:
             self.holding, self.fraction = self.holding - event.amount, target
+        if self.found is not None:
+            self.found = max(self.found - event.amount, 0.0)
         self.realized += (fill - self.entry_price) * event.amount
         if self.guard:
             self.guard.record_trade((fill - self.entry_price) * event.amount)
@@ -344,14 +404,16 @@ class TradingBot:
 
     def next_step(self, due: float, now: float, failed: bool) -> float:
         """When (epoch seconds) to step again after a step: at ``due``, just after the next candle closes. With a position
-        whose step failed or couldn't sell, after a short pause that grows (#500)."""
+        whose step failed, couldn't sell or has to look at the account again, after a short pause that grows (#500)."""
         pause = min(2 * self.retry_pause, STEP_RETRY_MAX) if self.retry_pause else STEP_RETRY_FIRST
-        repeat = self.holding > 0 and not self.pending and not self.stopped and (failed or self.unsold)
+        repeat = self.holding > 0 and not self.pending and not self.stopped \
+            and (failed or self.unsold or self._doubt or self._unread)
         self.retry_pause = pause if repeat and now + pause < due else 0.0
         return now + pause if self.retry_pause else due
 
     def step(self) -> BotEvent:
         self.ordering = self.unsold = False
+        self._look()  # before the candles: a dead data source must not hide a liquidation
         df = self.closed_candles()
         size = 1.0
         if hasattr(self.algorithm, "run_sized"):  # position sizing (#147): follow the signal, size the entry
@@ -418,6 +480,8 @@ class TradingBot:
                     self.levels = known
             self._levels_for = df.index[-1] + to_timedelta(self.timeframe)
             self._forming = max(self._forming or self._levels_for, self._levels_for)
+        if event.action == "hold" and not event.note:
+            event.note = self.contradiction or ("the account can't be read" if self._unread else "")
         return self._finish(event)
 
     @property
@@ -585,6 +649,11 @@ class TradingBot:
                 self.stream.off_tick(ticks.put)
                 if started:
                     self.stream.stop()
+
+
+def _cause(note: str) -> str:
+    """Why a sale failed: the same with another order id, amount or time is not news."""
+    return re.sub(r"\S*\d\S*", "#", note)
 
 
 def _left(take_profits: list, taken: list[float]) -> list:

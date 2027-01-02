@@ -188,6 +188,42 @@ def check_swapped(path: Path | str, legs: tuple[str, str]) -> None:
                          "--broker and --sandbox as before")
 
 
+def saved_pairs(leg: str, account: str, folder: Path, own: Path | None = None) -> list[tuple[Path, dict]]:
+    """The pairs saved in ``folder`` on ``account``, without the one in ``own``, that hold, or may hold, the contract ``leg``.
+    Raises :class:`CloseRefused` when a file that may be one of them can't be read."""
+    found = []
+    for path in sorted(folder.glob("*.json")) if ":" in leg else ():  # coins add up
+        if path == own:
+            continue
+        try:
+            s = read_pair_state(path)
+        except PairStateError as exc:
+            if _safe(leg) in path.name and path.name.startswith(account + "_"):
+                raise CloseRefused(f"another pair may use {leg} as well: {exc}") from exc
+            continue
+        if s and leg in s["legs"] and (s["side"] or s.get("pending")) and _account_of(path, s["legs"], s) == account:
+            found.append((path, s))
+    return found
+
+
+def pair_positions(leg: str, pairs: list[tuple[Path, dict]], broker: BaseBroker) -> list[tuple[str, float, Path, bool]]:
+    """``(name, signed coins, state file, whether it runs)`` in ``leg`` of each of the saved ``pairs``, with what filled of a
+    trade they are in. Raises :class:`CloseRefused` while nobody knows that."""
+    found = []
+    for path, s in pairs:
+        i = s["legs"].index(leg)
+        unit = 1.0 if "unit" in s else broker.contract_size(leg)  # older versions saved contracts (#465)
+        total = s["side"] * (1 if i == 0 else -1) * s["amounts"][i] * unit
+        for o in (s.get("pending") or {}).get("orders", []):
+            if o["symbol"] == leg:
+                if o.get("filled") is None:
+                    raise CloseRefused(f"the pair {':'.join(s['legs'])} trades {leg} too and has an order there whose outcome "
+                                       f"is unknown ({path}): check it with `tradebot bot pair-state {' '.join(s['legs'])}`")
+                total += o["filled"] if o["side"] == "buy" else -o["filled"]
+        found.append((f"pair {':'.join(s['legs'])}", total, path, _locked(path)))
+    return found
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -384,25 +420,12 @@ class PairBot:
 
     def _sharing(self, leg: str) -> list[tuple[Path, dict]]:
         """The other saved pairs of this account (broker, testnet or not) that hold, or may hold, the contract ``leg``."""
-        if self.state_path is None or ":" not in leg:  # coins add up
-            return []
-        found = []
-        for path in sorted(self.state_path.parent.glob("*.json")):
-            if path == self.state_path:
-                continue
-            try:
-                s = read_pair_state(path)
-            except PairStateError as exc:
-                if _safe(leg) in path.name and path.name.startswith(self.account + "_"):
-                    raise CloseRefused(f"another pair may use {leg} as well: {exc}") from exc
-                continue
-            if s and leg in s["legs"] and (s["side"] or s.get("pending")) and _account_of(path, s["legs"], s) == self.account:
-                found.append((path, s))
-        return found
+        return [] if self.state_path is None else saved_pairs(leg, self.account, self.state_path.parent, self.state_path)
 
     def _bots(self, leg: str) -> list[tuple[str, float, Path, bool]]:
-        """``(name, coins, state file, whether it runs)`` of the live single-symbol bots of this account that hold, or may hold, the contract
-        ``leg``. A file that can't be read is skipped: nothing tells which symbol it is about."""
+        """``(name, coins, state file, whether to believe it)`` of the live single-symbol bots of this account that hold, or
+        may hold, the contract ``leg``. Believed is a bot that runs and whose position the account didn't contradict (#511).
+        A file that can't be read is skipped: nothing tells which symbol it is about."""
         from tradebot.config import os_config_dir
         from tradebot.live.manager import STALE
 
@@ -418,7 +441,8 @@ class PairBot:
                     coins = float(s.get("position") or 0)
                     if not (coins > 0 or s.get("pending")):
                         continue
-                    runs = s.get("state") != "stopped" and time.time() - float(s.get("heartbeat") or 0) < STALE
+                    runs = s.get("state") != "stopped" and time.time() - float(s.get("heartbeat") or 0) < STALE \
+                        and s.get("found") is None
                     if s.get("broker") and pair_account(s["broker"], bool(s.get("sandbox"))) != self.account:
                         continue
                 except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -446,22 +470,8 @@ class PairBot:
         return ""
 
     def _others(self, leg: str) -> list[tuple[str, float, Path, bool]]:
-        """``(name, signed coins, state file, whether it runs)`` of the other pairs that have ``leg``, with what filled of a
-        trade they are in."""
-        found = []
-        for path, s in self._sharing(leg):
-            total = 0.0
-            i = s["legs"].index(leg)
-            unit = 1.0 if "unit" in s else self.broker.contract_size(leg)  # older versions saved contracts (#465)
-            total += s["side"] * (1 if i == 0 else -1) * s["amounts"][i] * unit
-            for o in (s.get("pending") or {}).get("orders", []):
-                if o["symbol"] == leg:
-                    if o.get("filled") is None:
-                        raise CloseRefused(f"the pair {':'.join(s['legs'])} trades {leg} too and has an order there whose outcome "
-                                           f"is unknown ({path}): check it with `tradebot bot pair-state {' '.join(s['legs'])}`")
-                    total += o["filled"] if o["side"] == "buy" else -o["filled"]
-            found.append((f"pair {':'.join(s['legs'])}", total, path, _locked(path)))
-        return found
+        """:func:`pair_positions` of the other pairs that have ``leg``."""
+        return pair_positions(leg, self._sharing(leg), self.broker)
 
     def _pause(self, times: float = 5) -> None:
         if self.poll_seconds:

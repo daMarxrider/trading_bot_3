@@ -51,7 +51,6 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator
 
 from tradebot import notify
@@ -874,7 +873,8 @@ class BotManager:
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
-            holds = same is not False and held > 0
+            # a position the account contradicted is nothing to sell: beside another bot it would take that one's coins (#511)
+            holds = same is not False and held > 0 and saved.get("found") is None
             if not holds and (other := next(iter(self._on_the_same_coin(spec)), None)):  # a position starts: it has to be sold
                 raise ValueError(f"{name} and {other[0]} would trade {spec.symbol.split('/')[0]} on the same "
                                  f"{_place_name(*_account(spec))} account; run one of them")
@@ -882,7 +882,7 @@ class BotManager:
                 raise ValueError(f"{name} would trade {spec.symbol} on the same {_place_name(*_account(spec))} account as a "
                                  f"pair: {pair}")
             if spec.mode == "live":
-                self._check_left_behind(spec, holds)
+                self._check_left_behind(spec, same is not False and held > 0)
             broker = self._broker(spec.broker_name, spec.sandbox)
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
@@ -911,6 +911,7 @@ class BotManager:
                 taken = saved.get("taken")  # a list of prices; a count in the first versions
                 bot.taken = [float(x) for x in taken] if isinstance(taken, list) else []
                 bot._before = tuple(saved["before"]) if saved.get("before") else None
+                bot.found = None if saved.get("found") is None else _finite(saved["found"])
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
             elif held > 0:
                 where = _place_name(saved.get("broker") or "an unknown broker", saved.get("sandbox"))
@@ -933,6 +934,8 @@ class BotManager:
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      pnl(bot)[1] - _day_pnl(saved))
+            bot.offset = lambda: _short_in_pairs(spec, broker)
+            bot.check_command = f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)"
             bot.before_order = lambda: self._save_before_order(r)  # a crash from here on is seen at the next start
             self._guard(spec).join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
@@ -1251,8 +1254,11 @@ class BotManager:
         return out
 
     def holders_first(self, specs: Iterable[BotSpec]) -> list[BotSpec]:
-        """``specs`` in the order to start them: a bot with a position before a flat one on the same coin (#505)."""
-        return sorted(specs, key=lambda b: not _has_coins(self._read_state(b.name) or {}))
+        """``specs`` in the order to start them: a bot with a position before a flat one on the same coin (#505), and before
+        one whose position the account contradicted (#511)."""
+        specs = list(specs)
+        saved = {b.name: self._read_state(b.name) or {} for b in specs}
+        return sorted(specs, key=lambda b: (not _has_coins(saved[b.name]), saved[b.name].get("found") is not None))
 
     def _check_left_behind(self, spec: BotSpec, holds: bool) -> None:
         """Refuse a live start that could buy a second time what a saved state of no bot in the set still holds on the
@@ -1439,7 +1445,7 @@ class BotManager:
                 saved["pnl_unit"] = "contracts"  # converted at the next start; the position is in coins from here on
             saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="",
                          open_pnl=position * (last - entry) if position and last else 0.0,
-                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0, pending_buy=0.0)
+                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0, pending_buy=0.0, found=None)
             write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
 
@@ -1530,9 +1536,9 @@ class BotManager:
                 "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
                 "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": [float(x) for x in bot.taken], "before": [float(x) for x in bot._before] if bot._before else None,
-                "open_pnl": open_, "pending": bot.pending,
+                "open_pnl": open_, "pending": bot.pending, "found": bot.found if bot.holding > 0 else None,
                 "pending_target": bot.pending_target,
-                "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
+                "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error or bot.contradiction, "next_check": r.next_due, "events": list(r.events)}
         try:
             write_json_atomic(self.state_path(r.started.name), data)
         except OSError as exc:
@@ -1541,7 +1547,7 @@ class BotManager:
             log.warning("could not save the state of bot %s: %s", r.started.name, exc)
 
     def _state(self, r: _Runner) -> str:
-        if r.error:
+        if r.error or r.bot is not None and r.bot.contradiction:
             return "error"
         if self._guard(r.started).halted or r.events and r.events[-1].get("note", "").startswith("halted"):
             return "halted"
@@ -1559,7 +1565,7 @@ class BotManager:
                 realized, open_ = pnl(bot)
                 row.state = self._state(r)
                 row.position, row.entry, row.last = bot.holding, bot.entry_price, bot.last_price
-                row.open_pnl, row.realized, row.error = open_, realized, r.error
+                row.open_pnl, row.realized, row.error = open_, realized, r.error or bot.contradiction
                 row.events = list(r.events)
                 row.next_check = _hhmm(r.next_due)
             else:
@@ -1636,17 +1642,32 @@ def _free_name(path: Path) -> Path:
     return kept
 
 
+def _pairs_of(spec: BotSpec) -> list[tuple[Path, dict]]:
+    """The saved pairs that hold, or may hold, the contract of ``spec`` on its account."""
+    from tradebot.live.pairs import pair_account, pair_state_path, saved_pairs
+
+    folder = pair_state_path(spec.broker, (spec.symbol, ""), spec.sandbox).parent
+    return saved_pairs(spec.symbol, pair_account(spec.broker, spec.sandbox), folder)
+
+
+def _short_in_pairs(spec: BotSpec, broker) -> float:
+    """How many coins the saved pairs are short in the contract of ``spec``: as much of a bot's position the account doesn't
+    show (#511). Raises while an order of a pair is open."""
+    from tradebot.live.pairs import pair_positions
+
+    return sum(max(-coins, 0.0) for _, coins, _, _ in pair_positions(spec.symbol, _pairs_of(spec), broker))
+
+
 def _pair_on(spec: BotSpec) -> str:
     """Why a live bot may not open a position in its contract: a saved pair of the account holds it, or may (#505). "" when
     none does. The exchange adds both up to one position, so neither could be checked or closed by itself; coins just add
     up. The pair bot looks for other pairs in the same way, and for bots before it opens."""
     if spec.mode != "live" or ":" not in spec.symbol:
         return ""
-    from tradebot.live.pairs import CloseRefused, PairBot, pair_account, pair_state_path  # slow to load, rarely needed
+    from tradebot.live.pairs import CloseRefused  # slow to load, rarely needed
 
-    path = pair_state_path(spec.broker, (spec.symbol, ""), spec.sandbox)  # no pair's file: none is left out as its own
     try:
-        found = PairBot._sharing(SimpleNamespace(state_path=path, account=pair_account(spec.broker, spec.sandbox)), spec.symbol)
+        found = _pairs_of(spec)
     except CloseRefused as exc:
         return str(exc)
     for path, s in found:

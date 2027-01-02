@@ -253,10 +253,11 @@ def test_a_stop_hit_while_the_bot_was_down_still_sells_in_the_entry_candle(desk)
 
 # -- #258 3 / #259 8: a sale on a contract never opens a short ----------------------------------------------------------
 class Futures:
-    """One contract is one coin. ``vanish``: the position is closed right after the next look at it."""
+    """One contract is one coin. ``vanish``: so much of the position is closed right after the
+    next look at it, or after ``steady`` more."""
 
     has = {"fetchPositions": True}
-    vanish = 0.0
+    vanish, steady = 0.0, 0
 
     def __init__(self):
         self.position, self.sent, self.looks = 0.0, [], 0
@@ -273,7 +274,10 @@ class Futures:
 
     def fetch_positions(self, symbols):
         seen, self.looks = self.position, self.looks + 1
-        self.position = max(seen - self.vanish, 0.0)
+        if self.steady:
+            self.steady -= 1
+        else:
+            self.position = max(seen - self.vanish, 0.0)
         return [{"symbol": symbols[0], "contracts": seen, "side": "long", "contractSize": 1.0}]
 
     def create_order(self, symbol, type, side, amount, price, params=None):
@@ -309,6 +313,7 @@ def test_a_contract_is_sold_reduce_only(futures):
 def test_a_position_that_went_away_before_the_sale_opens_no_short(futures, inside):
     bot, exchange, algo = futures
     exchange.vanish, algo.next, now = 1.0, 0.0, [0.0]
+    exchange.steady = 0 if inside else 1  # a step compares the position first (#511)
     bot.clock, bot.levels = lambda: now[0], {"stop": 95.0, "take_profits": []}
     ev = bot.on_price(90.0) if inside else bot.step()
     assert exchange.position == 0 and ev.action == "hold" and "no long position" in ev.note and not bot.pending
@@ -324,7 +329,7 @@ def test_a_position_that_went_away_before_the_sale_opens_no_short(futures, insid
 
 def test_a_position_that_shrank_is_sold_as_far_as_it_goes(futures):
     bot, exchange, algo = futures
-    exchange.vanish, algo.next = 0.4, 0.0
+    exchange.vanish, exchange.steady, algo.next = 0.4, 1, 0.0
     ev = bot.step()
     assert ev.action == "sell" and ev.amount == pytest.approx(0.6) and exchange.position == 0
 

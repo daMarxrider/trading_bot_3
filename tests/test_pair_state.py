@@ -1370,12 +1370,20 @@ def test_a_stale_bot_file_next_to_a_liquidated_leg_sends_nothing(broker, signal,
 
 @pytest.mark.parametrize("restart", [False, True])
 def test_a_running_bot_whose_position_the_account_contradicted_isnt_believed(broker, signal, alerts, bot_state, restart):
-    """It sold by hand: a single-symbol bot doesn't compare its position with the account while it holds."""
+    """It was sold by hand just now: the bot itself looks at the account with its next candle (#511)."""
     pair = short_pair(broker, signal)
     bot_state(holding=pair.amounts[0])
     assert pair.step().action == "hold" and alerts == []  # the whole short leg is there, so the bot can't hold anything
     if restart:
         pair = shared(broker, LEGS)
+    broker.pos[LEGS[0]] = 0.0
+    no_order_ever(pair, broker, signal, alerts, dict(broker.pos))
+
+
+def test_a_running_bot_that_found_its_position_gone_isnt_believed(broker, signal, alerts, bot_state):
+    """Its long position was closed by hand, and it noticed (#511). Then the short leg of the pair is liquidated."""
+    pair = short_pair(broker, signal)
+    bot_state(holding=pair.amounts[0], found=0.0)
     broker.pos[LEGS[0]] = 0.0
     no_order_ever(pair, broker, signal, alerts, dict(broker.pos))
 

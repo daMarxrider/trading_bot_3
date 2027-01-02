@@ -57,6 +57,10 @@ class FakeBroker:
     def get_balance(self):
         return {k: Balance(k, v, 0) for k, v in self.held.items()}
 
+    def leg_position(self, symbol):
+        """Never told, as most tests set a bot's position without buying it."""
+        return None
+
 
 @pytest.fixture
 def algos(monkeypatch):

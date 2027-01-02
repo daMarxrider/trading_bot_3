@@ -197,8 +197,16 @@ it holds, then start it again:
 tradebot bots checked eth-trend --position 0.02 --entry 3150   # 0: it holds nothing
 ```
 
-The same command helps when you sold a bot's coins by hand or its futures position was liquidated: the bot only says that
-there is nothing to sell, and doesn't buy again until you tell it what it holds. It never takes that from the account.
+The same command helps when you sold a bot's coins by hand or its futures position was liquidated. A live bot with a position
+compares it with the account when it starts and at every candle. When the account has less, it looks again some seconds
+later, and then sends one `error` notification, `Not on the account`. The list shows the bot as `error` with what the account
+has. It doesn't change its position by itself, so its profit still counts toward the limits, and it buys nothing until you
+tell it what it holds. What is left keeps its stop and its exits; nothing is sent for what isn't there.
+
+Coins that are locked in an order count as there, and so does a fee taken in the coin (up to 1 % of the purchase). If you hold
+more of the coin than the bot bought, it can only notice when less than its share is left. An account that doesn't answer is
+no loss: the exits go on, and the bot asks again after a growing pause. Until you have run `checked`, such a bot doesn't
+start beside another one on the same coin, as its exit would sell the other's coins.
 
 While a live position is saved, the bot doesn't start in dry-run or paper mode, on another symbol or broker: that would
 overwrite it. Add a new bot with its own name for that, or close the position and run `checked` with `--position 0`.

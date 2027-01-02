@@ -126,7 +126,8 @@ holds: the start is refused, and a bot that already runs notifies you and opens 
 already share a contract keep running and can close. The bot then takes the account's position minus what the other pairs have
 saved as its own. What the account holds in the leg's direction is closed reduce-only. Only when the other positions really
 offset the leg does the bot send an ordinary order, because the exchange would refuse a reduce-only one. It does so only while
-the other bot runs and the account never contradicted its saved position. Otherwise that file may be stale, the leg may be
+the other bot runs and the account never contradicted its saved position, neither for this bot nor for the
+other one itself. Otherwise that file may be stale, the leg may be
 liquidated, and the order would open a new position. Then the bot sends nothing, notifies you once and keeps looking. There
 are two ways out: compare the other bot's saved position with the account, correct it and start that bot, or close the pair by
 hand and run `pair-state --forget`. If a
