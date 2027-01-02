@@ -678,7 +678,7 @@ def test_a_lost_leg_is_remembered_while_the_other_is_locked(tmp_path, signal, al
     bot, broker = spot_pair(path, signal)
     coins = bot.amounts[0]
     broker.pos[MIXED[1]], broker.locked = 0.0, broker.pos[MIXED[0]]  # the short was liquidated, the coins are in an order
-    with pytest.raises(lp.CloseRefused, match="next candle"):
+    with pytest.raises(lp.CloseRefused, match="after a pause"):
         bot.step()
     s = saved(path)
     assert broker.orders == [] and s["closing"] and s["amounts"] == [coins, 0.0] and s["side"] == 1 and s["pending"] is None
@@ -1013,3 +1013,128 @@ def test_what_filled_of_the_other_pairs_trade_counts(two, broker, signal, alerts
     order["filled"] = half
     other._save({"action": "close", "started": "", "orders": [order]})
     assert one.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(-half)
+
+
+# -- what can't wait for the next candle (#500) ------------------------------------------------------------------------------
+class DayOver(BaseException):
+    pass
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Time passes only while the bot sleeps; a sleep after ``end`` stops it."""
+    class Clock:
+        now, naps, end = 1_700_006_400.0 + 2, [], 1_700_006_400.0 + 86_400  # just after midnight UTC
+
+        def sleep(self, seconds):
+            self.naps.append(seconds)
+            self.now += seconds
+            if self.now > self.end:
+                raise DayOver
+    c = Clock()
+    c.naps = []
+    monkeypatch.setattr(lp.time, "time", lambda: c.now)
+    monkeypatch.setattr(lp.time, "sleep", c.sleep)
+    return c
+
+
+def run_a_day(bot):
+    with pytest.raises(DayOver):
+        bot.run()
+
+
+def flaky(broker, call, times):
+    """``call`` of the broker fails ``times`` times."""
+    real, left = getattr(broker, call), [times]
+
+    def answer(*a, **k):
+        if left[0]:
+            left[0] -= 1
+            raise ccxt.InsufficientFunds("rejected") if "order" in call else ccxt.NetworkError("down")
+        return real(*a, **k)
+    setattr(broker, call, answer)
+
+
+def test_an_undone_close_is_tried_again_in_growing_pauses(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 4)
+    signal_was_read = []
+    closes = bot.closed_closes
+    bot.closed_closes = lambda: (signal_was_read.append(clock.now), closes())[1]
+    run_a_day(bot)
+    assert clock.naps[:4] == [15, 30, 60, 120] and len(clock.naps) == 5, "then it waits for the candle"
+    assert bot.side == 0 and len(broker.orders) == 2 and len(signal_was_read) == 1
+    assert len([k for k, _ in alerts]) == 1, "said once, not at every try"
+
+
+def test_the_pauses_have_an_upper_limit_and_end_with_the_candle(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 10_000)
+    run_a_day(bot)
+    assert max(clock.naps[:-1]) == 900 and 90 < len(clock.naps) < 110 and len(alerts) == 1 and broker.orders == []
+    assert clock.now == pytest.approx(clock.end + 2), "the next candle keeps its time"
+
+
+def test_a_partly_filled_close_is_finished_after_a_pause(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.fill_ratio[(LEGS[0], "sell")] = 0.5
+    run_a_day(bot)
+    assert clock.naps[0] == 15 and bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0) and alerts == []
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_an_unread_account_is_read_again_after_a_pause(tmp_path, broker, signal, alerts, clock, lost):
+    bot = holding(broker, tmp_path / "pair.json", signal)
+    bot.reconcile = lambda: []
+    flaky(broker, "leg_position", 12)  # the two legs, three times each, in the step and in the first try
+    if lost:
+        broker.pos[LEGS[1]] = 0.0
+    run_a_day(bot)
+    assert clock.naps[:2] == [15, 30] and len(clock.naps) == 3
+    assert [o[0] for o in broker.orders] == ([LEGS[0]] if lost else []) and bot.side == (0 if lost else 1)
+    assert len(alerts) == (2 if lost else 1)
+
+
+def test_nothing_is_opened_between_two_candles(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 2)
+    real = broker.reduce_order
+
+    def close_and_signal(*a):
+        signal["side"] = 1.0  # by the time the pair closes, the signal wants in again
+        return real(*a)
+    broker.reduce_order = close_and_signal
+    run_a_day(bot)
+    assert bot.side == 0 and len(broker.orders) == 2 and [e.action for e in bot.events[1:]] == ["close"]
+
+
+def test_a_close_of_unknown_outcome_is_never_sent_again(tmp_path, broker, signal, alerts, clock):
+    path = tmp_path / "pair.json"
+    bot, sent = opened(broker, path, signal), []
+
+    def lost_answer(*a):
+        sent.append(a)
+        raise ccxt.RequestTimeout("timed out") if len(sent) > 1 else ccxt.InsufficientFunds("rejected")
+    broker.reduce_order = lost_answer
+    with pytest.raises(PairStateError, match="may have gone through"):
+        bot.run()
+    assert len(sent) == 2 and clock.naps == [15] and saved(path)["pending"] and bot.halted and not bot.unfinished
+
+
+def test_the_kill_switch_ends_the_tries_for_an_untouched_pair(tmp_path, broker, signal, alerts, clock, kill):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 1)
+    place = broker.reduce_order
+    broker.reduce_order = lambda *a: (kill.update(on=True), place(*a))[1]
+    run_a_day(bot)
+    assert broker.orders == [] and bot.side == 1 and len(clock.naps) <= 2
+
+
+def test_a_start_with_an_open_pair_waits_for_the_account(tmp_path, broker, signal, alerts, clock):
+    path = tmp_path / "pair.json"
+    holding(broker, path, signal)
+    bot = make(broker, path)
+    flaky(broker, "leg_position", 6)  # two looks of three requests each
+    run_a_day(bot)
+    assert clock.naps[:2] == [15, 30] and bot.side == 1 and broker.orders == []
+    assert len(alerts) == 1 and "isn't watched" in alerts[0][1]
