@@ -51,6 +51,9 @@ class FakeBroker:
         self.orders.append((symbol, side, amount))
         return Order(str(len(self.orders)), symbol, side, type, amount, fill, OrderStatus.CLOSED)
 
+    def reduce_order(self, symbol, side, amount):
+        return self.place_order(symbol, side, amount)
+
     def get_balance(self):
         return {k: Balance(k, v, 0) for k, v in self.held.items()}
 

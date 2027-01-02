@@ -16,7 +16,7 @@ the bot writes the pair (side, amount in each leg) to a JSON file, atomically, a
 Every trade is written ahead: the file records the trade as *pending* before the first order and after each
 fill, and only a finished trade clears it. A restart that finds a pending trade (a crash mid-trade, or an undo
 that failed) refuses to trade until someone has looked at the account and run ``tradebot bot pair-state``
-with ``--keep`` or ``--forget``. One process per state file (#469): :func:`lock_pair`. On start the saved pair is
+with ``--keep`` or ``--forget``. One process per state file (#469): :class:`PairLock`. On start the saved pair is
 also checked against the broker's positions
 (:meth:`~tradebot.brokers.base.BaseBroker.leg_position`) where the broker can report them.
 
@@ -25,6 +25,16 @@ and what filled counts. A partly filled first leg shrinks the second to keep the
 leaves the rest open and the bot closes it at the next candle whatever the signal says. Anything whose outcome
 the bot can't know (a timeout while placing an order, a failed undo, an order that can't be cancelled) halts
 the bot with the pending trade kept in the file.
+
+Every step with an open pair first reads the account (#495), before the candles, so a dead data source doesn't hide a
+liquidation. A failed look is repeated for some seconds. A loss counts when a second look shows it too, and the loss of
+all that is left when a third one does; what is left of the pair is then closed at once. A close, once decided, is
+saved as ``intent`` before anything else, and tried at every candle until it is done, whatever the signal says.
+
+Two pairs with one contract: the exchange adds them up to one position. A pair isn't opened on a contract that another
+saved pair of the account uses. Pairs that already share one are read as the account minus what the others have saved, and
+closed there with ordinary orders, since a reduce-only one may be refused. A loss on such a leg can't be assigned to one of
+them: nothing is sent, and the user is told.
 
 Closing (#479): the account is read before the first order of a close. A leg that is gone or reversed (closed by hand,
 liquidated) gets no order, a contract that shrank is closed as far as it is there, and the other leg is closed: alone it is no
@@ -59,7 +69,7 @@ from tradebot import notify
 from tradebot.analysis.pairs import kalman_pair, rolling_pair
 from tradebot.analysis.reversion import check_filter, reversion
 from tradebot.backtest.pairs import next_side
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import AccountUnclear, BaseBroker
 from tradebot.core.models import Order, Side
 from tradebot.core.timeframes import candle_close
 from tradebot.journal import Journal
@@ -81,8 +91,8 @@ class PairStateError(RuntimeError):
 
 
 class CloseRefused(RuntimeError):
-    """The pair can't be closed now: coins of a leg are missing or locked in other orders. Nothing was sent; the bot
-    tries again at the next candle that says close."""
+    """The pair can't be closed now: coins of a leg are missing or locked in other orders, or another pair shares its
+    contract and it's unclear whose position is gone. Nothing was sent; the bot tries again at the next candle."""
 
 
 def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -> Path:
@@ -90,24 +100,62 @@ def pair_state_path(broker: str, legs: tuple[str, str], sandbox: bool = False) -
     ``$TRADEBOT_PAIR_STATE_DIR`` or the ``pair_bots`` folder of the OS config dir."""
     from tradebot.config import os_config_dir
 
-    def safe(s: str) -> str:
-        return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-")
-
     folder = os.environ.get("TRADEBOT_PAIR_STATE_DIR")
-    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") /f"{safe(broker)}{'-testnet' if sandbox else ''}_{safe(legs[0])}_{safe(legs[1])}.json"
+    return (Path(folder).expanduser() if folder else os_config_dir() / "pair_bots") / f"{_safe(broker)}{'-testnet' if sandbox else ''}_{_legs_name(legs)}"
 
 
-def lock_pair(path: Path | str) -> FileLock:
-    """The right to use the state file ``path``, for this process alone (#469): two bots on one pair would both open it.
-    The lock is a file of its own next to the state, because every write replaces the state file."""
-    path = Path(path)
-    try:
-        return FileLock(path.with_name(path.name + ".lock"))
-    except Locked:
-        raise PairStateError(f"another process is using this pair ({path}): a running pair bot, or `tradebot bot pair-state` "
-                             "waiting for an answer. Stop it first") from None
-    except OSError as exc:
-        raise PairStateError(f"can't make sure that no other process uses this pair ({path}): {exc}") from exc
+def _safe(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", s).strip("-")
+
+
+def _legs_name(legs: tuple[str, str]) -> str:
+    return f"{_safe(legs[0])}_{_safe(legs[1])}.json"
+
+
+def swapped_path(path: Path | str, legs: tuple[str, str]) -> Path | None:
+    """The state file of the same pair with its legs the other way round (#496); None for a file that isn't named after
+    the legs (:func:`pair_state_path`)."""
+    path, name = Path(path), _legs_name(legs)
+    if not path.name.endswith("_" + name) or legs[0] == legs[1]:
+        return None
+    return path.with_name(path.name.removesuffix(name) + _legs_name((legs[1], legs[0])))
+
+
+class PairLock:
+    """The right to trade a pair, for this process alone (#469): two bots on one pair would both open it. It locks a file
+    next to the state (every write replaces the state file itself), and the one of the swapped legs as well (#496): always
+    both, in the order of their names, so two starts at once can't block each other."""
+
+    def __init__(self, path: Path | str, legs: tuple[str, str]):
+        self._locks: list[FileLock] = []
+        try:
+            for p in sorted(p for p in (Path(path), swapped_path(path, legs)) if p):
+                self._locks.append(FileLock(p.with_name(p.name + ".lock")))
+        except Locked:
+            self.release()
+            raise PairStateError(f"another process is using this pair ({p}): a running pair bot, or `tradebot bot pair-state` "
+                                 "waiting for an answer. Stop it first") from None
+        except OSError as exc:
+            self.release()
+            raise PairStateError(f"can't make sure that no other process uses this pair ({p}): {exc}") from exc
+
+    def release(self) -> None:
+        while self._locks:
+            self._locks.pop().release()
+
+
+def check_swapped(path: Path | str, legs: tuple[str, str]) -> None:
+    """Raises :class:`PairStateError` when the pair is saved with its legs the other way round and isn't flat (#496): a
+    second pair on top of it would double or cancel its positions."""
+    other = swapped_path(path, legs)
+    s = read_pair_state(other) if other else None
+    if s is None or s["legs"] != [legs[1], legs[0]] or not (s["side"] or s.get("pending")):
+        return
+    b, a = legs[1], legs[0]
+    raise PairStateError(f"{a}:{b} is already saved as {b}:{a}, {'with an unfinished trade' if s.get('pending') else 'open'} "
+                         f"({other}). Give the legs in that order to go on with it: `tradebot bot pair-run {b} {a}`. Or close "
+                         f"both legs at the broker, then run `tradebot bot pair-state {b} {a}` with --forget. Use the same "
+                         "--broker and --sandbox as before")
 
 
 def _now() -> str:
@@ -150,7 +198,7 @@ def describe_pending(s: dict) -> str:
 class PairEvent:
     time: datetime
     pair: str
-    z: float
+    z: float  #: NaN, like the prices, for a close that didn't need the candles (#495)
     beta: float
     action: str  #: "open long", "open short", "close" or "hold" (long = long A / short B)
     price_a: float
@@ -180,11 +228,13 @@ class PairBot:
     on_event: Callable[[PairEvent], None] | None = None
     side: float = 0.0  #: +1 long A / short B, -1 the reverse, 0 flat
     amounts: tuple[float, float] = (0.0, 0.0)  #: what the open pair holds in each leg
+    _told: str = field(default="", init=False, repr=False)  #: the mismatch notified last, so it isn't said every candle
     events: list[PairEvent] = field(default_factory=list)
     state_path: Path | str | None = None  #: keep the open pair here across restarts (live only)
     fill_timeout: float = 30.0  #: seconds to wait for an open order before cancelling the rest
     poll_seconds: float = 1.0
     closing: bool = False  #: a close that didn't finish: the rest is closed at the next candle
+    intent: bool = False  #: a close was decided and isn't done: tried again at every candle
     opened: str | None = None  #: when the open pair was opened (ISO time)
     halted: str = ""  #: why the bot stopped trading (an outcome it can't know); a restart needs a check
     journal: Journal | None = None  #: every order is stored here (#159)
@@ -205,9 +255,13 @@ class PairBot:
             if self.dry_run:
                 raise ValueError("the pair state is only kept for live trading")
             self.state_path = Path(self.state_path)
-            self.lock = lock_pair(self.state_path)  # before the state is read, until the process ends
+            self.lock = PairLock(self.state_path, self.legs)  # before the state is read, until the process ends
             try:
+                check_swapped(self.state_path, self.legs)
                 self._resume()
+                clash = self._clash() if not self.side else ""
+                if clash:
+                    raise PairStateError(f"{self.name}: {clash}")
             except BaseException:
                 self.lock.release()
                 raise
@@ -231,7 +285,7 @@ class PairBot:
                 f"{self.name}: {describe_pending(s)}. Check the positions at the broker, then run "
                 "`tradebot bot pair-state` with --keep (the saved pair is right) or --forget (these legs are flat)")
         self.side, self.amounts, self.closing = s["side"], tuple(s["amounts"]), s["closing"]
-        self.opened = s.get("opened")
+        self.opened, self.intent = s.get("opened"), bool(s.get("intent"))
         if self.side and "unit" not in s and any(":" in leg for leg in self.legs):
             try:  # older versions booked what the exchange reported: contracts (#465)
                 sizes = [self.broker.contract_size(leg) for leg in self.legs]
@@ -245,7 +299,7 @@ class PairBot:
 
     def state(self, pending: dict | None = None) -> dict:
         return {"version": STATE_VERSION, "unit": "coins", "legs": list(self.legs), "side": self.side, "amounts": list(self.amounts),
-                "closing": self.closing, "opened": self.opened, "updated": _now(), "pending": pending}
+                "closing": self.closing, "intent": self.intent, "opened": self.opened, "updated": _now(), "pending": pending}
 
     def _save(self, pending: dict | None = None) -> None:
         if self.state_path is not None:
@@ -271,6 +325,69 @@ class PairBot:
         s = 1.0 if self.side > 0 else -1.0
         return s * self.amounts[0], -s * self.amounts[1]
 
+    def _sharing(self, leg: str) -> list[tuple[Path, dict]]:
+        """The other saved pairs of this account (broker, testnet or not) that hold, or may hold, the contract ``leg``."""
+        name = _legs_name(self.legs)
+        if self.state_path is None or ":" not in leg or not self.state_path.name.endswith("_" + name):
+            return []  # coins add up, and a file of another name doesn't say which account it belongs to
+        account, found = self.state_path.name.removesuffix(name), []
+        for path in sorted(self.state_path.parent.glob("*.json")):
+            if path == self.state_path or not path.name.startswith(account):
+                continue
+            try:
+                s = read_pair_state(path)
+            except PairStateError as exc:
+                if _safe(leg) in path.name:
+                    raise CloseRefused(f"another pair may use {leg} as well: {exc}") from exc
+                continue
+            if s and leg in s["legs"] and path.name == account + _legs_name(s["legs"]) and (s["side"] or s.get("pending")):
+                found.append((path, s))
+        return found
+
+    def _clash(self) -> str:
+        """Why no pair may be opened now: another one uses a contract of it. Empty when nothing is in the way."""
+        try:
+            for leg in self.legs:
+                for path, s in self._sharing(leg):
+                    return (f"the pair {':'.join(s['legs'])} on the same account already uses {leg} ({path}). The exchange adds "
+                            "both up to one position, so neither could be checked or closed by itself. Close that pair first, "
+                            "or trade another contract. If it is flat already, run `tradebot bot pair-state "
+                            f"{' '.join(s['legs'])}` with --forget")
+        except CloseRefused as exc:
+            return str(exc)
+        return ""
+
+    def _others(self, leg: str) -> float:
+        """The signed position in ``leg`` that other pairs have saved, with what filled of a trade they are in."""
+        total = 0.0
+        for path, s in self._sharing(leg):
+            i = s["legs"].index(leg)
+            unit = 1.0 if "unit" in s else self.broker.contract_size(leg)  # older versions saved contracts (#465)
+            total += s["side"] * (1 if i == 0 else -1) * s["amounts"][i] * unit
+            for o in (s.get("pending") or {}).get("orders", []):
+                if o["symbol"] == leg:
+                    if o.get("filled") is None:
+                        raise CloseRefused(f"the pair {':'.join(s['legs'])} trades {leg} too and has an order there whose outcome "
+                                           f"is unknown ({path}): check it with `tradebot bot pair-state {' '.join(s['legs'])}`")
+                    total += o["filled"] if o["side"] == "buy" else -o["filled"]
+        return total
+
+    def _pause(self, times: float = 5) -> None:
+        if self.poll_seconds:
+            time.sleep(times * self.poll_seconds)
+
+    def _look(self, leg: str) -> float | None:
+        """This pair's signed position in ``leg``, None when the broker never tells. Asks three times before it gives up."""
+        for last in (False, False, True):
+            try:
+                held = self.broker.leg_position(leg)
+                return None if held is None else held - self._others(leg)
+            except Exception as exc:
+                if last:
+                    raise
+                log.warning("%s: can't read the position in %s (%r); asking again", self.name, leg, exc)
+            self._pause()
+
     def reconcile(self) -> list[str]:
         """Check the saved pair against the broker's positions. Raises :class:`PairStateError` when the
         account holds less than the pair (or the other direction); returns warnings that don't stop it."""
@@ -278,7 +395,11 @@ class PairBot:
             return []
         problems, notes = [], []
         for leg, want in zip(self.legs, self.expected()):
-            held = self.broker.leg_position(leg)
+            try:
+                held = self._look(leg)
+            except Exception as exc:
+                why = str(exc) if isinstance(exc, (CloseRefused, AccountUnclear)) else "see the log"
+                raise PairStateError(f"{self.name}: can't read the position in {leg} ({why})") from exc
             if held is None:
                 if want:
                     notes.append(f"{leg}: the broker can't report positions; trusting the saved pair")
@@ -344,6 +465,12 @@ class PairBot:
         least = self.broker.check_order(buy, want[buy_leg], prices[buy_leg])
         self.broker.check_order(sell, want[1 - buy_leg] * min(1.0, least / want[buy_leg]), prices[1 - buy_leg])
         pending = self._begin(event.action)
+        clash = self._clash()  # after writing this trade down, so of two bots that open at once at least one sees the other
+        if clash:
+            self._save()
+            self._tell(f"not opened: {clash}")
+            event.action, event.amount_a, event.amount_b, event.note = "hold", 0.0, 0.0, f"not opened: {clash}"
+            return
         try:
             first, f1 = self._place(buy, Side.BUY, want[buy_leg], pending)
         except PairStateError:
@@ -397,39 +524,91 @@ class PairBot:
         event.amount_a, event.amount_b = fills
         self._save()
 
-    def _still_held(self) -> tuple[list[float], bool]:
-        """What the account still holds of each leg, at most what the pair bought, and whether a leg (or much of it) is
-        gone (#479). Such a loss is saved right here, before anything can fail: what is left is no pair, so it is closed
-        whatever the signal says, also after a restart. Raises when the account can't be read."""
-        left, lost, unread = list(self.amounts), [], None
+    def _there(self, leg: str, want: float) -> tuple[float | None, float]:
+        """``(how much of ``want`` the account holds, its signed position)``; None when the broker can't tell. Less than
+        the pair bought counts only when a second look a moment later shows it too: one wrong or empty answer must not
+        close a healthy pair (#495)."""
+        there, held = 0.0, 0.0
+        for look in range(2):
+            if look:
+                self._pause()
+            got = self._look(leg)
+            if got is None:
+                return None, 0.0
+            now = max(got if want > 0 else -got, 0.0)
+            if not look or now > there:
+                there, held = now, got
+            if there >= abs(want) * (1 - FEE_TOLERANCE):
+                break
+        return there, held
+
+    def _compare(self) -> tuple[list[float], dict[str, str], str, Exception | None]:
+        """What the account still holds of each leg, at most what the pair bought; which legs (or much of them) are gone;
+        what is wrong with a leg shared with another pair; and why a leg couldn't be read."""
+        left, lost, shared, unread = list(self.amounts), {}, "", None
         for i, (leg, want) in enumerate(zip(self.legs, self.expected())):
             if abs(want) <= EPS or (want < 0 and ":" not in leg):  # a balance of coins can't show a short
                 continue
             try:
-                held = self.broker.leg_position(leg)
+                there, held = self._there(leg, want)
+                others = self._sharing(leg)
             except Exception as exc:
                 unread = exc  # the other leg may still tell of a loss
                 continue
-            if held is None:
+            if there is None:
                 continue
-            there = max(held if want > 0 else -held, 0.0)
             if there <= (EPS if ":" in leg else left[i] * FEE_TOLERANCE):  # selling coins by hand may leave some dust
                 there = 0.0
             elif ":" not in leg:  # part of the coins is missing: _sellable decides (#478)
+                if there < left[i] * (1 - FEE_TOLERANCE):
+                    self._tell(f"{leg}: the pair holds {want:+.8g}, the account only {held:+.8g}. They were sold or moved outside "
+                               "this bot, which sends no order because of it. Check the account.")
                 continue
             if there < left[i] * (1 - FEE_TOLERANCE):
-                lost.append(f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}")
+                if others:
+                    shared = (f"{leg}: this pair holds {want:+.8g}, but next to the other pairs with this contract "
+                              f"({', '.join(':'.join(s['legs']) for _, s in others)}) the account has only {held:+.8g} for it. It "
+                              "can't be told whose position is gone, so nothing is sent. Stop these bots, close the pairs by "
+                              "hand and run `tradebot bot pair-state` with --forget for each")
+                    continue
+                lost[leg] = f"{leg}: the pair holds {want:+.8g}, the account {held:+.8g}"
             left[i] = min(left[i], there)  # never more than there is, also when it is only a little less
+        return left, lost, shared, unread
+
+    def _still_held(self, act: bool = True) -> tuple[list[float], bool]:
+        """What the account still holds of each leg, at most what the pair bought, and whether a leg (or much of it) is
+        gone (#479). Such a loss is saved right here, before anything can fail: what is left is no pair, so it is closed
+        whatever the signal says, also after a restart. Raises when the account can't be read. ``act`` False (kill
+        switch): only notify."""
+        left, lost, shared, unread = self._compare()
+        if lost and max(left) <= EPS:  # all of it gone means forgetting the pair: look once more, after a longer pause
+            self._pause(10)
+            again = self._compare()
+            if again[3] is None and again[1].keys() != lost.keys():
+                raise AccountUnclear(f"{self.name}: the account contradicts itself about the open pair")
+            left, lost, shared, unread = again
+            if unread is not None:  # not confirmed
+                raise unread
+        if lost and not act:
+            self._tell(f"{'; '.join(lost.values())}. It was closed or liquidated outside this bot. The kill switch is on, so the rest "
+                       "of the pair stays open without its hedge: close it by hand.")
+            return list(self.amounts), False
         if lost:
-            text = (f"{'; '.join(lost)}. It was closed or liquidated outside this bot, which now closes only what is left "
-                    "of the pair.")
-            log.error("%s: %s", self.name, text)
-            notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
+            self._tell(f"{'; '.join(lost.values())}. It was closed or liquidated outside this bot, which now closes only what is left "
+                       "of the pair.")
             self.amounts, self.closing = (left[0], left[1]), True
             self._save()
         if unread is not None:
             raise unread
+        if shared:
+            raise CloseRefused(shared)
         return left, bool(lost)
+
+    def _tell(self, text: str) -> None:
+        if text != self._told:
+            self._told = text
+            log.error("%s: %s", self.name, text)
+            notify.notify("error", f"Pair bot: the account doesn't match {self.name}", text)
 
     def _free(self, leg: str) -> float | None:
         """The coins of a spot ``leg`` that can be sold; None for a contract, or when the broker doesn't say."""
@@ -441,7 +620,7 @@ class PairBot:
 
     def _sellable(self, leg: str, amount: float) -> float:
         """What to sell to close ``amount`` of a leg: less when its fee was taken in the coin (#478)."""
-        if self.broker.leg_position(leg) is None:  # its balance doesn't follow the orders either: trust the saved pair
+        if ":" in leg or self.broker.leg_position(leg) is None:  # its balance doesn't follow the orders either: trust the saved pair
             return amount
         free = self._free(leg)
         if free is None or free >= amount:
@@ -449,7 +628,7 @@ class PairBot:
         if free < amount * (1 - FEE_TOLERANCE):
             raise CloseRefused(f"the pair can't be closed: {amount:.8g} {leg} to sell, but only {free:.8g} are free. The rest "
                                "is locked in another order, or was sold or moved. Nothing was sent, the bot tries again at "
-                               f"the next {'candle' if self.closing else 'close signal'}. Free the coins, or stop the bot, close the pair by hand and run "
+                               "the next candle. Free the coins, or stop the bot, close the pair by hand and run "
                                "`tradebot bot pair-state` with --forget")
         return free
 
@@ -468,7 +647,11 @@ class PairBot:
         return sent - filled
 
     def _close(self, event: PairEvent) -> None:
+        if not self.intent:  # saved first: whatever fails from here on, the next candle closes, also after a restart
+            self.intent = True
+            self._save()
         left, lost = self._still_held()  # before anything is sent
+        alone = [not self._sharing(leg) for leg in self.legs]  # else reduce-only may be refused: the account nets the pairs
         sell_leg = 0 if self.side > 0 else 1
         send = list(left)
         if left[sell_leg] > EPS:
@@ -483,7 +666,7 @@ class PairBot:
             if left[leg] <= EPS:
                 continue
             try:
-                order, f = self._place(self.legs[leg], side, send[leg], pending, closes=True)
+                order, f = self._place(self.legs[leg], side, send[leg], pending, closes=alone[leg])
             except PairStateError:
                 raise
             except Exception as exc:
@@ -494,13 +677,13 @@ class PairBot:
                 closed = True
                 left[leg] = self._unsold(order, f, send[leg])
         if max(left) <= EPS:
-            self.side, self.amounts, self.closing, self.opened = 0.0, (0.0, 0.0), False, None
+            self.side, self.amounts, self.closing, self.intent, self.opened = 0.0, (0.0, 0.0), False, False, None
         else:
             self.closing = self.closing or closed
             if self.closing:
                 self.amounts = (left[0], left[1])
             event.note = (f"closed partly; {left[0]:.8g} {self.legs[0]} / {left[1]:.8g} {self.legs[1]} left, "
-                          "closed at the next candle") if self.closing else "close failed; the pair stays open"
+                          "closed at the next candle") if self.closing else "close failed; tried again at the next candle"
         self._save()
         if error is not None:
             log.error("%s: closing failed (%s); %s", self.name, error, event.note)
@@ -521,6 +704,23 @@ class PairBot:
     def step(self) -> PairEvent:
         if self.halted:
             raise PairStateError(f"{self.name} halted: {self.halted}")
+        unread = None
+        if self.side and not self.dry_run:  # needs no candles: a dead data source must not hide a lost leg (#495)
+            note = ""
+            killed = self.guard.check()
+            if not self.closing and (killed or not self.intent):
+                try:
+                    self._still_held(act=killed is None)
+                except CloseRefused as exc:
+                    self._tell(str(exc))
+                except Exception as exc:
+                    unread = exc
+                note = "closed or liquidated outside the bot; only the rest is closed"
+            if self.closing or (self.intent and not killed):  # the switch leaves a pair alone that no order has touched yet
+                nan = float("nan")
+                event = PairEvent(datetime.now(timezone.utc), self.name, nan, nan, "close", nan, nan, dry_run=False, note=note)
+                self._or_halt(self._close, event)
+                return self._done(event)
         ca, cb = self.closed_closes()
         if len(ca) < self.window + 2:
             raise ValueError(f"need at least {self.window + 2} common candles, got {len(ca)}")
@@ -528,42 +728,52 @@ class PairBot:
         z, beta = float(roll.zscore.iloc[-1]), float(roll.beta.iloc[-1])
         pa, pb = float(ca.iloc[-1]), float(cb.iloc[-1])
         prob = float(reversion(roll.zscore, self.horizon, self.exit, self.stop, 2 * self.window)["probability"].iloc[-1])
-        new = 0.0 if self.closing else next_side(self.side, z, beta, self.entry, self.exit, self.stop, prob,
-                                                 self.min_probability)
+        new = next_side(self.side, z, beta, self.entry, self.exit, self.stop, prob, self.min_probability)
         event = PairEvent(datetime.now(timezone.utc), self.name, z, beta, "hold", pa, pb, dry_run=self.dry_run,
                           probability=prob)
-        if new == 0.0 == self.side and not self.closing and self.min_probability > 0 \
+        if new == 0.0 == self.side and self.min_probability > 0 \
                 and next_side(0.0, z, beta, self.entry, self.exit, self.stop) != 0.0:  # only the filter said no
             event.note = (f"not opened: the gap closes before the stop with {prob:.1%} chance in {self.horizon:g} "
                           f"candles, below {self.min_probability:.1%}" if prob == prob else
                           "not opened: the chance to close is unknown (the gap shows no reversion over the last "
                           f"{2 * self.window} candles, or there are fewer than {3 * self.window + 2})")
-        killed = self.guard.check()
-        if killed and not self.closing:  # a close that began before the switch is finished: no leg is left alone
+        killed = self.guard.check()  # a close that began before the switch was finished above: no leg is left alone
+        if killed:
             event.note = f"halted: {killed.message}"
         elif new != self.side:
-            try:
-                if self.side != 0.0:  # close what is open: the reverse of the entry, same amounts
-                    event.action, (event.amount_a, event.amount_b) = "close", self.amounts
-                    if self.dry_run:
-                        self.side, self.amounts = 0.0, (0.0, 0.0)
-                    else:
-                        self._close(event)
+            if self.side != 0.0:  # close what is open: the reverse of the entry, same amounts
+                event.action, (event.amount_a, event.amount_b) = "close", self.amounts
+                if self.dry_run:
+                    self.side, self.amounts = 0.0, (0.0, 0.0)
                 else:
-                    want = (self.stake / (1 + beta) / pa, self.stake * beta / (1 + beta) / pb)
-                    event.action = "open long" if new > 0 else "open short"
-                    event.amount_a, event.amount_b = want
-                    if self.dry_run:
-                        self.side, self.amounts = new, want
-                    else:
-                        self._open(new, want, event)
-            except PairStateError as exc:
-                self.halted = str(exc)
-                log.critical("%s", exc)
-                notify.notify("error", f"Pair bot halted: {self.name}", str(exc))
-                raise
+                    self._or_halt(self._close, event)
+            else:
+                want = (self.stake / (1 + beta) / pa, self.stake * beta / (1 + beta) / pb)
+                event.action = "open long" if new > 0 else "open short"
+                event.amount_a, event.amount_b = want
+                if self.dry_run:
+                    self.side, self.amounts = new, want
+                else:
+                    self._or_halt(self._open, new, want, event)
+        if unread is not None and event.action == "hold":  # a close has read it again by itself
+            log.warning("%s: can't check the open pair against the account (%r)", self.name, unread)
+            event.note = f"{event.note}; the account can't be read" if event.note else "the account can't be read"
+            notify.notify("error", f"Pair bot: can't read the account ({self.name})",
+                          "The open pair wasn't checked. See the log; the bot looks again at the next candle.")
+        return self._done(event)
+
+    def _or_halt(self, trade: Callable, *args) -> None:
+        try:
+            trade(*args)
+        except PairStateError as exc:
+            self.halted = str(exc)
+            log.critical("%s", exc)
+            notify.notify("error", f"Pair bot halted: {self.name}", str(exc))
+            raise
+
+    def _done(self, event: PairEvent) -> PairEvent:
         self.events.append(event)
-        log.info("%s %s z=%+.2f β=%.2f%s%s", self.name, event.action, z, beta, " (dry run)" if self.dry_run else "",
+        log.info("%s %s z=%+.2f β=%.2f%s%s", self.name, event.action, event.z, event.beta, " (dry run)" if self.dry_run else "",
                  f" [{event.note}]" if event.note else "")
         if self.on_event:
             self.on_event(event)
@@ -572,7 +782,11 @@ class PairBot:
     def run(self, max_steps: int | None = None) -> None:
         """Evaluate once per candle close until interrupted (or ``max_steps`` reached). A halt (an outcome the
         bot can't know) ends the loop with :class:`PairStateError`."""
-        self.reconcile()
+        try:
+            self.reconcile()
+        except PairStateError as exc:  # nobody may be looking at the console after a restart, and a leg may be open
+            notify.notify("error", f"Pair bot not started: {self.name}", str(exc))
+            raise
         n = 0
         while max_steps is None or n < max_steps:
             try:
@@ -583,7 +797,7 @@ class PairBot:
                 log.exception("pair bot step failed for %s; retrying next candle", self.name)
                 # other errors stay in the log: an exchange's may hold the signed address of the request
                 notify.notify("error", f"Pair bot step failed: {self.name}",
-                              str(exc) if isinstance(exc, CloseRefused) else "See the log; retrying next candle.")
+                              str(exc) if isinstance(exc, (CloseRefused, AccountUnclear)) else "See the log; retrying next candle.")
             n += 1
             if max_steps is not None and n >= max_steps:
                 break

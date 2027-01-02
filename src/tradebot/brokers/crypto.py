@@ -8,7 +8,7 @@ import math
 from datetime import datetime, timezone
 from typing import ClassVar
 
-from tradebot.brokers.base import BaseBroker, OrderNotSent
+from tradebot.brokers.base import AccountUnclear, BaseBroker, OrderNotSent
 from tradebot.core.models import AssetClass, Balance, Order, OrderStatus, OrderType, Side, Ticker, to_ohlc_frame
 
 _STATUS = {"open": OrderStatus.OPEN, "closed": OrderStatus.CLOSED, "canceled": OrderStatus.CANCELED,
@@ -120,14 +120,23 @@ class CcxtBroker(BaseBroker):
             for p in self.exchange.fetch_positions([symbol]):
                 if p.get("symbol") != market["symbol"]:
                     continue
-                size = float(p.get("contracts") or 0) * float(p.get("contractSize") or market.get("contractSize") or 1)
+                if p.get("contracts") is None:
+                    raise AccountUnclear(f"{symbol}: {self.name} reported a position without its size")
+                size = float(p["contracts"]) * float(p.get("contractSize") or market.get("contractSize") or 1)
                 total += -size if p.get("side") == "short" else size
             return total
-        held = self.get_balance().get(market["base"])
+        balance, base = self.exchange.fetch_balance(), market["base"]
+        sides = [balance.get(k) or {} for k in ("free", "used", "total")]
+        if not any(sides) or all(s.get(base) is None for s in sides) and any(base in s for s in sides):
+            raise AccountUnclear(f"{symbol}: {self.name} sent an empty balance")
+        held = self._balances(balance).get(base)
         return held.total if held else 0.0
 
     def get_balance(self) -> dict[str, Balance]:
-        bal = self.exchange.fetch_balance()
+        return self._balances(self.exchange.fetch_balance())
+
+    @staticmethod
+    def _balances(bal: dict) -> dict[str, Balance]:
         free, used = bal.get("free", {}), bal.get("used", {})
         return {
             asset: Balance(asset, float(free.get(asset) or 0), float(used.get(asset) or 0))

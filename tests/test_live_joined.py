@@ -31,7 +31,11 @@ def test_a_stop_sells_inside_the_candle_while_the_set_is_mixed(desk, config_dir,
     assert (name, ev.action) == ("a", "sell") and "stop 95" in ev.note
     m._runners["a"].next_due = 0
     (name, ev), = m.tick()
-    assert ev.action == "hold" and "different currencies" in ev.note, "and it doesn't buy again"
+    assert ev.action == "hold" and "another candle has to close" in ev.note, "and it doesn't buy again"
+    m._runners["a"].bot.exit_candle = 0.0  # as if that candle had closed
+    m._runners["a"].next_due = 0
+    (name, ev), = m.tick()
+    assert ev.action == "hold" and "different currencies" in ev.note, "nor later, while the set is mixed"
 
 
 @pytest.mark.parametrize("legs, newest", [(("AAPL", "MSFT"), -1), (("SOL/USDT", "ETH/USDT"), -2)])

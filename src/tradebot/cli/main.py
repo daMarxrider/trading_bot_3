@@ -5,22 +5,20 @@
 from __future__ import annotations
 
 import logging
+import sys
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
-import numpy as np
-import pandas as pd
 import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from tradebot.algorithms import ALGORITHMS, build_algorithm
 from tradebot.cli import complete
-from tradebot.brokers import BROKERS, create_broker
 from tradebot.core.registry import load_plugins
-from tradebot.core.timeframes import to_timedelta
-from tradebot.indicators import INDICATORS
+
+if TYPE_CHECKING:  # pandas and the registries cost 0.4 s: the functions that need them import them (#357)
+    import pandas as pd
 
 complete.match_case_insensitively()  # before the commands are built: "sol" TAB -> SOL/USDT
 app = typer.Typer(help="Algorithmic trading platform: charts, backtests, optimization, live bots.", no_args_is_help=True,
@@ -127,6 +125,8 @@ def _version(show: bool):
 def _main(verbose: Annotated[bool, typer.Option("-v", "--verbose")] = False,
           version: Annotated[bool, typer.Option("--version", callback=_version, is_eager=True,
                                                 help="Show the version and the disclaimer")] = False):
+    if "--help" in sys.argv[1:]:  # the help of a command needs no plugins
+        return
     from tradebot.data.providers import quiet_yfinance
 
     quiet_yfinance()
@@ -138,6 +138,13 @@ def _main(verbose: Annotated[bool, typer.Option("-v", "--verbose")] = False,
 
 
 # -- helpers ------------------------------------------------------------------------------------------
+def create_broker(name: str, **kwargs):
+    """:func:`tradebot.brokers.create_broker`, loaded with the first broker."""
+    from tradebot.brokers import create_broker as create
+
+    return create(name, **kwargs)
+
+
 def _kv_value(value: str) -> float | str:
     """A number, or ``"50%"`` kept as text for the parameter to read (only shares take a percent)."""
     text = value.strip()
@@ -162,6 +169,8 @@ def parse_kv(items: list[str]) -> dict:
 
 def parse_indicator(spec: str):
     """``name`` or ``name:k=v,k=v`` -> indicator instance; ``tf=1d`` computes it on a higher timeframe (#161)."""
+    from tradebot.indicators import INDICATORS
+
     name, _, args = spec.partition(":")
     items = [a for a in args.split(",") if a]
     tf = [a.partition("=")[2].strip() for a in items if a.partition("=")[0].strip() == "tf"]
@@ -233,6 +242,7 @@ def _market_columns(algorithm) -> list[str]:
 
 def make_algo(name: str, params: list[str], members: str | None, entry: str | None = None, exit: str | None = None,
               fills: str | None = None, sizing: str | None = None, direction: str | None = None):
+    from tradebot.algorithms import build_algorithm
     from tradebot.algorithms.direction import directed
     from tradebot.algorithms.sizing import PREFIX, sized
 
@@ -307,6 +317,10 @@ def warn_not_beaten(bl, where: str, who: str = "the strategy") -> None:
 def list_(kind: Annotated[str, typer.Argument(help="algorithms | indicators | brokers", autocompletion=complete.choices(
         ("algorithms", "strategies"), ("indicators", ""), ("brokers", "")))] = "algorithms"):
     """List registered algorithms, indicators or brokers (built-ins and plugins)."""
+    from tradebot.algorithms import ALGORITHMS
+    from tradebot.brokers import BROKERS
+    from tradebot.indicators import INDICATORS
+
     reg = {"algorithms": ALGORITHMS, "indicators": INDICATORS, "brokers": BROKERS}.get(kind)
     if reg is None:
         raise typer.BadParameter("choose algorithms, indicators or brokers")
@@ -754,6 +768,7 @@ def optimize(
 
     ``--meta N`` tunes the optimizer's own settings: N combinations, each ranked by a walk-forward
     (``--walk-forward`` folds, default 5), the winner scored once on a holdout nothing else has seen."""
+    from tradebot.algorithms import ALGORITHMS
     from rich.progress import Progress
 
     from tradebot.optimize import OPTIMIZERS, run_comparison, select_backend
@@ -1143,6 +1158,8 @@ def evolve(
     The data is split by date: rules evolve on the training part (scored in --segments stretches on every
     symbol), the best ones are compared on the validation part, and the winner is scored once on the
     newest --test part, next to buy & hold and monthly investing. --save writes it as a plugin."""
+    from tradebot.algorithms import ALGORITHMS
+    from tradebot.indicators import INDICATORS
     from pathlib import Path
 
     from rich.progress import Progress
@@ -2017,7 +2034,7 @@ def bot_pair_run(
     The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it
     can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart;
     a trade that didn't finish makes the next start refuse until the account has been checked. A second --live
-    process on the same pair is refused."""
+    process on the same pair is refused, in either order of the legs."""
     from tradebot.journal import Journal
     from tradebot.live import PairBot, PairStateError, pair_state_path
 
@@ -2039,7 +2056,7 @@ def bot_pair_run(
                       state_path=pair_state_path(broker, legs, sandbox) if live else None,
                       journal=Journal() if journal else None,
                       on_event=lambda e: console.print(
-                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair} z={e.z:+.2f} β={e.beta:.2f}"
+                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair}" + (f" z={e.z:+.2f} β={e.beta:.2f}" if e.z == e.z else "")
                           + (f" p={e.probability:.0%}" if e.probability == e.probability else "")
                           + f" → [bold]{e.action}[/]"
                           + (f" {e.amount_a:.6g} {legs[0]} / {e.amount_b:.6g} {legs[1]}" if e.action != "hold" else "")
@@ -2083,8 +2100,9 @@ def bot_pair_state(
     from tradebot.live.pairs import (
         STATE_VERSION,
         PairStateError,
+        PairLock,
+        check_swapped,
         describe_pending,
-        lock_pair,
         pair_state_path,
         read_pair_state,
         write_json_atomic,
@@ -2096,16 +2114,18 @@ def bot_pair_state(
     path = pair_state_path(broker, (leg_a, leg_b), sandbox)
     if keep or forget:
         try:  # before the state is read: a running bot would overwrite the change, or trade on what it replaced (#469)
-            lock = lock_pair(path)
+            lock = PairLock(path, (leg_a, leg_b))
         except PairStateError as e:
             console.print(f"[bold red]not changed:[/] {e}")
             raise typer.Exit(1) from None
         ctx.call_on_close(lock.release)
     try:
         s = read_pair_state(path)
+        if s is None:  # somebody may look for the pair with its legs the other way round (#496)
+            check_swapped(path, (leg_a, leg_b))
     except PairStateError as e:
         console.print(f"[bold red]{e}[/]")
-        if not forget:
+        if not (forget and path.is_file()):  # --forget repairs an unreadable file, but only the one it was asked for
             raise typer.Exit(1) from None
         s = None
     if s is None and not forget:
@@ -2242,6 +2262,8 @@ def dividends(broker: Annotated[list[str], typer.Option(help="Broker(s) to aggre
     Export CSV) set with ``transactions_csv`` under ``[brokers.scalable]``. The history also reads a trades file
     (``trades_csv``: date,symbol,quantity, a sale negative) and the journal's live trades. Upcoming dates marked ~
     are estimated from the payment history, not announced. A projection is arithmetic on past growth, not a forecast."""
+    import pandas as pd
+
     from tradebot import dividends as dv
     from tradebot import fundamentals
     from tradebot.core.models import AssetClass
@@ -2456,6 +2478,8 @@ def portfolio_analytics(
     """Portfolio over time (time- and money-weighted return vs a benchmark, from the journal, and
     against the same deposits invested in the benchmark), correlation matrix, risk shares and
     rebalancing suggestions toward a target allocation."""
+    import pandas as pd
+
     from tradebot.data import MarketDataEngine
     from tradebot.journal import Journal
     from tradebot.portfolio_account import price_rules, value_holdings
@@ -2567,6 +2591,8 @@ def screen(
         "added when a filter uses one, e.g. -f \"pe < 15\" -f \"dividend_yield > 0.03\"")] = False,
 ):
     """Screen symbols by technicals, volume, market cap and fundamentals."""
+    import pandas as pd
+
     from tradebot.data import MarketDataEngine
     from tradebot.screener import run_screen
 
@@ -2620,6 +2646,8 @@ def scan(
                                          "(event kind scanner)")] = False,
 ):
     """Scan symbols with one indicator, filtered on its values and alerts (the Scanner tab's engine)."""
+    import numpy as np
+
     from tradebot import scanner
 
     params = {}
@@ -2680,6 +2708,8 @@ def _watchlist(name: str | None) -> list[str]:
 
 
 def _fmt_cell(col, v):
+    import pandas as pd
+
     if isinstance(v, str):
         return v
     if pd.isna(v):
@@ -2784,6 +2814,8 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
     ``tradebot backtest ... --flat-around-events 2``. ``--dividends`` adds the dividend dates (#270): past and
     announced ex-dates, payment dates, and the estimated next ex-date of a regular payer (marked ~);
     ``--earnings`` the earnings dates."""
+    import pandas as pd
+
     from tradebot import economic
 
     if impact not in economic.IMPACTS:
@@ -2811,6 +2843,8 @@ def calendar(days: Annotated[int, typer.Option(help="Days ahead to show")] = 14,
 
 
 def _company_calendar(start: pd.Timestamp, end: pd.Timestamp, brokers: list[str], kinds: tuple[str, ...]) -> None:
+    import pandas as pd
+
     from tradebot import dividends as dv
     from tradebot import fundamentals
     from tradebot.config import watchlists
@@ -2852,6 +2886,9 @@ def market(symbol: Annotated[str, typer.Argument(help="A crypto pair, e.g. BTC/U
     All from free sources that need no key; what can't be fetched (offline, rate limited, no perpetual for the
     symbol) is named instead. Use the same data as indicators (``funding``, ``open_interest``, ``oi_change``,
     ``fear_greed``, ``mvrv``, ``active_addresses``) in ``chart``, ``backtest`` rules and ``evolve --market-data``."""
+    import pandas as pd
+
+    from tradebot.core.timeframes import to_timedelta
     from tradebot.data.market import SOURCES, MarketData, MarketDataError, is_crypto
 
     if not is_crypto(symbol):
@@ -3100,6 +3137,8 @@ def pair_scan(symbols: Annotated[list[str], typer.Argument(help="Symbols to sear
 def halving(live: Annotated[bool, typer.Option(
         help="Also forecast from the current chain tip's pace (asks the Blockstream API)")] = False):
     """Past Bitcoin halvings, how far each was from the 4-year rule, and the forecast of the next ones."""
+    import pandas as pd
+
     from tradebot.analysis import halving as hv
 
     def day(ts):

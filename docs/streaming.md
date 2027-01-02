@@ -38,6 +38,14 @@ candle is sold at that candle's close. With streaming (the default; `--no-stream
 * **Entries**, the exit rule and `max_hold` still act at the close, as in the backtest. A limit entry (`limit_pct`,
   `limit_atr`) is bought at the close of the candle it would have filled on.
 
+After a stop, a take-profit or a halt has sold everything, the bot doesn't buy again at the close of that candle, as in the
+backtest. The next entry is possible when the candle after it has closed, also when the strategy still wants in. Bots of a
+set and `bot run --live` remember that across a restart, and which take-profits they have sold. A dry-run or paper
+`bot run` keeps no state, so after a restart it may buy again.
+
+Only prices from after the entry count. A bot that buys while a candle is running ignores how low or high that candle was
+before, until it makes a new low or high.
+
 A sale that fails inside the candle (the exchange refuses it, the coins are locked in another order, nothing fills) sends
 one `error` [notification](live-trading.md#notifications). The bot tries again after 2 seconds, then 4, 8 and so on, at
 most a minute apart, and at every close. You hear of it again when the reason changes, or when it fails after a sale that

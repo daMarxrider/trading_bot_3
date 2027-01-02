@@ -2,9 +2,12 @@
 # Copyright (C) 2026 daMarxrider
 """tradebot - extensible algorithmic trading platform.
 
-Importing the package registers all built-in indicators, algorithms and brokers.
+The built-in indicators, algorithms and brokers register themselves when ``tradebot.indicators``, ``.algorithms`` and
+``.brokers`` are imported, which whoever reads a registry does. Not here: they load pandas, and every command and Tab
+completion would wait for it (#357).
 """
 
+import importlib
 import re
 import subprocess
 import sys
@@ -36,4 +39,9 @@ def source_version(root: Path, fallback: str) -> str:
 if not getattr(sys, "frozen", False):  # running from source: the stamped number above is stale, ask git
     __version__ = source_version(Path(__file__).resolve().parents[2], __version__)
 
-from tradebot import algorithms, brokers, indicators  # noqa: E402,F401  (populate registries)
+
+def __getattr__(name: str):
+    """``tradebot.indicators`` after a plain ``import tradebot``, as plugins may use it."""
+    if name in ("algorithms", "brokers", "indicators"):
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

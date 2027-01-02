@@ -43,16 +43,30 @@ def test_without_exits_or_limits_a_price_inside_the_candle_does_nothing():
     assert bot.on_price(1.0) is None and bot.holding > 0
 
 
-def test_a_failing_price_tick_is_logged_and_the_stream_goes_on(caplog):
+TICK = SimpleNamespace(price=90.0, candle=(0, 100.0, 100.0, 90.0, 90.0))
+
+
+def test_a_failing_sale_inside_the_candle_is_logged_and_the_stream_goes_on(caplog, quiet_notifications):
     bot = holding_bot()
     bot.levels = {"stop": 99.0}
 
-    def broken_sell(event, target=0.0):
+    def broken_sell(event, target=0.0, reason=""):
         raise ConnectionError("exchange down")
 
     bot._sell = broken_sell
-    tick = SimpleNamespace(price=90.0, candle=(0, 100.0, 100.0, 90.0, 90.0))
-    bot._on_tick(tick)  # must not raise: it runs on the stream's thread
+    bot._on_tick(TICK)  # must not raise: it runs on the stream's thread
+    assert "stop 99 reached inside the candle, but selling failed" in caplog.text and "exchange down" in caplog.text
+    assert quiet_notifications == [("error", "Not sold: BTC/USDT")] and bot.holding > 0
+
+
+def test_a_failing_price_tick_is_logged_and_the_stream_goes_on(caplog):
+    bot = holding_bot()
+
+    def broken(*_):
+        raise RuntimeError("anything else")
+
+    bot.on_price = broken
+    bot._on_tick(TICK)
     assert "intrabar check failed for BTC/USDT" in caplog.text
 
 

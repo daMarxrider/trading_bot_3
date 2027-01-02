@@ -8,7 +8,7 @@ import json
 import ccxt
 import pytest
 
-from tradebot.brokers.base import OrderNotSent
+from tradebot.brokers.base import AccountUnclear, OrderNotSent
 from tradebot.brokers.crypto import BinanceBroker, CcxtBroker, KucoinBroker
 from tradebot.live import PairBot, TradingBot, pairs
 from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec
@@ -136,14 +136,17 @@ def test_a_sale_never_turns_the_position_short(kucoin):
 
 
 @pytest.mark.parametrize("held", [0, -100])
-def test_without_a_long_position_nothing_is_sold(kucoin, held):
+def test_without_a_long_position_nothing_is_sold(kucoin, held, monkeypatch):
+    told = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text: told.append((kind, title)))
     bot, step = bot_on(kucoin)
     step(1.0)
     kucoin.held[BTC] = held  # liquidated, or turned short by hand
     ev = step(0.0)
     assert ev.action == "hold" and "no long position" in ev.note and len(kucoin.sent) == 1
     bot.stream, bot.levels = object(), {"stop": 95.0, "take_profits": []}
-    assert "no long position" in bot.on_price(90.0).note and bot.on_price(90.0) is None, "said once, not at every price"
+    assert bot.on_price(90.0) is None and bot.on_price(80.0) is None and len(kucoin.sent) == 1
+    assert told == [("error", f"Not sold: {BTC}")], "said once, not again at every price (#477)"
 
 
 # -- what isn't certain is refused ----------------------------------------------------------------------------------------
@@ -337,3 +340,24 @@ def test_binance_gets_reduce_only_on_futures_and_not_on_spot():
     (spot, _, a), (futures, method, b), (_, _, c) = sent
     assert "/api/v3/order" in spot and "/fapi/v1/order" in futures and method == "POST"
     assert ["reduceOnly=true" in x for x in (a, b, c)] == [False, True, False] and "reduceOnly" not in a + c
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"info": {}}, {"free": {}, "used": {}, "total": {}},
+    {"free": {"BTC": None, "USDT": 1.0}, "used": {"BTC": None}, "total": {"BTC": None}}])
+def test_an_empty_or_incomplete_balance_is_not_zero(answer):
+    ex = Plain({**market(BTC, 1.0), "contract": False})
+    ex.fetch_balance = lambda: answer
+    with pytest.raises(AccountUnclear):
+        BinanceBroker(exchange=ex).leg_position("BTC/USDT")
+    ex.fetch_balance = lambda: {"free": {"USDT": 5.0}, "used": {}, "total": {"USDT": 5.0}}
+    assert BinanceBroker(exchange=ex).leg_position("BTC/USDT") == 0.0, "other coins are there: this one is really gone"
+
+
+def test_a_position_without_its_size_is_not_zero():
+    ex = Plain(market(BTC, 1.0))
+    ex.has, ex.fetch_positions = {"fetchPositions": True}, lambda s: [{"symbol": BTC, "contracts": None, "side": "long"}]
+    with pytest.raises(AccountUnclear):
+        BinanceBroker(exchange=ex).leg_position(BTC)
+    ex.fetch_positions = lambda s: []  # how exchanges report that nothing is open
+    assert BinanceBroker(exchange=ex).leg_position(BTC) == 0.0

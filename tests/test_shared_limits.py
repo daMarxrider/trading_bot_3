@@ -180,7 +180,9 @@ def watch_stop(fund, stop=95.0):
     """What the intrabar stop of ``a`` does at 90."""
     b = fund.m._runners["a"].bot
     b.levels = {"stop": stop}
-    return b.on_price(90.0)
+    ev = b.on_price(90.0)
+    b.exit_candle = 0.0  # as if the candle after that had closed: entries are possible again
+    return ev
 
 
 @pytest.mark.parametrize("how", ["restart", "reload"])

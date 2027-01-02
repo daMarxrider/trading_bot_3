@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Runs the test suite on every pull request; release.yml reuses it when a build has no green run to rely on.
 # `pytest` (Linux) and `pytest-os`, the same suite on Windows and macOS (#6), are all required status checks for
-# merging into main: `pytest`, `pytest (windows-latest)` and `pytest (macos-latest)`. Tests marked slow run only on PRs
-# labelled `slow tests` (adding the label reruns the job).
+# merging into main: `pytest`, `pytest (windows-latest)` and `pytest (macos-latest)`. Tests marked slow have their own
+# workflow, slow-tests.yml. Labels must not start this one (#371): a PR opened with a label would start it twice, and the
+# required checks of the run that is cancelled then block the merge.
 # No run on pushes to main (#361): main's ruleset makes a PR's branch be up to date before it merges, so the PR's run
 # already tested the exact tree that lands; release.yml checks that before it builds.
 # pytest runs in parallel here (pytest-xdist, one worker per vCPU). `--dist loadfile` keeps every test module in one
@@ -11,7 +12,7 @@ name: tests
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   workflow_call:
 
 concurrency:
@@ -58,7 +59,7 @@ jobs:
         run: uv sync --extra gui --python 3.14
 
       - name: Test
-        run: uv run pytest -q -n auto --dist loadfile ${{ contains(github.event.pull_request.labels.*.name, 'slow tests') && '--slow' || '' }}
+        run: uv run pytest -q -n auto --dist loadfile
         env:
           QT_QPA_PLATFORM: offscreen
 
@@ -81,6 +82,6 @@ jobs:
         run: uv sync --extra gui --python 3.14
 
       - name: Test
-        run: uv run pytest -q -n auto --dist loadfile ${{ contains(github.event.pull_request.labels.*.name, 'slow tests') && '--slow' || '' }}
+        run: uv run pytest -q -n auto --dist loadfile
         env:
           QT_QPA_PLATFORM: offscreen
