@@ -60,6 +60,10 @@ class OrderNotSent(ValueError):
     """The broker class refused an order itself; nothing was sent."""
 
 
+class AccountUnclear(RuntimeError):
+    """The account's answer is empty or incomplete: what it holds is unknown, not zero."""
+
+
 class BaseBroker(ABC):
     name: ClassVar[str]
     title: ClassVar[str] = ""  #: display name, e.g. "KuCoin" (default: ``name`` capitalised)
@@ -129,7 +133,8 @@ class BaseBroker(ABC):
         return None
 
     def leg_position(self, symbol: str) -> float | None:
-        """Signed amount held in ``symbol`` (negative = short), ``None`` when the broker can't tell.
+        """Signed amount held in ``symbol`` (negative = short), ``None`` when the broker never can tell.
+        Raises when it can't right now, :class:`AccountUnclear` for an answer with a hole in it.
 
         Used by the pair bot to check its saved pair against the account after a restart (#122) and before it closes
         the pair (#479)."""

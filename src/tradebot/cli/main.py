@@ -2001,7 +2001,7 @@ def bot_pair_run(
     The short leg is a plain sell, so the broker needs margin or futures for it: give the legs as symbols it
     can short. With --live the open pair is saved (`bot pair-state` shows it) and picked up after a restart;
     a trade that didn't finish makes the next start refuse until the account has been checked. A second --live
-    process on the same pair is refused."""
+    process on the same pair is refused, in either order of the legs."""
     from tradebot.journal import Journal
     from tradebot.live import PairBot, PairStateError, pair_state_path
 
@@ -2023,7 +2023,7 @@ def bot_pair_run(
                       state_path=pair_state_path(broker, legs, sandbox) if live else None,
                       journal=Journal() if journal else None,
                       on_event=lambda e: console.print(
-                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair} z={e.z:+.2f} β={e.beta:.2f}"
+                          f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair}" + (f" z={e.z:+.2f} β={e.beta:.2f}" if e.z == e.z else "")
                           + (f" p={e.probability:.0%}" if e.probability == e.probability else "")
                           + f" → [bold]{e.action}[/]"
                           + (f" {e.amount_a:.6g} {legs[0]} / {e.amount_b:.6g} {legs[1]}" if e.action != "hold" else "")
@@ -2067,8 +2067,9 @@ def bot_pair_state(
     from tradebot.live.pairs import (
         STATE_VERSION,
         PairStateError,
+        PairLock,
+        check_swapped,
         describe_pending,
-        lock_pair,
         pair_state_path,
         read_pair_state,
         write_json_atomic,
@@ -2080,16 +2081,18 @@ def bot_pair_state(
     path = pair_state_path(broker, (leg_a, leg_b), sandbox)
     if keep or forget:
         try:  # before the state is read: a running bot would overwrite the change, or trade on what it replaced (#469)
-            lock = lock_pair(path)
+            lock = PairLock(path, (leg_a, leg_b))
         except PairStateError as e:
             console.print(f"[bold red]not changed:[/] {e}")
             raise typer.Exit(1) from None
         ctx.call_on_close(lock.release)
     try:
         s = read_pair_state(path)
+        if s is None:  # somebody may look for the pair with its legs the other way round (#496)
+            check_swapped(path, (leg_a, leg_b))
     except PairStateError as e:
         console.print(f"[bold red]{e}[/]")
-        if not forget:
+        if not (forget and path.is_file()):  # --forget repairs an unreadable file, but only the one it was asked for
             raise typer.Exit(1) from None
         s = None
     if s is None and not forget:
