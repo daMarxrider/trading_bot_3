@@ -6,10 +6,10 @@ The bot set lives in ``bots.toml`` next to ``config.toml`` (``$TRADEBOT_BOTS`` o
 reboot: ``tradebot bots run`` starts every enabled bot again (run it from a systemd unit, a login item or cron's
 ``@reboot``). The file is hand-editable; ``tradebot bots add``/``remove`` and the app's Bots page rewrite it whole::
 
-    [limits]                      # shared by every bot of one manager; 0 or missing: off
+    [limits]                      # shared by the bots of one mode (live, paper, dry); 0 or missing: off
     max_total_exposure = 500      # quote value of all open positions together, after an entry
     max_open_positions = 3        # bots holding a position at the same time
-    max_daily_loss = 50           # realised + open loss of all bots in one UTC day: every bot halts until tomorrow
+    max_daily_loss = 50           # realised + open loss of them all in one UTC day: they halt until tomorrow
     close_on_halt = false         # also sell the open positions when that daily limit halts them
 
     [[bots]]
@@ -31,7 +31,7 @@ position. ``<name>.lock`` is locked while a process runs the bot, so no second o
 A ``<name>.stop`` file asks the process running the bot to stop it (``tradebot bots stop``).
 
 One scheduler thread steps all bots, each just after its candle closes, so bots that share a broker (the paper account)
-never trade at the same time.
+never trade at the same time. With a ``stream_factory`` it also hands them the prices in between (#475).
 """
 
 from __future__ import annotations
@@ -50,20 +50,21 @@ from collections import deque
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from tradebot import notify
 from tradebot.config import config_path, os_config_dir
 from tradebot.core.timeframes import candle_close, to_timedelta
 from tradebot.live.bot import BotEvent, TradingBot
 from tradebot.live.lock import FileLock, Locked
-from tradebot.live.orders import FEE_TOLERANCE
+from tradebot.live.orders import FEE_TOLERANCE, in_words
 from tradebot.live.risk import RiskEvent, RiskLimits, check_limit, check_stake, check_tradable
 from tradebot.live.state import write_json_atomic
 
 log = logging.getLogger(__name__)
 
 MODES = ("dry", "paper", "live")
+GROUPS = {"dry": "dry-run", "paper": "paper", "testnet": "testnet", "live": "live"}  #: bots measured together (#471)
 HEARTBEAT = 60.0  #: seconds between state writes of an idle running bot
 STALE = 3 * HEARTBEAT  #: a state file whose heartbeat is older than this belongs to no running process
 EVENTS_KEPT = 30
@@ -81,6 +82,11 @@ def state_dir() -> Path:
 
 def _slug(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("._") or "bot"
+
+
+def _same_file(a: str, b: str) -> bool:
+    """Whether two bots of these names keep their state in one file (#482); Windows and macOS ignore the case."""
+    return _slug(a).casefold() == _slug(b).casefold()
 
 
 # --- definitions -----------------------------------------------------------------------------------------
@@ -178,7 +184,7 @@ class BotSpec:
 
 @dataclass
 class AccountLimits:
-    """Limits all bots of one manager share; 0/None switches one off."""
+    """Limits the bots of one manager share, those of each mode among themselves; 0/None switches one off."""
 
     max_total_exposure: float | None = None  #: quote value of every open position together, after an entry
     max_open_positions: int = 0  #: bots holding a position at once
@@ -196,6 +202,10 @@ class AccountLimits:
 
     def active(self) -> bool:
         return bool(self.max_total_exposure or self.max_open_positions or self.max_daily_loss)
+
+    def money(self) -> list[str]:
+        """The limits that are on and add up amounts of money."""
+        return [k for k in ("max_total_exposure", "max_daily_loss") if getattr(self, k)]
 
     def describe(self) -> str:
         parts = []
@@ -220,15 +230,26 @@ class BotSet:
         raise KeyError(f"no bot named {name!r}")
 
     def put(self, spec: BotSpec, old_name: str | None = None) -> None:
-        """Add ``spec`` or replace the bot named ``old_name`` (default: its own name), keeping its place."""
+        """Add ``spec`` or replace the bot named ``old_name`` (default: its own name), keeping its place. A new name must
+        have its own state file (#482); a bot that shares one already can still be edited."""
         key = old_name or spec.name
-        if spec.name != key and any(b.name == spec.name for b in self.bots):
+        names = [b.name for b in self.bots]
+        if spec.name != key and spec.name in names:
             raise ValueError(f"there already is a bot named {spec.name!r}")
+        if spec.name not in names:
+            for other in names:
+                if other != key and _same_file(other, spec.name):
+                    raise ValueError(f"the name {spec.name!r} is too close to {other!r}: both bots would keep their state "
+                                     f"in the file {_slug(spec.name)}.json. Use other letters or digits")
         for i, b in enumerate(self.bots):
             if b.name == key:
                 self.bots[i] = spec
                 return
         self.bots.append(spec)
+
+    def sharing(self, name: str) -> list[str]:
+        """The other bots whose state would be in the file of ``name`` (written by hand or by an older version)."""
+        return [b.name for b in self.bots if b.name != name and _same_file(b.name, name)]
 
     def remove(self, name: str) -> None:
         self.get(name)
@@ -236,7 +257,8 @@ class BotSet:
 
 
 def load_bots(path: Path | None = None) -> BotSet:
-    """The bot set from ``bots.toml``; a missing file is an empty set. Raises ValueError on a broken file."""
+    """The bot set from ``bots.toml``; a missing file is an empty set. Raises ValueError on a broken file. Names that lead
+    to one state file are loaded, so they can be changed and the other bots run; :meth:`BotManager.start` refuses them."""
     path = path or bots_path()
     if not path.is_file():
         return BotSet()
@@ -312,15 +334,24 @@ class _Today:
 
 
 class AccountGuard:
-    """The :class:`AccountLimits` over the bots ``bots()`` returns (TradingBot objects).
+    """The :class:`AccountLimits` over the bots ``bots()`` returns (TradingBot objects). The manager has one guard for
+    each of its :data:`GROUPS`, so that made-up profits never hide real losses (#471); ``group`` names it.
 
     The day's profit is the sum of what each bot made since 00:00 UTC. A bot that joins brings only what it made
     earlier today (never its older profit), one that leaves leaves its result of the day behind, so neither changes
-    the total. The manager calls :meth:`join` and :meth:`leave`; a bot it didn't announce joins at its first check."""
+    the total. The manager calls :meth:`join` and :meth:`leave`; a bot it didn't announce joins at its first check.
+
+    While :attr:`blocked` says why the bots' money can't be added up, nobody enters and the sum halts nobody, so what is
+    held keeps its exits (#472)."""
 
     def __init__(self, limits: AccountLimits, bots: Callable[[], list[TradingBot]],
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, group: str = "",
+                 unchecked: Callable[[], list[tuple[str, float]]] = list, refresh: Callable[[], object] = lambda: None):
         self.limits, self._bots, self._clock = limits, bots, clock
+        self._unchecked = unchecked  # (name, value) of the bots that don't run and have an order of unknown outcome
+        self._refresh = refresh  # brings ``blocked`` up to date, before an entry
+        self.blocked = ""  #: set by the manager; checks read it on every price, so they only look at this
+        self._all = f"all {GROUPS[group]} bots" if group else "all bots"
         self._lock = threading.RLock()  # bots start and stop in the GUI thread, and check in the scheduler's
         self._day = None
         self._running: dict[int, _Today] = {}  # by id(bot)
@@ -330,6 +361,13 @@ class AccountGuard:
     @property
     def close_on_halt(self) -> bool:
         return self.limits.close_on_halt
+
+    def update(self, limits: AccountLimits, blocked: str) -> None:
+        """Both at once: a check in between could halt on a sum of different currencies."""
+        with self._lock:
+            if blocked and not self.blocked:
+                log.warning("account guard: no entries: %s", blocked)
+            self.limits, self.blocked = limits, blocked
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), timezone.utc)
@@ -363,6 +401,12 @@ class AccountGuard:
             if t is not None:
                 self._left[name] = t.result()
 
+    def left(self, name: str) -> float:
+        """What ``name`` made today in this group, when it doesn't run in it now."""
+        with self._lock:
+            self._roll(self._now())
+            return self._left.get(name, 0.0)
+
     def today(self, bot: TradingBot) -> tuple[str, float]:
         """The day (ISO date) and what ``bot`` made in it, for its state file."""
         with self._lock:
@@ -386,23 +430,38 @@ class AccountGuard:
                 return "the bots' profit is not a number (bad price data); no trading until prices are valid again"
             lost = -(sum(self._left.values()) + sum(t.result() for t in self._running.values()))
             lim = self.limits.max_daily_loss
-            new = self.halted is None and bool(lim) and lost >= lim
+            new = self.halted is None and not self.blocked and bool(lim) and lost >= lim
             if new:
-                self.halted = f"all bots lost {lost:.2f} today (shared limit {lim:g})"
+                self.halted = f"{self._all} lost {lost:.2f} today (shared limit {lim:g})"
             halted = self.halted
         if new:
             log.warning("account guard: %s", halted)
-            notify.notify("risk", "Risk guard: all bots", halted)
+            notify.notify("risk", f"Risk guard: {self._all}", halted)
         return halted
 
     def check_entry(self, bot: TradingBot, value: float) -> str | None:
-        others = [b for b in self._bots() if b is not bot and b.holding > 0]
-        lim = self.limits
-        if lim.max_open_positions and len(others) >= lim.max_open_positions:
-            return f"{len(others)} bots already hold a position (shared limit {lim.max_open_positions})"
-        exposure = sum(b.holding * (b.last_price or b.entry_price) for b in others)
-        if lim.max_total_exposure and exposure + value > lim.max_total_exposure:
-            return f"all bots' exposure {exposure + value:.2f} above the shared limit {lim.max_total_exposure:g}"
+        """Why ``bot`` may not buy for ``value`` now, or None. An order of unknown outcome counts at its worst: a buy as
+        filled, a sale as not (#484)."""
+        self._refresh()
+        if self.blocked:
+            return self.blocked
+        running = [b for b in self._bots() if b is not bot and (b.holding > 0 or b.pending)]
+        saved = self._unchecked()  # after the running ones: a bot that stops in between counts twice rather than never
+        lim, count = self.limits, len(running) + len(saved)
+        orders = [b.symbol for b in running if b.pending] + [name for name, _ in saved]
+        note = f", counting the unchecked orders of {', '.join(orders)}" if orders else ""
+        if lim.max_open_positions and count >= lim.max_open_positions:
+            return f"{count} bots already hold a position (shared limit {lim.max_open_positions}{note})"
+        if not lim.max_total_exposure:
+            return None
+        unknown = [name for name, worth in saved if not math.isfinite(worth)]
+        if unknown:
+            return (f"nobody knows how much the unchecked order of {', '.join(unknown)} is worth, which the shared limit "
+                    f"{lim.max_total_exposure:g} has to count; check the account and tell the bot what it holds")
+        exposure = sum((b.holding + (b.pending_buy if b.pending else 0.0)) * (b.last_price or b.entry_price) for b in running) \
+            + sum(worth for _, worth in saved)
+        if not exposure + value <= lim.max_total_exposure:  # also when a price is NaN
+            return f"{self._all}' exposure {exposure + value:.2f} above the shared limit {lim.max_total_exposure:g}{note}"
         return None
 
 
@@ -470,6 +529,8 @@ class _Runner:
         self.lock: FileLock | None = None  #: held while ``bot`` runs, so no other process runs it
         self.ordered = False  #: the state was saved with an order on its way; its outcome has to follow
         self.ticks: queue.Queue | None = None  #: the prices of the bot's stream, not handled yet
+        self.streaming: tuple | None = None  #: which of the manager's streams it follows
+        self.watched = False  #: the scheduler has seen to its stream
         self.stopping = False  #: stopped in the middle of a step: the scheduler's thread finishes and saves it
 
     @property
@@ -480,6 +541,39 @@ class _Runner:
 def _account(spec: BotSpec) -> tuple[str, bool]:
     """Where a bot's position is: the broker and whether it is the testnet (there is one paper account)."""
     return spec.broker_name, spec.sandbox and spec.mode != "paper"
+
+
+def _group(mode: str | None, sandbox) -> str | None:
+    """Which bots share their limits: those of one mode, and testnet money is no real money either (#471)."""
+    return "testnet" if mode == "live" and sandbox else mode
+
+
+def _currency(symbol: str) -> str:
+    """What the amounts of a bot on ``symbol`` are in, US dollar stablecoins as USD (#472); "" when nobody knows yet. A
+    stock's is taken from Yahoo's way of writing it, or from the cache: a start doesn't wait for the network."""
+    from tradebot.data.currency import quote_currency
+    from tradebot.isin import EUR_SUFFIXES
+    from tradebot.symbols import kept_currency
+
+    symbol = symbol.strip().upper()
+    if "/" in symbol:
+        return quote_currency(symbol)[0]
+    if known := kept_currency(symbol, lambda _: ""):
+        return known  # as it is: amounts in pence (GBp) don't add up with pounds
+    if symbol.endswith(EUR_SUFFIXES):
+        return "EUR"
+    return "USD" if re.fullmatch(r"[A-Z]{1,5}(-[A-Z]{1,2})?", symbol) else ""  # no suffix: listed in the US
+
+
+def _currencies(bots: Iterable[tuple[str, str]]) -> dict[str, list[str]]:
+    """Currency -> the bots that trade in it, of ``(name, symbol)``. A symbol whose currency isn't known stands for
+    itself, as it may be any."""
+    out: dict[str, list[str]] = {}
+    for name, symbol in bots:
+        names = out.setdefault(_currency(symbol) or f"{symbol}: currency not known", [])
+        if name not in names:
+            names.append(name)
+    return out
 
 
 def _same_account(saved: dict, spec: BotSpec) -> bool | None:
@@ -496,8 +590,10 @@ class BotManager:
 
     ``broker_factory(name, sandbox)`` builds brokers (default :func:`tradebot.brokers.create_broker`); one instance
     per name is shared by the bots, so the paper account is loaded once. ``allow_live``: live-mode bots may start.
-    ``stream_factory(spec, broker)`` gives a bot a price stream (or None), so it also acts inside the candle; ``on_risk``
-    hears every risk trigger; ``check_command``: what the user runs after an order of unknown outcome.
+    ``stream_factory(spec, broker)`` gives a bot a price stream (or None), so it also acts inside the candle
+    (:func:`price_stream`). Bots on the same account, symbol and timeframe share one. The scheduler opens them and a
+    thread of their own closes them, as both may take seconds and the app starts and stops bots in its GUI thread.
+    ``on_risk`` hears every risk trigger; ``check_command``: what the user runs after an order of unknown outcome.
 
     ``tradebot bot run --live`` is a set of one bot with its own ``state_path`` (:func:`single_bot`, #480).
     """
@@ -514,16 +610,78 @@ class BotManager:
         self.clock, self.on_event = clock, on_event
         self._stream_factory, self.on_risk, self.check_command = stream_factory, on_risk, check_command
         self._brokers: dict = {}
+        self._streams: dict[tuple, list] = {}  # (account, symbol, timeframe) -> [stream, how many bots follow it]
+        self._closing: list[threading.Thread] = []  # streams on their way out
         self._lock = threading.RLock()
         self._runners: dict[str, _Runner] = {b.name: _Runner(b) for b in bots.bots}
         self._leaving: list[_Runner] = []  # removed from the set while still finishing a step
-        self.guard = AccountGuard(bots.limits, lambda: [b for r in self._all() if (b := r.bot)], lambda: self.clock())
-        self.guard.restore(self._saved_today())
+        self.guards = {g: AccountGuard(bots.limits, lambda g=g: self._bots_of(g), lambda: self.clock(), g,
+                                       lambda g=g: self._unchecked_orders(g), lambda g=g: self._before_entry(g))
+                       for g in GROUPS}
+        self._refreshed = 0.0  # when the guards' ``blocked`` was last worked out
+        self._contracts: dict[str, dict] = {}  # states whose result of today isn't in the guards yet: it is in contracts
+        for s in self._states():
+            if not self._runs_elsewhere(s):  # a bot removed since then still counts
+                self._restore(s["name"], s)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
     def _all(self) -> list[_Runner]:
         return [*self._runners.values(), *self._leaving]
+
+    def _bots_of(self, group: str) -> list[TradingBot]:
+        return [b for r in self._all() if (b := r.bot) and _group(r.started.mode, r.started.sandbox) == group]
+
+    def _blocked(self, group: str, *starting: BotSpec) -> str:
+        """Why the shared limits can't add up the money of ``group``, "" when they can: its enabled, running and
+        ``starting`` bots, its unchecked orders and today's results are in different currencies (#472), or a result is
+        in contracts of unknown size (#492). Reads the state files, see :meth:`_refresh`."""
+        limits = self.bots.limits.money()
+        if not limits:
+            return ""
+        try:
+            bots = (*starting, *(b for b in self.bots.bots if b.enabled), *(r.started for r in self._all() if r.bot))
+            found = [(b.name, b.symbol) for b in bots if _group(b.mode, b.sandbox) == group]
+            found += [(s["name"], str(s.get("symbol"))) for s in self._states() if self._counts_in(s, group)]
+            mixed = _currencies(found)
+        except Exception as exc:  # not known is not the same as one currency
+            log.exception("can't tell the currencies of the %s bots", GROUPS[group])
+            return f"the currencies of the {GROUPS[group]} bots can't be told ({in_words(exc)})"
+        if len(mixed) > 1:
+            listed = "; ".join(f"{currency} ({', '.join(names)})" for currency, names in mixed.items())
+            return (f"the {GROUPS[group]} bots trade in different currencies ({listed}), which the shared limits "
+                    f"{' and '.join(limits)} can't add up. Use one quote currency per mode, disable the other bots (today's "
+                    "results count until midnight UTC), or switch these limits off; max_open_positions works with any currency")
+        for name, saved in self._contracts.items() if self.bots.limits.max_daily_loss else ():
+            if self._is_today(saved) and _group(saved["mode"], saved.get("sandbox")) == group:
+                return (f"an older version saved today's result of {name} in contracts, and how much money that is can't be "
+                        f"told ({saved.get('why', 'not looked up yet')}), so the shared daily limit can't count it. Start "
+                        f"{name} first, or wait until midnight UTC")
+        return ""
+
+    def _counts_in(self, s: dict, group: str) -> bool:
+        """Whether a saved state has money in the sums of ``group``: an unchecked order, or a result of today."""
+        today = self._is_today(s) and not self._runs_elsewhere(s)
+        if _group(s.get("mode"), s.get("sandbox")) == group:
+            return bool(s.get("pending") or today and _day_pnl(s))
+        others = s.get("day_others")
+        return bool(today and isinstance(others, dict) and _finite(others.get(group)))
+
+    def _refresh(self) -> None:
+        """Work out again whether the guards can add up their bots' money: at every start, stop and reload, before an
+        entry, and once a minute for what changes without them (a new day, `bots checked`, another process)."""
+        with self._lock:
+            self._refreshed = self.clock()
+            for group, guard in self.guards.items():
+                guard.update(self.bots.limits, self._blocked(group))
+
+    def _before_entry(self, group: str) -> None:
+        with self._lock:
+            self._convert_results(group)
+            self._refresh()
+
+    def _guard(self, spec: BotSpec) -> AccountGuard:
+        return self.guards[_group(spec.mode, spec.sandbox)]
 
     # -- the set ------------------------------------------------------------------------------------------
     def reload(self, bots: BotSet) -> None:
@@ -543,7 +701,7 @@ class BotManager:
                     self._leaving.append(self._runners[name])
             self._runners = new
             self.bots = bots
-            self.guard.limits = bots.limits
+            self._refresh()
 
     def names(self) -> list[str]:
         return list(self._runners)
@@ -562,6 +720,8 @@ class BotManager:
                 if r is not None and r.bot is None:
                     self._unlock(r)
                 raise
+            finally:
+                self._refresh()
 
     def _take_lock(self, name: str, needed: bool) -> FileLock | None:
         """The right to run ``name``, for this process alone (#468). ``needed``: raise when the system can't lock
@@ -590,6 +750,11 @@ class BotManager:
             r.lock.release()
             r.lock = None
 
+    def _broker(self, name: str, sandbox: bool):
+        if (name, sandbox) not in self._brokers:
+            self._brokers[name, sandbox] = self._broker_factory(name, sandbox)
+        return self._brokers[name, sandbox]
+
     def _start(self, name: str) -> None:
         with self._lock:
             r = self._runners.get(name)
@@ -611,6 +776,13 @@ class BotManager:
                         raise ValueError(f"{name} and {o.started.name} would trade {spec.symbol.split('/')[0]} on the "
                                          f"same {spec.broker_name} account; run one of them")
             saved = self._load_state(name, spec)
+            others = self.bots.sharing(name)
+            if others and not self._owns(name, saved):  # the owner goes on: its position needs a way out
+                raise ValueError(
+                    f"{name} and {', '.join(others)} would keep their state in the same file ({self.state_path(name).name}), "
+                    f"and each would forget its position. Rename {name}"
+                    + (f"; the saved state is the one of {saved['name']}. If {name} ran before, check what it bought"
+                       if saved and saved.get("name") else ""))
             same = _same_account(saved, spec) if saved else False
             held = float(saved.get("position") or 0) if saved else 0.0
             if same is None and held > 0:  # neither sell coins that may not be the bot's, nor buy them a second time
@@ -628,34 +800,33 @@ class BotManager:
             if same is not False and saved.get("pending"):
                 raise ValueError(f"{name}: {saved['pending']}. Check the account, then tell the bot what it holds with "
                                  f"`{self.check_command.format(name=name)} --position AMOUNT` (0: nothing)")
-            key = (spec.broker_name, spec.sandbox)
-            if key not in self._brokers:
-                self._brokers[key] = self._broker_factory(spec.broker_name, spec.sandbox)
-            broker = self._brokers[key]
+            broker = self._broker(spec.broker_name, spec.sandbox)
             if spec.mode == "live" and not getattr(broker, "can_trade", True):
                 raise ValueError(f"{spec.broker} is read-only")
-            coins, in_contracts = 1.0, same and spec.mode == "live" and ":" in spec.symbol \
-                and saved.get("pnl_unit", "coins" if "unit" in saved else "contracts") == "contracts"
-            if in_contracts and (held > 0 or _day_pnl(saved) or saved.get("realized")):
+            if same and _in_contracts(saved) and (held > 0 or _day_pnl(saved) or saved.get("realized")):
                 try:  # older versions booked what the exchange reported: contracts (#465)
                     coins = broker.contract_size(spec.symbol)
                 except Exception as exc:
                     raise ValueError(f"{name}: an older version saved its position in contracts, and how many coins that "
                                      f"is can't be told ({exc})") from None
                 saved = {**saved, "realized": float(saved.get("realized") or 0) * coins,
-                         "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins}
+                         "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins,
+                         "unit": "coins", "pnl_unit": "coins"}
             try:
                 algo = spec.build_algorithm()
             except (KeyError, ValueError, TypeError) as exc:
                 raise ValueError(f"{name}: {exc}") from None
             bot = TradingBot(broker, algo, spec.symbol, spec.timeframe, spec.stake, dry_run=spec.mode == "dry",
-                             risk=spec.limits(), account=self.guard,
+                             risk=spec.limits(), account=self._guard(spec),
                              journal=self._journal_factory() if self._journal_factory else None, on_risk=self.on_risk)
             r.events.clear()
             if saved and same is not False:  # resume
                 bot.holding, bot.fraction = float(saved.get("position", 0)), float(saved.get("fraction", 0))
                 bot.entry_price, bot.realized = float(saved.get("entry", 0)), float(saved.get("realized", 0))
                 bot.last_price = float(saved.get("last", 0))
+                bot.entered, bot.exit_candle = float(saved.get("entered") or 0), float(saved.get("exit_candle") or 0)
+                bot.taken = int(saved.get("taken") or 0)
+                bot._before = tuple(saved["before"]) if saved.get("before") else None
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
             elif held > 0:
                 where = _place_name(saved.get("broker") or "an unknown broker", saved.get("sandbox"))
@@ -663,13 +834,22 @@ class BotManager:
                 log.warning("bot %s: %s", name, note)
                 r.events.append(event_dict(BotEvent(datetime.now(timezone.utc), spec.symbol, 0.0, "hold", 0.0, note=note)))
             today = saved is not None and self._is_today(saved)
-            if today and saved.get("pid") != os.getpid():  # another process ran it since this one started
-                self.guard.restore({name: _day_pnl(saved)})
+            # another process ran it since this one started, or its result was in contracts until now
+            if today and (self._contracts.pop(name, None) or saved.get("pid") != os.getpid()):
+                self._restore(name, saved)
+            group = _group(spec.mode, spec.sandbox)
+            self._convert_results(group)
+            if blocked := self._blocked(group, spec):
+                if bot.holding <= 0:
+                    raise ValueError(f"{name}: {blocked}")
+                log.warning("bot %s starts without entries, for the exits of its position: %s", name, blocked)
+                notify.notify("risk", f"No entries: {name}", f"It starts for the exits of its position only: {blocked}")
+            self.guards[group].update(self.bots.limits, blocked)  # before the bot joins the sum
             if today and same is not False:  # the bot's own daily limit goes on too
                 bot.guard.resume_day(datetime.fromtimestamp(self.clock(), timezone.utc).date(),
                                      pnl(bot)[1] - _day_pnl(saved))
             bot.before_order = lambda: self._save_before_order(r)  # a crash from here on is seen at the next start
-            self.guard.join(name, bot, resumed_today=today and same is not False)
+            self._guard(spec).join(name, bot, resumed_today=today and same is not False)
             r.started, r.bot, r.error, r.next_due = spec, bot, "", self.clock()
             try:  # an old stop request; like the state file, a broken state folder must not keep the bot from running
                 self.stop_request_path(name).unlink(missing_ok=True)
@@ -679,12 +859,9 @@ class BotManager:
                 self._write_state(r, must=spec.mode == "live")
             except OSError as exc:  # its orders could not be written down either (#481)
                 r.bot = None
-                self.guard.leave(name, bot)
+                self._guard(spec).leave(name, bot)
                 raise ValueError(f"{name}: its state can't be saved ({exc}), so it may not place live orders") from None
-            if self._stream_factory and (stream := self._stream_factory(spec, broker)) is not None:
-                bot.stream, r.ticks = stream, queue.Queue()
-                stream.on_tick(r.ticks.put)
-                stream.start()
+            r.watched = self._stream_factory is None
             log.info("bot %s started (%s %s %s, %s)", name, spec.symbol, spec.algorithm, spec.timeframe, spec.mode)
 
     def stop(self, name: str) -> None:
@@ -704,13 +881,63 @@ class BotManager:
         self._write_state(r, "stopped")
         bot, r.bot, r.stopping = r.bot, None, False
         self._unlock(r)
-        if r.ticks is not None:
-            bot.stream.off_tick(r.ticks.put)
-            bot.stream.stop()
-            r.ticks = None
-        self.guard.leave(r.started.name, bot)
+        self._unwatch(r, bot)
+        self._guard(r.started).leave(r.started.name, bot)
         self._leaving = [o for o in self._leaving if o is not r]
+        self._refresh()
         log.info("bot %s stopped", r.started.name)
+
+    # -- price streams -------------------------------------------------------------------------------------
+    def _watch(self, r: _Runner) -> None:
+        """Connect a bot that just started to its price stream. Without one it acts at the closes only."""
+        with self._lock:
+            bot, spec = r.bot, r.started
+            if not r.running:
+                return
+            r.watched = True
+            key = (*_account(spec), spec.symbol, spec.timeframe)
+            shared = self._streams.get(key)
+        new = None
+        if shared is None:
+            try:  # without the lock: this loads the exchange's websocket code
+                new = self._stream_factory(spec, bot.broker)
+            except Exception as exc:
+                log.warning("bot %s: no price stream (%s); it acts at the closes only", spec.name, exc)
+            if new is None:
+                return
+        with self._lock:
+            if r.bot is not bot or not r.running:  # stopped meanwhile
+                return
+            shared = self._streams.get(key)
+            if shared is None:
+                if new is None:  # the last bot on it stopped just now
+                    r.watched = False
+                    return
+                shared = self._streams[key] = [new, 0]
+            stream, r.ticks, r.streaming = shared[0], queue.Queue(), key
+            shared[1] += 1
+            bot.stream = stream
+            stream.on_tick(r.ticks.put)
+            if shared[1] == 1:
+                try:
+                    stream.start()
+                except Exception as exc:
+                    log.warning("bot %s: its price stream doesn't start (%s); it acts at the closes only", spec.name, exc)
+                    self._unwatch(r, bot)
+
+    def _unwatch(self, r: _Runner, bot: TradingBot) -> None:
+        """Take a bot off its stream; the last one closes it, without waiting for that."""
+        if r.streaming is None:
+            return
+        shared = self._streams[r.streaming]
+        shared[0].off_tick(r.ticks.put)
+        shared[1] -= 1
+        if not shared[1]:
+            del self._streams[r.streaming]
+            closer = threading.Thread(target=shared[0].stop, name=f"close stream {r.started.symbol}", daemon=True)
+            closer.start()
+            self._closing = [t for t in self._closing if t.is_alive()] + [closer]
+        bot.stream = r.ticks = r.streaming = None
 
     def start_all(self, enabled_only: bool = True) -> dict[str, str]:
         """Start every (enabled) bot; returns name -> why it didn't start."""
@@ -736,6 +963,8 @@ class BotManager:
         """Step every bot whose candle has closed; handle stop requests and heartbeats. Returns the new events."""
         now = self.clock()
         out = []
+        if now - self._refreshed >= HEARTBEAT:
+            self._refresh()
         for name, r in list(self._runners.items()):
             if r.running and self.stop_request_path(name).exists():
                 try:
@@ -746,6 +975,8 @@ class BotManager:
                 continue
             if not r.running:
                 continue
+            if not r.watched:  # before the first step, which works out the exits inside the candle
+                self._watch(r)
             if now >= r.next_due:
                 ev = self._step(r)
                 if ev is not None:
@@ -759,7 +990,10 @@ class BotManager:
     def _handle_ticks(self, r: _Runner) -> list[BotEvent]:
         """Act on the prices that came in since the last tick; a sale is saved like a step's."""
         out = []
-        for tick in _condense(r.ticks):
+        bot, ticks = r.bot, r.ticks  # the app may stop the bot in its own thread at any moment
+        if bot is None:
+            return out
+        for tick in _condense(ticks, bot.precedes_entry):
             with self._lock:
                 bot, name = r.bot, r.started.name
                 if bot is None or bot.stopped:
@@ -795,7 +1029,7 @@ class BotManager:
                 r.error = ""
             except Exception as exc:
                 log.exception("bot %s step failed; retrying next candle", name)
-                r.error = f"{type(exc).__name__}: {exc}"
+                r.error = in_words(exc)  # saved and shown; the log has the whole text
                 notify.notify("error", f"Bot step failed: {name}", "See the log; retrying next candle.")
                 return None
             del bot.events[:-EVENTS_KEPT]  # the runner keeps the history
@@ -867,6 +1101,7 @@ class BotManager:
     def shutdown(self, timeout: float = 5.0) -> None:
         """Stop the loop and every bot (their state is saved, so they resume next time)."""
         self._stop.set()
+        until = time.monotonic() + timeout
         self.stop_all()  # first, so that no bot begins an order while this waits
         if self._thread:
             self._thread.join(timeout)
@@ -877,6 +1112,8 @@ class BotManager:
             log.critical("bot %s: an order was sent but its result is unknown; check the account", r.started.name)
         for r in self._all():
             self._write_state(r, "stopped")  # a step still loading data: it won't trade any more
+        for t in list(self._closing):
+            t.join(max(until - time.monotonic(), 0.0))
 
     def _ordering(self) -> list[_Runner]:
         return [r for r in self._all() if (b := r.bot) and b.ordering]
@@ -895,10 +1132,21 @@ class BotManager:
         except (OSError, ValueError):
             return None
 
+    def _owns(self, name: str, saved: dict | None) -> bool:
+        """Whether ``saved``, read from the file of ``name``, is its own state and not of a bot sharing that file (#482)."""
+        return bool(saved) and (saved.get("name") == name or not self.bots.sharing(name))
+
     def _load_state(self, name: str, spec: BotSpec) -> dict | None:
         """The state ``name`` resumes, None without a file. A damaged one is no empty one (#467): a live bot doesn't
-        start on it, as it may hold a position; a dry or paper bot starts over."""
+        start on it, as it may hold a position. A dry or paper bot starts over and keeps the damaged file aside, where
+        the next live start still finds it (#492)."""
         path = self.state_path(name)
+        aside = sorted(path.parent.glob(f"{path.name}.damaged*"))
+        if aside and spec.mode == "live":
+            raise ValueError(
+                f"an earlier saved state of {name} was damaged and is kept in {', '.join(map(str, aside))}, so nobody knows "
+                f"what it held. Check the account on {_place_name(*_account(spec))}, then repair the file and put it back "
+                f"as {path}, or delete it if the bot holds nothing")
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
@@ -906,7 +1154,9 @@ class BotManager:
             for key in ("position", "fraction", "entry", "realized"):
                 if not math.isfinite(float(data.get(key) or 0)):
                     raise ValueError(f"{key} is not a number")
-            if spec.mode == "live" and data.get("mode") == "live" and data.get("position") is None:
+            if data.get("mode") not in MODES:
+                raise ValueError("it doesn't say in which mode the bot ran")
+            if data["mode"] == "live" and data.get("position") is None:
                 raise ValueError("it doesn't say what the bot holds")
             return data
         except FileNotFoundError:
@@ -916,7 +1166,14 @@ class BotManager:
                 raise ValueError(
                     f"the saved state of {name} can't be read ({exc}), so nobody knows what it holds. Check the account "
                     f"on {_place_name(*_account(spec))}, then repair {path}, or delete it if the bot holds nothing") from None
-            log.warning("bot %s: its saved state %s can't be read (%s); it starts without a position", name, path, exc)
+            kept = _free_name(path)
+            try:
+                path.rename(kept)
+            except OSError as why:
+                if path.exists():  # starting would overwrite it
+                    raise ValueError(f"the saved state of {name} can't be read ({exc}) and not be kept aside either "
+                                     f"({why}); move {path} away") from None
+            log.warning("bot %s: its saved state can't be read (%s) and is kept as %s; it starts without a position", name, exc, kept)
             return None
 
     def checked(self, name: str, position: float, entry: float | None = None) -> None:
@@ -938,7 +1195,7 @@ class BotManager:
     def _checked(self, name: str, position: float, entry: float | None) -> None:
         with self._lock:
             saved = self._read_state(name)
-            if not saved or saved.get("mode") != "live":
+            if not saved or saved.get("mode") != "live" or not self._owns(name, saved):
                 raise ValueError(f"{name} has no saved live position")
             if name in self._runners and self._runners[name].bot is not None:
                 raise ValueError(f"{name} is still running; stop it first")
@@ -954,7 +1211,7 @@ class BotManager:
                 saved["pnl_unit"] = "contracts"  # converted at the next start; the position is in coins from here on
             saved.update(position=position, unit="coins", entry=entry if position else 0.0, pending="",
                          open_pnl=position * (last - entry) if position and last else 0.0,
-                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0)
+                         fraction=_checked_fraction(saved, held, position, pending), pending_target=0.0, pending_buy=0.0)
             write_json_atomic(self.state_path(name), saved)
             log.info("bot %s: position set from %g to %g after a check", name, held, position)
 
@@ -970,11 +1227,45 @@ class BotManager:
     def _is_today(self, s: dict) -> bool:
         return s.get("day") == datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
 
-    def _saved_today(self) -> dict[str, float]:
-        """What the bots that don't run now made today, by name (a bot removed since then still counts)."""
-        states = [s for p in self.state_dir.glob("*.json") if (s := self._read_state(p.stem))]
-        return {s["name"]: _day_pnl(s) for s in states if s.get("name") and self._is_today(s)
-                and not self._runs_elsewhere(s)}
+    def _states(self) -> list[dict]:
+        """Every saved state, also of bots that are no longer in the set."""
+        return [s for p in self.state_dir.glob("*.json") if (s := self._read_state(p.stem)) and s.get("name")]
+
+    def _restore(self, name: str, saved: dict) -> None:
+        """What ``name`` made today, for the shared limits: each part to the mode it was made in (#471)."""
+        if not self._is_today(saved):
+            return
+        if _day_pnl(saved) and _in_contracts(saved):  # the size of a contract takes the broker: see _convert_results
+            self._contracts[name] = saved
+            saved = {**saved, "day_pnl": 0.0}
+        others = saved.get("day_others")
+        parts = {**(others if isinstance(others, dict) else {}), _group(saved.get("mode"), saved.get("sandbox")): _day_pnl(saved)}
+        for group, value in parts.items():
+            if group in self.guards:
+                self.guards[group].restore({name: _finite(value)})
+
+    def _convert_results(self, group: str) -> None:
+        """Under the shared daily limit: today's results of ``group`` an older version saved in contracts, as money (#492).
+        They count with the bots of their mode, whether or not their own bot starts. One that can't be converted stays
+        in ``_contracts`` and blocks the entries; it is looked up again at the next start or entry."""
+        for name, saved in list(self._contracts.items()) if self.bots.limits.max_daily_loss else ():
+            if not self._is_today(saved):
+                del self._contracts[name]
+            elif _group(saved["mode"], saved.get("sandbox")) == group:
+                try:
+                    size = self._broker(saved["broker"], bool(saved.get("sandbox"))).contract_size(saved["symbol"])
+                except Exception as exc:
+                    self._contracts[name] = {**saved, "why": in_words(exc)}
+                    continue
+                del self._contracts[name]
+                self._restore(name, {**saved, "day_pnl": _day_pnl(saved) * size, "pnl_unit": "coins"})
+
+    def _unchecked_orders(self, group: str) -> list[tuple[str, float]]:
+        """``(name, value)`` of every bot that doesn't run here and whose state holds an order nobody has checked (#484),
+        running elsewhere or not: after a crash its heartbeat looks alive for a while."""
+        here = {_slug(r.started.name) for r in self._all() if r.bot}
+        return [(s["name"], _worst_value(s)) for s in self._states() if s.get("pending") and _slug(s["name"]) not in here
+                and _group(s.get("mode"), s.get("sandbox")) == group]
 
     def _save_before_order(self, r: _Runner) -> None:
         self._write_state(r, must=True)
@@ -990,13 +1281,17 @@ class BotManager:
         r.last_beat, r.ordered = self.clock(), False
         realized, open_ = pnl(bot)
         broker, sandbox = _account(r.started)
-        day, day_pnl = self.guard.today(bot)
+        own = self._guard(r.started)
+        day, day_pnl = own.today(bot)
+        others = {g: v for g, guard in self.guards.items() if guard is not own and (v := guard.left(r.started.name))}
         data = {"name": r.started.name, "symbol": r.started.symbol, "mode": r.started.mode, "broker": broker,
                 "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
-                "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
+                "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
+                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": bot.taken, "before": [float(x) for x in bot._before] if bot._before else None,
                 "open_pnl": open_, "pending": bot.pending,
-                "pending_target": bot.pending_target, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
+                "pending_target": bot.pending_target,
+                "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
         try:
             write_json_atomic(self.state_path(r.started.name), data)
         except OSError as exc:
@@ -1007,7 +1302,7 @@ class BotManager:
     def _state(self, r: _Runner) -> str:
         if r.error:
             return "error"
-        if self.guard.halted or r.events and r.events[-1].get("note", "").startswith("halted"):
+        if self._guard(r.started).halted or r.events and r.events[-1].get("note", "").startswith("halted"):
             return "halted"
         return "running"
 
@@ -1028,7 +1323,7 @@ class BotManager:
                 row.next_check = _hhmm(r.next_due)
             else:
                 s = self.elsewhere(name) or self._read_state(name)
-                if s and _same_account(s, spec) is not False:
+                if s and self._owns(name, s) and _same_account(s, spec) is not False:
                     if self.elsewhere(name):
                         row.state = "elsewhere"
                         row.next_check = _hhmm(float(s.get("next_check") or 0))
@@ -1045,7 +1340,7 @@ class BotManager:
         live = [r for r in rows if r.state != "stopped"]
         return {"running": len(live), "bots": len(rows), "positions": sum(1 for r in live if r.position > 0),
                 "exposure": sum(r.exposure for r in live), "pnl": sum(r.pnl for r in live),
-                "halted": self.guard.halted, "limits": self.bots.limits.describe()}
+                "halted": "; ".join(g.halted for g in self.guards.values() if g.halted) or None, "limits": self.bots.limits.describe()}
 
 
 def _checked_fraction(saved: dict, held: float, position: float, pending: str) -> float:
@@ -1060,13 +1355,31 @@ def _checked_fraction(saved: dict, held: float, position: float, pending: str) -
     return target if target and abs(now - target) <= FEE_TOLERANCE else now
 
 
-def _condense(ticks: queue.Queue | None) -> list:
+def _worst_value(saved: dict) -> float:
+    """What a stopped bot may hold, in quote currency, if its unchecked order bought and didn't sell (#484); NaN when the
+    file doesn't say. Older versions only wrote the order down as text."""
+    buys = saved.get("pending_buy")
+    if buys is None:
+        said = re.match(r"(buy|sell) (\S+) ", str(saved["pending"]))
+        buys = math.nan if not said else said[2] if said[1] == "buy" else 0.0
+    try:
+        held, buys = float(saved.get("position") or 0), float(buys)
+        price = float(saved.get("last") or saved.get("entry") or math.nan)
+    except (TypeError, ValueError):
+        return math.nan
+    if "unit" not in saved and held > 0 and ":" in str(saved.get("symbol")):
+        return math.nan  # contracts of unknown size
+    return (held + buys) * price
+
+
+def _condense(ticks: queue.Queue | None, old: Callable = lambda tick: False) -> list:
     """The prices waiting in ``ticks``, without those that change nothing: of each candle the lowest, the highest and
-    the latest. So a fast stream can't keep the scheduler busy for good, and no price that hits a level is lost."""
+    the latest. So a fast stream can't keep the scheduler busy for good, and no price that hits a level is lost.
+    ``old`` ones (from before the entry) are kept apart, or a low among them would stand for a later one that counts."""
     candles: dict = {}
     for _ in range(ticks.qsize() if ticks is not None else 0):
         tick = ticks.get()
-        candles.setdefault(tick.candle[0], []).append(tick)
+        candles.setdefault((tick.candle[0], old(tick)), []).append(tick)
     out = []
     for got in candles.values():
         keep = {id(t) for t in (min(got, key=lambda t: t.price), max(got, key=lambda t: t.price), got[-1])}
@@ -1074,13 +1387,34 @@ def _condense(ticks: queue.Queue | None) -> list:
     return out
 
 
+def _free_name(path: Path) -> Path:
+    """Where a damaged state file is kept: a name that no file has, and that no bot's state has either."""
+    n = 1
+    while (kept := path.with_name(f"{path.name}.damaged{f'-{n}' if n > 1 else ''}")).exists():
+        n += 1
+    return kept
+
+
+def _in_contracts(saved: dict) -> bool:
+    """Whether a state's results count contracts, as older versions booked them, and not coins (#465)."""
+    return saved.get("mode") == "live" and ":" in str(saved.get("symbol")) \
+        and saved.get("pnl_unit", "coins" if "unit" in saved else "contracts") == "contracts"
+
+
 def _place_name(broker: str, sandbox) -> str:
     return f"{broker} testnet" if sandbox else broker
 
 
+def _finite(value) -> float:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
+
+
 def _day_pnl(state: dict) -> float:
-    value = float(state.get("day_pnl") or 0)
-    return value if math.isfinite(value) else 0.0
+    return _finite(state.get("day_pnl"))
 
 
 def _hhmm(epoch: float) -> str:
@@ -1093,6 +1427,14 @@ def single_bot(spec: BotSpec) -> tuple[BotSpec, Path]:
     symbol = spec.symbol if "/" in spec.symbol else spec.symbol.upper()  # a stock typed as aapl is the same position
     return (replace(spec, name=f"{_place_name(spec.broker, spec.sandbox)} {symbol}", symbol=symbol),
             os_config_dir() / "bot_run")
+
+
+def price_stream(spec: BotSpec, broker):
+    """The usual ``stream_factory``: the websocket that fits the bot, and polling when there is none. Raises ValueError
+    when there is neither."""
+    from tradebot.data.stream import open_stream
+
+    return open_stream(spec.symbol, spec.timeframe, broker=broker)
 
 
 def _default_broker(name: str, sandbox: bool = False):

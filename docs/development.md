@@ -61,10 +61,11 @@ platform, so they never touch your real menu. The icons come from one source ima
 
 * `tests.yml`: runs on every pull request: `pytest` (Linux, Python 3.14, offscreen Qt) and `pytest-os`, the same suite
   on Windows and macOS. All three (`pytest`, `pytest (windows-latest)`, `pytest (macos-latest)`) are **required
-  checks** for merging. Slow tests run only on PRs
-  labelled `slow tests`. CI runs pytest in parallel (`pytest-xdist`, `-n auto --dist loadfile`: each test module stays in
+  checks** for merging. CI runs pytest in parallel (`pytest-xdist`, `-n auto --dist loadfile`: each test module stays in
   one worker); run it single-process locally. There is no second run on the push to `main`: a branch must be up to date
   before it merges, so the PR's run already tested the tree that lands.
+* `slow-tests.yml`: runs the tests marked `slow` on PRs labelled `slow tests`, on all three systems. It's separate from
+  `tests.yml`, so a label never restarts the required checks.
 * `docs.yml`: checks the documentation, see below.
 * `tag.yml`: tags every merge into `main` with the next version.
 * `release.yml`: once the tests have passed, builds the standalone binaries with PyInstaller (`packaging/tradebot.spec`, the

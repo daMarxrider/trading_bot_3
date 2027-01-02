@@ -9,9 +9,12 @@ import sys
 import time
 
 import pytest
+from typer.testing import CliRunner
 
+from tradebot.cli.main import app
 from tradebot.live.lock import FileLock, Locked
 from tradebot.live.manager import BotManager, BotSet, BotSpec
+from tradebot.live.pairs import PairBot, PairStateError, pair_state_path
 
 from .test_bot_manager import FakeBroker, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -127,3 +130,128 @@ def test_one_process_may_take_its_lock_twice(tmp_path, other_process):
     with pytest.raises(Locked):
         FileLock(tmp_path / "a")
     assert held.poll() is None
+
+
+# -- the pair bot (#469) ------------------------------------------------------------------------------------------------
+LEGS = ("AAA/USDT:USDT", "BBB/USDT:USDT")
+OPEN = {"version": 1, "unit": "coins", "legs": list(LEGS), "side": 1.0, "amounts": [2.0, 3.0], "closing": False,
+        "opened": "2026-01-01", "pending": {"action": "close", "started": "2026-01-02", "orders": []}}
+
+
+def pair_file():
+    path = pair_state_path("fake", LEGS)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(OPEN))
+    return path
+
+
+def pair_state(*options):
+    out = CliRunner().invoke(app, ["bot", "pair-state", *LEGS, "--broker", "fake", *options])
+    return out.exit_code, " ".join(out.output.split())
+
+
+def test_a_pair_another_process_trades_is_not_started(tmp_path, other_process):
+    path = tmp_path / "pair.json"
+    path.write_text("{not json")  # the lock comes first: the state of a running bot isn't even read
+    other_process(tmp_path / "pair.json.lock")
+    with pytest.raises(PairStateError, match="another process is using this pair"):
+        PairBot(Live(), LEGS, dry_run=False, state_path=path)
+    PairBot(Live(), LEGS)  # a dry run keeps no state
+
+
+def test_a_running_pair_bot_keeps_other_processes_out(tmp_path):
+    bot = PairBot(Live(), LEGS, dry_run=False, state_path=tmp_path / "pair.json")
+    bot._save()  # replacing the state file doesn't lose the lock
+    other = subprocess.run([sys.executable, "-c", HOLD, str(tmp_path / "pair.json.lock")], capture_output=True, text=True,
+                           timeout=60)
+    assert other.returncode != 0 and "Locked" in other.stderr
+
+
+def test_a_refused_start_of_a_pair_keeps_no_lock(tmp_path, other_process):
+    (tmp_path / "pair.json").write_text("{not json")
+    with pytest.raises(PairStateError, match="unreadable"):
+        PairBot(Live(), LEGS, dry_run=False, state_path=tmp_path / "pair.json")
+    other_process(tmp_path / "pair.json.lock")
+
+
+@pytest.mark.parametrize("option", ["--keep", "--forget"])
+def test_the_state_of_a_running_pair_bot_is_not_changed(other_process, option):
+    path = pair_file()
+    bot = other_process(path.with_name(path.name + ".lock"))
+    code, text = pair_state(option, "-y")
+    assert code == 1 and "another process is using this pair" in text and json.loads(path.read_text()) == OPEN
+    code, text = pair_state()
+    assert code == 0 and "unfinished trade" in text, "looking is always allowed"
+    bot.kill()
+    bot.wait()
+    for _ in range(100):  # Windows may take a moment to release it
+        if pair_state(option, "-y")[0] == 0:
+            break
+        time.sleep(0.1)
+    assert json.loads(path.read_text())["pending"] is None
+    other_process(path.with_name(path.name + ".lock"))  # and the command keeps no lock
+
+
+# -- the same pair with its legs the other way round (#496) ----------------------------------------------------------------
+SWAPPED = LEGS[::-1]
+
+
+def live_pair(legs):
+    return PairBot(Live(), legs, dry_run=False, state_path=pair_state_path("fake", legs))
+
+
+@pytest.mark.parametrize("running, started", [(LEGS, SWAPPED), (SWAPPED, LEGS)])
+def test_the_swapped_pair_of_another_process_is_not_started(other_process, running, started):
+    path = pair_state_path("fake", running)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    bot = other_process(path.with_name(path.name + ".lock"))  # like a version that locks only its own file
+    with pytest.raises(PairStateError, match="another process is using this pair"):
+        live_pair(started)
+    bot.kill()
+    bot.wait()
+    for legs in (LEGS, SWAPPED):  # the refused start kept neither lock
+        p = pair_state_path("fake", legs)
+        other_process(p.with_name(p.name + ".lock"))
+
+
+@pytest.mark.parametrize("legs", [LEGS, SWAPPED])
+def test_a_running_pair_bot_holds_both_locks(legs):
+    bot = live_pair(legs)
+    for order in (LEGS, SWAPPED):
+        p = pair_state_path("fake", order)
+        out = subprocess.run([sys.executable, "-c", HOLD.replace("60", "0"), str(p.with_name(p.name + ".lock"))],
+                             capture_output=True, text=True, timeout=60)
+        assert "Locked" in out.stderr
+    bot.lock.release()
+
+
+@pytest.mark.parametrize("change, word", [({"pending": None}, "open"), ({"side": 0.0, "amounts": [0, 0]}, "unfinished trade")])
+def test_a_pair_saved_the_other_way_round_stops_the_start_and_names_the_way_out(change, word):
+    path = pair_file()
+    path.write_text(json.dumps({**OPEN, **change}))
+    before = path.read_text()
+    with pytest.raises(PairStateError, match=word) as exc:
+        live_pair(SWAPPED)
+    assert f"pair-run {LEGS[0]} {LEGS[1]}" in str(exc.value) and f"pair-state {LEGS[0]} {LEGS[1]}" in str(exc.value)
+    assert path.read_text() == before and not pair_state_path("fake", SWAPPED).exists()
+
+
+def test_a_flat_pair_saved_the_other_way_round_is_no_obstacle():
+    path = pair_file()
+    path.write_text(json.dumps({**OPEN, "side": 0.0, "amounts": [0, 0], "pending": None}))
+    assert live_pair(SWAPPED).side == 0
+
+
+def test_a_saved_pair_is_still_found_under_its_name():
+    path = pair_file()
+    path.write_text(json.dumps({**OPEN, "pending": None}))
+    assert path.name == "fake_AAA-USDT-USDT_BBB-USDT-USDT.json"
+    assert live_pair(LEGS).amounts == (2.0, 3.0)
+
+
+@pytest.mark.parametrize("option", [(), ("--keep", "-y"), ("--forget", "-y")])
+def test_pair_state_points_to_the_pair_saved_the_other_way_round(option):
+    path = pair_file()
+    out = CliRunner().invoke(app, ["bot", "pair-state", *SWAPPED, "--broker", "fake", *option])
+    assert out.exit_code == 1 and f"already saved as {LEGS[0]}:{LEGS[1]}" in " ".join(out.output.split())
+    assert json.loads(path.read_text()) == OPEN and not pair_state_path("fake", SWAPPED).exists()

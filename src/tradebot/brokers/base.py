@@ -60,6 +60,10 @@ class OrderNotSent(ValueError):
     """The broker class refused an order itself; nothing was sent."""
 
 
+class AccountUnclear(RuntimeError):
+    """The account's answer is empty or incomplete: what it holds is unknown, not zero."""
+
+
 class BaseBroker(ABC):
     name: ClassVar[str]
     title: ClassVar[str] = ""  #: display name, e.g. "KuCoin" (default: ``name`` capitalised)
@@ -113,6 +117,11 @@ class BaseBroker(ABC):
         self, symbol: str, side: Side, amount: float, type: OrderType = OrderType.MARKET, price: float | None = None
     ) -> Order: ...
 
+    def reduce_order(self, symbol: str, side: Side, amount: float) -> Order:
+        """A market order that only makes a position smaller (#479). Where the exchange knows such orders (contracts), it
+        refuses or cuts one that would open the opposite position; everywhere else this is an ordinary order."""
+        return self.place_order(symbol, side, amount)
+
     @abstractmethod
     def cancel_order(self, order_id: str, symbol: str | None = None) -> bool: ...
 
@@ -124,9 +133,11 @@ class BaseBroker(ABC):
         return None
 
     def leg_position(self, symbol: str) -> float | None:
-        """Signed amount held in ``symbol`` (negative = short), ``None`` when the broker can't tell.
+        """Signed amount held in ``symbol`` (negative = short), ``None`` when the broker never can tell.
+        Raises when it can't right now, :class:`AccountUnclear` for an answer with a hole in it.
 
-        Used by the pair bot (#122) to check its saved pair against the account after a restart."""
+        Used by the pair bot to check its saved pair against the account after a restart (#122) and before it closes
+        the pair (#479)."""
         return None
 
     def get_positions(self) -> list[Position]:

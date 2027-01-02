@@ -13,6 +13,7 @@ from tradebot.brokers.base import OrderNotSent
 from tradebot.brokers.crypto import BinanceBroker, KucoinBroker
 from tradebot.core.models import OrderStatus, Side
 
+from tradebot.live.bot import TradingBot
 from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec, _condense
 from tradebot.live.orders import refused, settle
 from tradebot.live.pairs import PairStateError
@@ -21,6 +22,7 @@ from .test_bot_manager import FakeBroker, algos, config_dir  # noqa: F401 (fixtu
 from .test_bot_run_state import Stream, Tick
 from .test_contract_size import BTC, DOGE, Kucoin, event, market, pair_bot
 from .test_halt_exits import Account
+from .test_services import Scripted
 
 @pytest.fixture
 def desk(tmp_path, algos):  # noqa: F811
@@ -156,7 +158,7 @@ def test_the_days_result_is_converted_with_the_position(tmp_path, desk, symbol, 
     m, step = desk(broker, symbol, max_daily_loss=5, close_on_halt=True, limits=AccountLimits(max_daily_loss=5))
     bot = m._runners["x"].bot
     assert step(1.0).note == "" and exchange.sent == [], "the price didn't move: nothing was lost"
-    assert m.guard.today(bot)[1] == pytest.approx(day * size) and bot.realized == pytest.approx(day * size)
+    assert m.guards["live"].today(bot)[1] == pytest.approx(day * size) and bot.realized == pytest.approx(day * size)
     assert saved(tmp_path)["day_pnl"] == pytest.approx(day * size)
     fall = (day * size + 6) / (contracts * size)  # 6 lost since midnight
     broker.get_klines = FakeBroker(last - fall).get_klines
@@ -310,6 +312,36 @@ def test_an_order_that_is_over_counts_what_filled(status, filled):
     broker = BinanceBroker(exchange=Looked(status=status, filled=filled))
     order = broker.get_order("1", "ETH/USDT")
     assert order.status is OrderStatus.CANCELED and settle(broker, order, 1.0, 0, 0)[1] == filled
+
+
+class Expiring(Looked):
+    """Daily candles at 1000; every order is open at first and then over with ``filled`` of it."""
+
+    def __init__(self, status, filled):
+        super().__init__(status=status, filled=filled)
+        self.sent = []
+
+    def fetch_ohlcv(self, symbol, timeframe, limit):
+        start = int(datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+        return [[start - i * 86_400_000, 1000, 1000, 1000, 1000, 1] for i in range(9, 0, -1)]
+
+    def amount_to_precision(self, symbol, amount):
+        return str(amount)
+
+    def create_order(self, symbol, type, side, amount, price):
+        self.sent.append((side, amount))
+        return {"id": 1, "side": side, "amount": amount, "status": "open", "filled": 0.0}
+
+
+@pytest.mark.parametrize("status, filled, held", [("expired", 0.6, 0.6), ("expired", 0.0, 0.0), ("rejected", 0.0, 0.0)])
+def test_a_buy_that_expired_after_a_part_is_booked_and_the_bot_goes_on(status, filled, held):  # the example of #476
+    algo = Scripted()
+    algo.next = 1.0
+    exchange = Expiring(status, filled)
+    bot = TradingBot(BinanceBroker(exchange=exchange), algo, "ETH/USDT", "1d", stake=1000.0, dry_run=False,
+                     fill_timeout=0.05, poll_seconds=0.01)
+    bot.step()
+    assert exchange.sent == [("buy", 1.0)] and bot.holding == held and not bot.pending
 
 
 @pytest.mark.parametrize("status", ["expired", "canceled"])

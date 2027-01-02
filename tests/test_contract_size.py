@@ -8,7 +8,7 @@ import json
 import ccxt
 import pytest
 
-from tradebot.brokers.base import OrderNotSent
+from tradebot.brokers.base import AccountUnclear, OrderNotSent
 from tradebot.brokers.crypto import BinanceBroker, CcxtBroker, KucoinBroker
 from tradebot.live import PairBot, TradingBot, pairs
 from tradebot.live.manager import AccountLimits, BotManager, BotSet, BotSpec
@@ -136,14 +136,17 @@ def test_a_sale_never_turns_the_position_short(kucoin):
 
 
 @pytest.mark.parametrize("held", [0, -100])
-def test_without_a_long_position_nothing_is_sold(kucoin, held):
+def test_without_a_long_position_nothing_is_sold(kucoin, held, monkeypatch):
+    told = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text: told.append((kind, title)))
     bot, step = bot_on(kucoin)
     step(1.0)
     kucoin.held[BTC] = held  # liquidated, or turned short by hand
     ev = step(0.0)
     assert ev.action == "hold" and "no long position" in ev.note and len(kucoin.sent) == 1
     bot.stream, bot.levels = object(), {"stop": 95.0, "take_profits": []}
-    assert "no long position" in bot.on_price(90.0).note and bot.on_price(90.0) is None, "said once, not at every price"
+    assert bot.on_price(90.0) is None and bot.on_price(80.0) is None and len(kucoin.sent) == 1
+    assert told == [("error", f"Not sold: {BTC}")], "said once, not again at every price (#477)"
 
 
 # -- what isn't certain is refused ----------------------------------------------------------------------------------------
@@ -274,3 +277,87 @@ def test_an_old_pair_of_uncertain_size_stops_the_start(tmp_path):
     (tmp_path / "p.json").write_text(json.dumps({"version": 1, "legs": legs, "side": 1.0, "amounts": [250, 5]}))
     with pytest.raises(PairStateError, match="older version saved the pair in contracts"):
         pair_bot(Kucoin([market(BTC, 0.001), market("ETH/USD:ETH", 1.0)]), tmp_path / "p.json", tuple(legs))
+
+
+# -- reduce-only orders (#479): the requests ccxt builds --------------------------------------------------------------------
+def test_kucoin_futures_get_reduce_only_closes(tmp_path, kucoin):
+    requests, post = [], kucoin.futuresPrivatePostOrders
+    kucoin.futuresPrivatePostOrders = lambda request: (requests.append(request), post(request))[1]
+    bot = pair_bot(kucoin, tmp_path / "p.json")
+    bot._open(1.0, (0.25, 500.0), event())
+    bot._close(event())
+    assert [r.get("reduceOnly") for r in requests] == [None, None, True, True]
+    assert [(r["symbol"], r["side"], r["size"]) for r in requests[2:]] == [(DOGE, "buy", 5), (BTC, "sell", 250)]
+
+
+def test_a_pair_closed_by_hand_is_not_turned_around(tmp_path, kucoin):
+    bot = pair_bot(kucoin, tmp_path / "p.json")
+    bot._open(1.0, (0.25, 500.0), event())
+    kucoin.held = {BTC: 0, DOGE: -2}  # one leg closed, most of the other as well
+    bot._close(event())
+    assert kucoin.sent[2:] == [(DOGE, "buy", 2)] and set(kucoin.held.values()) == {0} and bot.side == 0
+
+
+@pytest.mark.parametrize("unified", [False, True])
+def test_kucoin_spot_orders_never_get_reduce_only(unified):
+    spot = {**market(BTC, None), "symbol": "BTC/USDT", "type": "spot", "spot": True, "swap": False, "contract": False,
+            "settle": None, "linear": None, "precision": {"amount": 0.001, "price": 0.01}}
+    ex, requests = Kucoin([spot, market(DOGE, 100.0)]), []
+    ex.options["uta"] = unified
+
+    def post(request):
+        requests.append(request)
+        return {"code": "200000", "data": {"orderId": "1"}}
+
+    ex.privatePostHfOrders = ex.privatePostOrders = ex.utaPrivatePostAccountModeOrderPlace = post
+    ex.futuresPrivatePostOrders = post
+    broker = KucoinBroker(exchange=ex)
+    broker.reduce_order("BTC/USDT", "sell", 0.5)
+    broker.reduce_order(DOGE, "sell", 200.0)
+    assert ["reduceOnly" in r for r in requests] == [False, True] and requests[1]["reduceOnly"] is True
+
+
+def test_binance_gets_reduce_only_on_futures_and_not_on_spot():
+    raw = {"symbol": "BTCUSDT", "status": "TRADING", "baseAsset": "BTC", "quoteAsset": "USDT",
+           "orderTypes": ["MARKET"],
+           "filters": [{"filterType": "LOT_SIZE", "minQty": "0.001", "maxQty": "1000", "stepSize": "0.001"}]}
+    future = {**raw, "pair": "BTCUSDT", "contractType": "PERPETUAL", "deliveryDate": 4133404800000, "marginAsset": "USDT"}
+    ex = ccxt.binance({"apiKey": "x", "secret": "x"})
+    ex.options.update(crossMarginPairsData=[], isolatedMarginPairsData=[])  # ccxt downloads these with the markets
+    ex.set_markets([ex.parse_market(raw), ex.parse_market(future)])
+    ex.load_markets = lambda *a, **k: ex.markets
+    sent = []
+
+    def fetch(url, method="GET", headers=None, body=None):  # the last step before the network: the signed request
+        sent.append((url, method, body))
+        return {"orderId": 1, "symbol": "BTCUSDT", "status": "FILLED", "origQty": "1", "executedQty": "1"}
+
+    ex.fetch = fetch
+    broker = BinanceBroker(exchange=ex)
+    broker.reduce_order("BTC/USDT", "sell", 1.0)
+    broker.reduce_order(BTC, "sell", 1.0)
+    broker.place_order(BTC, "sell", 1.0)
+    (spot, _, a), (futures, method, b), (_, _, c) = sent
+    assert "/api/v3/order" in spot and "/fapi/v1/order" in futures and method == "POST"
+    assert ["reduceOnly=true" in x for x in (a, b, c)] == [False, True, False] and "reduceOnly" not in a + c
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"info": {}}, {"free": {}, "used": {}, "total": {}},
+    {"free": {"BTC": None, "USDT": 1.0}, "used": {"BTC": None}, "total": {"BTC": None}}])
+def test_an_empty_or_incomplete_balance_is_not_zero(answer):
+    ex = Plain({**market(BTC, 1.0), "contract": False})
+    ex.fetch_balance = lambda: answer
+    with pytest.raises(AccountUnclear):
+        BinanceBroker(exchange=ex).leg_position("BTC/USDT")
+    ex.fetch_balance = lambda: {"free": {"USDT": 5.0}, "used": {}, "total": {"USDT": 5.0}}
+    assert BinanceBroker(exchange=ex).leg_position("BTC/USDT") == 0.0, "other coins are there: this one is really gone"
+
+
+def test_a_position_without_its_size_is_not_zero():
+    ex = Plain(market(BTC, 1.0))
+    ex.has, ex.fetch_positions = {"fetchPositions": True}, lambda s: [{"symbol": BTC, "contracts": None, "side": "long"}]
+    with pytest.raises(AccountUnclear):
+        BinanceBroker(exchange=ex).leg_position(BTC)
+    ex.fetch_positions = lambda s: []  # how exchanges report that nothing is open
+    assert BinanceBroker(exchange=ex).leg_position(BTC) == 0.0

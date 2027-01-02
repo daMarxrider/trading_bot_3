@@ -316,6 +316,7 @@ def test_a_stop_that_did_not_fill_stays_on(tmp_path, algos):  # noqa: F811
     bot.levels, broker.answers = {"stop": 95.0}, [(OrderStatus.CANCELED, 0.0, None)]
     assert bot.on_price(90.0).action == "hold"
     broker.answers = []
+    bot.clock = lambda: float("inf")  # after the pause that follows a failure (#477)
     assert bot.on_price(90.0).action == "sell" and bot.holding == 0.0 and bot.levels is None
 
 

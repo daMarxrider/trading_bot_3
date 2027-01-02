@@ -8,7 +8,7 @@ import math
 from datetime import datetime, timezone
 from typing import ClassVar
 
-from tradebot.brokers.base import BaseBroker, OrderNotSent
+from tradebot.brokers.base import AccountUnclear, BaseBroker, OrderNotSent
 from tradebot.core.models import AssetClass, Balance, Order, OrderStatus, OrderType, Side, Ticker, to_ohlc_frame
 
 _STATUS = {"open": OrderStatus.OPEN, "closed": OrderStatus.CLOSED, "canceled": OrderStatus.CANCELED,
@@ -49,7 +49,7 @@ class CcxtBroker(BaseBroker):
         rows = self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
         return to_ohlc_frame(rows) if rows else super().get_klines(symbol, timeframe, limit)
 
-    def place_order(self, symbol, side, amount, type=OrderType.MARKET, price=None) -> Order:
+    def place_order(self, symbol, side, amount, type=OrderType.MARKET, price=None, *, reduce_only=False) -> Order:
         type, side = OrderType(type), Side(side)
         if type is OrderType.LIMIT and price is None:
             raise ValueError("limit orders need a price")
@@ -57,8 +57,13 @@ class CcxtBroker(BaseBroker):
         amount = self._rounded(symbol, amount, size)
         if price is not None:
             price = float(self.exchange.price_to_precision(symbol, price))
-        raw = self.exchange.create_order(symbol, type.value, side.value, amount, price)
+        # a unified parameter of ccxt, for contracts only: a spot market refuses orders with parameters it doesn't know
+        extra = ({"reduceOnly": True},) if reduce_only and self.exchange.market(symbol).get("contract") else ()
+        raw = self.exchange.create_order(symbol, type.value, side.value, amount, price, *extra)
         return self._order(raw, symbol, side, type, amount, price, size)
+
+    def reduce_order(self, symbol, side, amount) -> Order:
+        return self.place_order(symbol, side, amount, reduce_only=True)
 
     def _rounded(self, symbol: str, amount: float, size: float) -> float:
         """``amount`` coins as the exchange counts them; the 12 digits keep 0.003 / 0.001 from being cut to 2."""
@@ -115,14 +120,23 @@ class CcxtBroker(BaseBroker):
             for p in self.exchange.fetch_positions([symbol]):
                 if p.get("symbol") != market["symbol"]:
                     continue
-                size = float(p.get("contracts") or 0) * float(p.get("contractSize") or market.get("contractSize") or 1)
+                if p.get("contracts") is None:
+                    raise AccountUnclear(f"{symbol}: {self.name} reported a position without its size")
+                size = float(p["contracts"]) * float(p.get("contractSize") or market.get("contractSize") or 1)
                 total += -size if p.get("side") == "short" else size
             return total
-        held = self.get_balance().get(market["base"])
+        balance, base = self.exchange.fetch_balance(), market["base"]
+        sides = [balance.get(k) or {} for k in ("free", "used", "total")]
+        if not any(sides) or all(s.get(base) is None for s in sides) and any(base in s for s in sides):
+            raise AccountUnclear(f"{symbol}: {self.name} sent an empty balance")
+        held = self._balances(balance).get(base)
         return held.total if held else 0.0
 
     def get_balance(self) -> dict[str, Balance]:
-        bal = self.exchange.fetch_balance()
+        return self._balances(self.exchange.fetch_balance())
+
+    @staticmethod
+    def _balances(bal: dict) -> dict[str, Balance]:
         free, used = bal.get("free", {}), bal.get("used", {})
         return {
             asset: Balance(asset, float(free.get(asset) or 0), float(used.get(asset) or 0))
