@@ -47,6 +47,17 @@ def test_a_renamed_bot_keeps_its_position(fund, new):  # noqa: F811
     assert len(fund.broker.orders) == 1 and [p.name for p in fund.folder.glob("*.json")] == [fund.m.state_path(new).name]
 
 
+def test_what_the_bot_knows_of_its_last_candle_goes_along(fund):  # noqa: F811
+    """Without it, a renamed bot could buy back in the candle it was just stopped out of."""
+    holding(fund, entered=5.0, exit_candle=7.0, taken=2)
+    fund.open(bot("old", symbol=SYM))
+    fund.m.start("old")
+    rename(fund, "old", "new")
+    fund.m.start("new")
+    b = fund.m._runners["new"].bot
+    assert (b.entered, b.exit_candle, b.taken) == (5.0, 7.0, 2)
+
+
 def test_an_unchecked_order_and_a_damaged_file_go_along(fund):  # noqa: F811
     holding(fund, pending="sell 1 A/USDT was sent at noon")
     fund.open(bot("old", symbol=SYM))
