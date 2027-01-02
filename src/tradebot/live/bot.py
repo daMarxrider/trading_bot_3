@@ -102,7 +102,7 @@ class TradingBot:
     ordering: bool = field(default=False, init=False, repr=False)  #: this step began an order; its result may be open
     entered: float = 0.0  #: when the position was bought (epoch seconds); prices from before it don't count against it
     exit_candle: float = 0.0  #: end of the candle a stop, take-profit or halt last sold in: no entry until a later one has closed
-    taken: int = 0  #: how many take-profits were sold in that candle
+    taken: list[float] = field(default_factory=list)  #: the prices of the take-profits sold in that candle
     unsold: bool = field(default=False, init=False)  #: the last step should have sold (more) and couldn't
     retry_pause: float = field(default=0.0, init=False, repr=False)  #: seconds until the step is tried again in the same candle; 0: it isn't
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
@@ -304,7 +304,7 @@ class TradingBot:
     def _gone(self) -> bool:
         """After a refused sale: whether the position was closed meanwhile (liquidated, or by hand)."""
         try:
-            return self.is_contract and self.mode == "live" and self._sellable() == 0
+            return self.is_contract and self._sellable() == 0
         except Exception:
             return False
 
@@ -313,12 +313,12 @@ class TradingBot:
         stream may date a stock's day from midnight UTC instead of the exchange's."""
         return closes_at(start, self.timeframe, self.symbol).timestamp()
 
-    def _get_out(self, event: BotEvent, candle: float, target: float = 0.0, reason: str = "", taken: int = 0) -> None:
-        """A sale the closed candles don't show: a stop, a take-profit or a halt in the candle that
-        ends at ``candle``. That is remembered (and
-        saved with the order), or the strategy, which still wants in, would buy right back after a restart."""
+    def _get_out(self, event: BotEvent, candle: float, target: float = 0.0, reason: str = "", taken: tuple = ()) -> None:
+        """A sale the closed candles don't show: a stop, a take-profit or a halt in the candle that ends at ``candle``. That
+        is remembered (and saved with the order), or the strategy, which still wants in, would buy right back after a
+        restart. ``taken``: the prices of the take-profits it sells."""
         before, done = (self.exit_candle, self.taken), False
-        self.exit_candle, self.taken = candle, (self.taken if self.exit_candle == candle else 0) + taken
+        self.exit_candle, self.taken = candle, [*(self.taken if self.exit_candle == candle else ()), *taken]
         try:
             self._sell(event, target, reason)
             done = event.action == "sell" or bool(self.pending)
@@ -412,10 +412,8 @@ class TradingBot:
         finally:  # also when the exchange refused the order: the position needs its exits inside the candle
             if self.stream is not None:
                 known, self.levels = self.levels, exit_levels(self.algorithm, df) if self.holding > 0 else None
-                if closed >= self.exit_candle:
-                    self.taken = 0
-                elif self.levels and self.taken:  # a restart in the same candle: these were sold already, lowest first
-                    self.levels["take_profits"] = self.levels["take_profits"][self.taken:]
+                if self.levels and closed < self.exit_candle:  # again in the same candle: these were sold already
+                    self.levels["take_profits"] = _left(self.levels.get("take_profits", []), self.taken)
                 if self.levels is None and self.holding > 0 and self.unsold:  # the strategy is out, the coins are not
                     self.levels = known
             self._levels_for = df.index[-1] + to_timedelta(self.timeframe)
@@ -475,7 +473,7 @@ class TradingBot:
             return None
         fraction = self.fraction if self.fraction > 0 else 1.0
         out = self._exit(event, reason, f"{reason} reached inside the candle",
-                         max(fraction - sum(size for _, size in hit), 0.0), len(hit))
+                         max(fraction - sum(size for _, size in hit), 0.0), tuple(level for level, _ in hit))
         if event.action == "sell":  # one that failed stays on
             lv["take_profits"] = [t for t in lv["take_profits"] if t not in hit]
         return out
@@ -485,7 +483,7 @@ class TradingBot:
         reason to sell doesn't wait for an older one."""
         return self.clock() >= self._retry.get(kind, (0.0, 0.0))[0]
 
-    def _exit(self, event: BotEvent, kind: str, reason: str, target: float = 0.0, taken: int = 0) -> BotEvent | None:
+    def _exit(self, event: BotEvent, kind: str, reason: str, target: float = 0.0, taken: tuple = ()) -> BotEvent | None:
         """A sale inside the candle. One that fails is told once and tried again after a pause (#477): prices come many
         times a second, and as many refused orders would only get the account blocked."""
         event.target, told = target, len(self._told)
@@ -516,7 +514,7 @@ class TradingBot:
         """Whether the price is from before the position was bought: one that waited while the order went out. When even
         now is before the entry, the computer's clock was set back: then every price counts, or the stop would sleep."""
         at = getattr(tick, "time", None)
-        return at is not None and self.holding > 0 and at.timestamp() < self.entered <= time.time()
+        return at is not None and at.timestamp() < self.entered <= time.time()
 
     def _on_tick(self, tick) -> BotEvent | None:
         """Handle one price of the stream; returns the event when something was done about it."""
@@ -587,6 +585,17 @@ class TradingBot:
                 self.stream.off_tick(ticks.put)
                 if started:
                     self.stream.stop()
+
+
+def _left(take_profits: list, taken: list[float]) -> list:
+    """``take_profits`` without the ones at the prices in ``taken``. Those of a strategy that was changed meanwhile stay. A
+    price counts as the same within 0.1 %, as a source may still correct its last candle a little."""
+    left = list(take_profits)
+    for price in taken:
+        same = next((t for t in left if math.isclose(t[0], price, rel_tol=1e-3)), None)
+        if same is not None:
+            left.remove(same)
+    return left
 
 
 def exit_levels(algorithm, df: pd.DataFrame) -> dict | None:
