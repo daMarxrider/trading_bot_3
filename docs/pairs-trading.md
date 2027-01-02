@@ -103,7 +103,7 @@ restart and without fresh prices. With the kill switch on it only finishes a clo
 
 **Checking the account.** While a pair is open, a `--live` bot reads both positions at every candle, before it looks at the
 prices, so the check also runs when the data source is down. When a leg is missing, or a contract is smaller than the pair
-bought, it looks a second time a few seconds later, and a third time when everything seems gone. An empty or incomplete
+bought, it looks a second time a few seconds later, and a third time ten seconds after that. An empty or incomplete
 answer counts as unreadable, not as zero. If the loss is confirmed, the bot notifies you and closes the rest right away,
 without waiting for a signal. An account that can't be read gets no order, only a notification. When part of the coins of a
 spot leg is gone, the bot notifies you and sends nothing. While the kill switch is on, it only notifies: the lone leg stays

@@ -27,8 +27,8 @@ the bot can't know (a timeout while placing an order, a failed undo, an order th
 the bot with the pending trade kept in the file.
 
 Every step with an open pair first reads the account (#495), before the candles, so a dead data source doesn't hide a
-liquidation. A failed look is repeated for some seconds. A loss counts when a second look shows it too, and the loss of
-all that is left when a third one does; what is left of the pair is then closed at once. A close, once decided, is
+liquidation. A failed look is repeated for some seconds. A loss counts when two more looks show it too, some
+seconds apart; what is left of the pair is then closed at once. A close, once decided, is
 saved as ``intent`` before anything else, and tried at every candle until it is done, whatever the signal says.
 
 Two pairs with one contract: the exchange adds them up to one position. A pair isn't opened on a contract that another
@@ -581,14 +581,12 @@ class PairBot:
         whatever the signal says, also after a restart. Raises when the account can't be read. ``act`` False (kill
         switch): only notify."""
         left, lost, shared, unread = self._compare()
-        if lost and max(left) <= EPS:  # all of it gone means forgetting the pair: look once more, after a longer pause
+        if lost:  # the leg is about to be forgotten: look once more, after a longer pause
             self._pause(10)
             again = self._compare()
-            if again[3] is None and again[1].keys() != lost.keys():
-                raise AccountUnclear(f"{self.name}: the account contradicts itself about the open pair")
+            if again[1].keys() != lost.keys():  # not confirmed
+                raise again[3] or AccountUnclear(f"{self.name}: the account contradicts itself about the open pair")
             left, lost, shared, unread = again
-            if unread is not None:  # not confirmed
-                raise unread
         if lost and not act:
             self._tell(f"{'; '.join(lost.values())}. It was closed or liquidated outside this bot. The kill switch is on, so the rest "
                        "of the pair stays open without its hedge: close it by hand.")

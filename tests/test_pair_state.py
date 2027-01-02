@@ -832,6 +832,35 @@ def test_two_wrong_zeros_for_both_legs_forget_nothing(tmp_path, broker, signal, 
         assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and len(broker.orders) == 2 and bot.side == 0
 
 
+@pytest.mark.parametrize("leg", LEGS)
+@pytest.mark.parametrize("says", [1.0, 0.0], ids=["hold", "close"])
+def test_two_wrong_zeros_for_one_leg_forget_nothing(tmp_path, broker, signal, alerts, monkeypatch, leg, says):
+    """The account answers "nothing" for ten seconds and then recovers: the other leg is right all the time."""
+    naps, reads = [], []
+    monkeypatch.setattr(lp.time, "sleep", naps.append)
+    bot, look = holding(broker, tmp_path / "pair.json", signal), broker.leg_position
+    bot.poll_seconds, signal["side"], amounts = 1.0, says, bot.amounts
+    broker.leg_position = lambda s: (reads.append(s), 0.0 if s == leg and reads.count(s) <= 2 else look(s))[1]
+    bot.step()
+    assert 10.0 in naps and not bot.closing
+    if says:
+        assert broker.orders == [] and bot.side == 1 and bot.amounts == amounts
+    else:
+        assert broker.pos == {s: pytest.approx(0) for s in LEGS} and len(broker.orders) == 2 and bot.side == 0
+
+
+def test_a_lost_leg_is_closed_also_when_the_other_one_cant_be_read(tmp_path, broker, signal, alerts):
+    """It is saved as lost, so the rest is closed as soon as the account answers."""
+    path = tmp_path / "pair.json"
+    bot, look = holding(broker, path, signal), broker.leg_position
+    broker.leg_position = lambda s: 0.0 if s == LEGS[0] else dead()
+    with pytest.raises(ccxt.NetworkError):
+        bot.step()
+    assert saved(path)["closing"] and saved(path)["amounts"][0] == 0 and broker.orders == []
+    broker.pos[LEGS[0]], broker.leg_position = 0.0, look
+    assert bot.step().action == "close" and bot.side == 0 and [o[0] for o in broker.orders] == [LEGS[1]]
+
+
 def test_answers_that_contradict_each_other_close_nothing(tmp_path, broker, signal, alerts):
     bot, look, reads = holding(broker, tmp_path / "pair.json", signal), broker.leg_position, []
     broker.leg_position = lambda s: (reads.append(s), 0.0 if s == LEGS[0] or reads.count(s) <= 2 else look(s))[1]
