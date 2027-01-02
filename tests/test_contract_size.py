@@ -136,14 +136,17 @@ def test_a_sale_never_turns_the_position_short(kucoin):
 
 
 @pytest.mark.parametrize("held", [0, -100])
-def test_without_a_long_position_nothing_is_sold(kucoin, held):
+def test_without_a_long_position_nothing_is_sold(kucoin, held, monkeypatch):
+    told = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text: told.append((kind, title)))
     bot, step = bot_on(kucoin)
     step(1.0)
     kucoin.held[BTC] = held  # liquidated, or turned short by hand
     ev = step(0.0)
     assert ev.action == "hold" and "no long position" in ev.note and len(kucoin.sent) == 1
     bot.stream, bot.levels = object(), {"stop": 95.0, "take_profits": []}
-    assert "no long position" in bot.on_price(90.0).note and bot.on_price(90.0) is None, "said once, not at every price"
+    assert bot.on_price(90.0) is None and bot.on_price(80.0) is None and len(kucoin.sent) == 1
+    assert told == [("error", f"Not sold: {BTC}")], "said once, not again at every price (#477)"
 
 
 # -- what isn't certain is refused ----------------------------------------------------------------------------------------
