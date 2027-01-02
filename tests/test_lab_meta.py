@@ -81,19 +81,12 @@ def test_meta_search_shows_combinations_the_winner_and_its_holdout(lab):
     assert not lab.meta_card.isVisible() and lab.folds_card.isVisible()
 
 
-def test_stop_ends_the_search_early(lab, monkeypatch):
+def test_stop_ends_the_search_early(lab):
+    """The search runs in a process of its own and keeps what it has (#352)."""
     lab.wf_folds.setValue(2)
-    lab.meta.setValue(5)
-    from tradebot.optimize import meta
-
-    real = meta.walk_forward
-
-    def first_only(*args, **kwargs):  # the user presses Stop during the first combination
-        lab._stop_meta()
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(meta, "walk_forward", first_only)
+    lab.meta.setValue(40)
+    lab.meta_step.connect(lambda *_: lab._stop_meta())  # the user presses Stop at the first sign of progress
     lab.run_optimizer()
     res = lab._meta[0]
-    assert res.stopped == "stopped" and len(res.trials) == 1 and res.final is not None
+    assert res.stopped == "stopped" and 1 <= len(res.trials) < 40 and res.final is not None
     assert "Stopped early" in lab.meta_note.text()

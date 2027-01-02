@@ -102,6 +102,7 @@ from tradebot.gui.theme import ThemeManager, qcolor, style_plot
 from tradebot.gui.touch import LongPressTooltips, PlotTouchHandler, TouchController, enable_kinetic_scroll
 from tradebot.gui.xray import XRayView
 from tradebot.symbols import SymbolSearch
+from tradebot.worker import in_process
 
 
 def _title(text: str) -> QLabel:
@@ -1862,7 +1863,7 @@ class BacktestView(QWidget):
         self.status.emit(f"Monte Carlo: {mc.runs} {mc.method} runs over {mc.items} {mc.source}")
 
     def run_optimizer(self):
-        from tradebot.optimize import OPTIMIZERS, run_comparison
+        from tradebot.optimize import optimize, run_comparison
 
         algo, fee = self._algorithm(), self.fee.value()
         method = self.method.currentData()
@@ -1910,10 +1911,10 @@ class BacktestView(QWidget):
         def work():
             data = self._data()
             if method == "both":
-                results = run_comparison(algo, data, progress=report, on_phase=phase, **kwargs)
+                results = in_process(run_comparison, algo, data, calls={"progress": report, "on_phase": phase}, **kwargs)
                 best = results.better
             else:
-                results = best = OPTIMIZERS[method](algo, data, **kwargs).run(report)
+                results = best = in_process(optimize, algo, data, method, calls={"progress": report}, **kwargs)
             if isinstance(data, pd.DataFrame):
                 return one(data, lambda r: r, results)
             per = {}
@@ -1947,9 +1948,9 @@ class BacktestView(QWidget):
             self.generation.emit(self._phase["offset"] + step, best)
 
         def work():
-            wf = walk_forward(algo, self._data(), folds, train_length=self.wf_train.value() or None,
+            wf = in_process(walk_forward, algo, self._data(), folds, train_length=self.wf_train.value() or None,
                               test_length=self.wf_test.value() or None, anchored=self.wf_anchored.isChecked(),
-                              holdout=holdout, method=method, progress=report, on_phase=phase, **kwargs)
+                              holdout=holdout, method=method, calls={"progress": report, "on_phase": phase}, **kwargs)
             return wf, algo, {s: self._walk_forward_overview(wf, algo, s) for s in wf.symbols}
 
         def done(payload):
@@ -1978,10 +1979,11 @@ class BacktestView(QWidget):
             self.meta_step.emit(self._phase["runs"], step, best)
 
         def work():
-            res = meta_search(algo, self._data(), trials, folds, compute=self.meta_compute.isChecked(),
+            res = in_process(meta_search, algo, self._data(), trials, folds, compute=self.meta_compute.isChecked(),
                               holdout=self.holdout.value() or None, train_length=self.wf_train.value() or None,
                               test_length=self.wf_test.value() or None, anchored=self.wf_anchored.isChecked(),
-                              method=method, progress=report, on_phase=phase, stop=lambda: self._meta_stop, **kwargs)
+                              method=method, calls={"progress": report, "on_phase": phase},
+                              stopped=lambda: self._meta_stop, asks="stop", **kwargs)
             views = {}
             for t in res.trials:
                 wf = res.final if res.best is t else t.result  # the winner with its holdout

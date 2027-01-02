@@ -38,6 +38,17 @@ def lambda_result():
     return lambda: 1
 
 
+def patient(stop, progress):
+    progress(1)
+    while not stop():
+        time.sleep(0.01)
+    return "the best so far"
+
+
+def params_of(algo):
+    return type(algo).name, algo.values, os.getpid()
+
+
 def no_children():
     return not [p for p in multiprocessing.active_children() if p.name == "tradebot-worker"]
 
@@ -70,6 +81,48 @@ def test_stop_ends_a_calculation_that_reports_nothing_any_more():
     with pytest.raises(Stopped):
         in_process(endless, calls={"progress": told.append}, stopped=lambda: bool(told))
     assert told == [1] and no_children()
+
+
+def test_a_search_that_asks_returns_what_it_has():
+    told = []
+    assert in_process(patient, calls={"progress": told.append}, stopped=lambda: bool(told), asks="stop") == "the best so far"
+
+
+PLUGIN = """
+from tradebot.algorithms.builtin import SmaCross
+
+class WorkerPlugin(SmaCross):
+    name = "worker_plugin"
+"""
+
+
+def test_strategies_of_plugins_and_saved_combinations_travel(tmp_path, monkeypatch):
+    from tradebot.algorithms import ALGORITHMS
+    from tradebot.algorithms import combo
+    from tradebot.core.registry import load_plugins
+
+    monkeypatch.setenv("TRADEBOT_PLUGIN_DIR", str(tmp_path))
+    (tmp_path / "worker_plugin.py").write_text(PLUGIN, encoding="utf-8")
+    monkeypatch.setattr(ALGORITHMS, "_items", dict(ALGORITHMS._items))
+    load_plugins([tmp_path])
+    name, _, pid = in_process(params_of, ALGORITHMS.get("worker_plugin")(fast=7))
+    assert name == "worker_plugin" and pid != os.getpid()
+    saved = combo.save_combo("worker_combo", "sma_cross and rsi_threshold")
+    try:
+        name, values, pid = in_process(params_of, saved())
+    finally:
+        combo.delete_combo("worker_combo")
+    assert name == "worker_combo" and values and pid != os.getpid()
+
+
+def test_a_strategy_that_is_in_no_file_runs_here():
+    from tradebot.algorithms.builtin import SmaCross
+
+    class Mine(SmaCross):
+        name = "mine"
+
+    name, _, pid = in_process(params_of, Mine(fast=7))
+    assert name == "mine" and pid == os.getpid()
 
 
 def test_an_error_in_a_callback_ends_the_process():
