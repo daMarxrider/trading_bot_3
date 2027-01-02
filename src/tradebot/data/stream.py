@@ -13,7 +13,10 @@ volume so far). Where it comes from:
 
 A dropped connection is reopened with a growing pause (``backoff``, doubling up to ``max_backoff``). After
 ``retries`` failed attempts in a row the stream polls instead and tries the websocket again after
-``retry_after`` seconds. :attr:`MarketStream.state` says which it is doing (``connecting``, ``streaming``,
+``retry_after`` seconds. A websocket that is connected but sends nothing for ``silence`` seconds is checked against
+the REST candles: when prices move there and it stays silent, the stream polls as well until it speaks again, and
+opens it anew now and then (#503). In a quiet or closed market nothing moves in either, and nothing changes.
+:attr:`MarketStream.state` says which it is doing (``connecting``, ``streaming``,
 ``reconnecting``, ``polling``, ``stopped``); state listeners hear every change.
 
 Listeners run on the stream's thread: keep them short, hand the tick to your own thread (a queue, a Qt
@@ -30,6 +33,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable
 
 import pandas as pd
@@ -39,6 +43,8 @@ from tradebot.core.timeframes import candle_start, to_timedelta
 
 log = logging.getLogger(__name__)
 
+SILENCE_CHECK_MAX = 300.0  #: seconds between two looks at the REST candles while the websocket is quiet
+SILENT_REOPEN_MAX = 3600.0  #: and between two attempts to open one anew that stays silent
 STATES = ("connecting", "streaming", "reconnecting", "polling", "stopped")
 
 
@@ -60,14 +66,14 @@ class MarketStream:
 
     def __init__(self, symbol: str, timeframe: str = "1m", client_factory: Callable | None = None,
                  poll: Callable[[], pd.DataFrame] | None = None, *, poll_interval: float = 5.0, retries: int = 3,
-                 backoff: float = 1.0, max_backoff: float = 30.0, retry_after: float = 300.0):
+                 backoff: float = 1.0, max_backoff: float = 30.0, retry_after: float = 300.0, silence: float = 60.0):
         if client_factory is None and poll is None:
             raise ValueError("a stream needs a websocket client or a poll function")
         to_timedelta(timeframe)  # raises on an unknown timeframe
         self.symbol, self.timeframe = symbol, timeframe
         self.client_factory, self.poll = client_factory, poll
         self.poll_interval, self.retries, self.backoff = poll_interval, retries, backoff
-        self.max_backoff, self.retry_after = max_backoff, retry_after
+        self.max_backoff, self.retry_after, self.silence = max_backoff, retry_after, silence
         self.state = "stopped"
         self.note = ""  #: why the stream is in its state (the last error), for a tooltip or the log
         self.candle: list | None = None  #: [start ms, open, high, low, close, volume] of the forming candle
@@ -79,6 +85,9 @@ class MarketStream:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._received = False
+        self._heard = 0.0  #: when the websocket last sent a price, or was opened (monotonic)
+        self._silent = False  #: it is connected and sends nothing although prices move: polling beside it
+        self._reopen = retry_after  #: seconds until a silent one is opened anew, doubling
 
     # -- public
     def on_tick(self, fn: Callable[[Tick], None]) -> None:
@@ -175,6 +184,55 @@ class MarketStream:
         df = self.poll()
         if df is None or not len(df):
             return
+        self._take(df)
+
+    async def _poll_beside(self) -> tuple | None:
+        """Poll while a websocket is open; the candle's ``(start, high, low, close)``, None without an answer or when
+        the websocket spoke meanwhile (its price is newer)."""
+        heard = self._heard
+        try:
+            df = await asyncio.to_thread(self.poll)
+        except Exception as exc:
+            log.debug("stream %s: poll failed: %s", self.symbol, exc)
+            return None
+        if df is None or not len(df) or heard != self._heard:
+            return None
+        self._take(df)
+        last = df.iloc[-1]
+        return df.index[-1], float(last["high"]), float(last["low"]), float(last["close"])
+
+    async def _listen_for_silence(self) -> None:
+        """Runs beside an open websocket; returns when a silent one should be opened anew."""
+        heard, pause, before, moves = None, self.silence, None, 0
+        reopen = time.monotonic() + self._reopen
+        while True:
+            if self._silent:
+                if time.monotonic() >= reopen:
+                    self._reopen = min(2 * self._reopen, SILENT_REOPEN_MAX)
+                    return
+                await asyncio.sleep(self.poll_interval)
+                if self._silent:
+                    await self._poll_beside()
+                continue
+            if heard != self._heard:  # it spoke: start over
+                heard, pause, before, moves = self._heard, self.silence, None, 0
+            left = heard + pause - time.monotonic()
+            if left > 0:
+                await asyncio.sleep(left)
+                continue
+            now = await self._poll_beside()
+            # compared with the poll before, not with the websocket's candle, whose high and low may differ anyway; a new
+            # candle at the same price is no trade
+            moved = now is not None and before is not None and \
+                (now[1:] != before[1:] if now[0] == before[0] else now[3] != before[3])
+            before, moves = now or before, moves + 1 if moved else 0
+            if moves >= 2 and heard == self._heard:
+                self._silent, reopen = True, time.monotonic() + self._reopen
+                self._set_state("polling", "the websocket sends nothing")
+            silent = time.monotonic() - heard
+            pause = silent + (2 * self.poll_interval if moved else min(silent, SILENCE_CHECK_MAX))
+
+    def _take(self, df: pd.DataFrame) -> None:
         last = df.iloc[-1]
         row = [int(df.index[-1].timestamp() * 1000), last["open"], last["high"], last["low"], last["close"],
                last["volume"] if "volume" in df.columns else 0.0]
@@ -185,10 +243,12 @@ class MarketStream:
         failures, ws_at = 0, 0.0
         while not self._stop.is_set():
             if self.client_factory is not None and time.monotonic() >= ws_at:
-                self._set_state("connecting" if failures == 0 else "reconnecting", self.note if failures else "")
+                if not self._silent:  # opening a silent one anew is no news
+                    self._set_state("connecting" if failures == 0 else "reconnecting", self.note if failures else "")
                 self._received = False
                 try:
-                    asyncio.run(self._session())
+                    if asyncio.run(self._session()) and not self._stop.is_set():
+                        continue
                     error = "the stream ended"
                 except asyncio.CancelledError:
                     error = "cancelled"
@@ -196,6 +256,7 @@ class MarketStream:
                     error = f"{type(exc).__name__}: {exc}"
                 if self._stop.is_set():
                     break
+                self._silent = False
                 failures = 1 if self._received else failures + 1  # a session that delivered data starts over
                 log.warning("stream %s: %s", self.symbol, error)
                 if failures >= self.retries:
@@ -222,16 +283,18 @@ class MarketStream:
         self._loop = self._task = None
 
     def _got(self) -> None:
-        if not self._received:
-            self._received = True
+        self._heard = time.monotonic()
+        if not self._received or self._silent:
+            self._received, self._silent, self._reopen = True, False, self.retry_after
             self._set_state("streaming")
         self._emit("websocket")
 
-    async def _session(self) -> None:
+    async def _session(self) -> bool:
+        """One connection; True when it only ended to open a silent one anew."""
         self._loop, self._task = asyncio.get_running_loop(), asyncio.current_task()
         if self._stop.is_set():
-            return
-        client = self.client_factory()
+            return False
+        client, tasks = self.client_factory(), []
         try:
             has = getattr(client, "has", None) or {}
             ohlcv = bool(has.get("watchOHLCV")) and hasattr(client, "watch_ohlcv")
@@ -240,18 +303,20 @@ class MarketStream:
                     self._poll_once()
                 except Exception as exc:
                     log.debug("stream %s: no snapshot: %s", self.symbol, exc)
-            while not self._stop.is_set():
-                if ohlcv:  # one tick per row, so a candle that just closed gets its last values out too
-                    rows = await client.watch_ohlcv(self.symbol, self.timeframe)
-                    for r in sorted(rows or [], key=lambda r: r[0]):
-                        if self._row(r):
-                            self._got()
-                else:
-                    t = await client.watch_ticker(self.symbol) or {}
-                    price = t.get("last") or t.get("close")
-                    if price is not None and self._trade(float(price), t.get("timestamp")):
-                        self._got()
+            self._heard = time.monotonic()
+            tasks.append(asyncio.ensure_future(self._receive(client, ohlcv)))
+            if self.poll is not None:
+                tasks.append(asyncio.ensure_future(self._listen_for_silence()))
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if tasks[0] in done:
+                tasks[0].result()  # raises what ended it
+                return False
+            tasks[1].result()
+            return True
         finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             try:
                 closed = client.close()
                 if inspect.isawaitable(closed):
@@ -259,20 +324,38 @@ class MarketStream:
             except Exception:
                 pass
 
+    async def _receive(self, client, ohlcv: bool) -> None:
+        while not self._stop.is_set():
+            if ohlcv:  # one tick per row, so a candle that just closed gets its last values out too
+                rows = await client.watch_ohlcv(self.symbol, self.timeframe)
+                for r in sorted(rows or [], key=lambda r: r[0]):
+                    if self._row(r):
+                        self._got()
+            else:
+                t = await client.watch_ticker(self.symbol) or {}
+                price = t.get("last") or t.get("close")
+                if price is not None and self._trade(float(price), t.get("timestamp")):
+                    self._got()
+
 
 class YahooStreamClient:
     """Yahoo Finance's price stream (stocks, ETFs) with the ``watch_ticker`` interface of a ccxt pro client.
 
     Speaks the protocol of ``yfinance.AsyncWebSocket`` (JSON ``subscribe`` messages, prices as base64
     protobuf, the subscription repeated every 15 s as a heartbeat) over ``websockets`` itself, as yfinance's
-    ``listen`` loops forever on a closed connection instead of ending, which a reconnect needs."""
+    ``listen`` loops forever on a closed connection instead of ending, which a reconnect needs.
+
+    ``regular_hours`` leaves out the prices of shares and ETFs from before and after the exchange's hours, for bots: few
+    trades make them, the candles don't have them, and a stop must not go off on one."""
 
     URL = "wss://streamer.finance.yahoo.com/?version=2"
     HEARTBEAT = 15.0
+    SHARES = (8, 20)  #: Yahoo's ``quote_type`` of shares and of ETFs
+    REGULAR = 1  #: its ``market_hours`` during trading (0: before, 2: after)
     has = {"watchTicker": True}
 
-    def __init__(self, url: str | None = None):
-        self.url = url or self.URL
+    def __init__(self, url: str | None = None, regular_hours: bool = False):
+        self.url, self.regular_hours = url or self.URL, regular_hours
         self._ws = self._beat = None
         self._wanted = ""
 
@@ -299,6 +382,8 @@ class YahooStreamClient:
             data = PricingData()
             data.ParseFromString(base64.b64decode(json.loads(raw).get("message", "")))
             msg = MessageToDict(data, preserving_proto_field_name=True)
+            if self.regular_hours and msg.get("quote_type") in self.SHARES and msg.get("market_hours", 0) != self.REGULAR:
+                continue
             if msg.get("price") and msg.get("id", self._wanted) == self._wanted:
                 stamp = msg.get("time")
                 return {"last": float(msg["price"]), "timestamp": int(stamp) if stamp else None}
@@ -358,12 +443,13 @@ def provider_poller(engine, symbol: str, timeframe: str) -> Callable[[], pd.Data
 
 
 def open_stream(symbol: str, timeframe: str = "1m", *, broker=None, engine=None, exchange_id: str | None = None,
-                websocket: bool = True, **kwargs) -> MarketStream:
+                websocket: bool = True, regular_hours: bool = False, **kwargs) -> MarketStream:
     """A :class:`MarketStream` for ``symbol``: the websocket that fits it, polling as the fallback.
 
     Crypto streams from ``exchange_id``, else the broker's exchange (a ccxt broker), else the first exchange
     of the data engine (Binance by default). Polling goes through the broker's candles for a ccxt broker and
-    the data providers otherwise. ``websocket=False`` only polls. Not started yet: call ``start()``."""
+    the data providers otherwise. ``websocket=False`` only polls. ``regular_hours`` is for bots: no prices of shares from
+    before and after the trading hours, which a chart shows. Not started yet: call ``start()``."""
     factory = None
     if websocket:
         if guess_asset_class(symbol) is AssetClass.CRYPTO:
@@ -375,7 +461,7 @@ def open_stream(symbol: str, timeframe: str = "1m", *, broker=None, engine=None,
             sandbox = bool(getattr(getattr(broker, "exchange", None), "isSandboxModeEnabled", False))
             factory = ccxt_pro_factory(ex or "binance", sandbox)
         else:
-            factory = YahooStreamClient
+            factory = partial(YahooStreamClient, regular_hours=True) if regular_hours else YahooStreamClient
     poll = None
     if broker is not None and hasattr(broker, "exchange_id"):
         poll = lambda: broker.get_klines(symbol, timeframe, 3)  # noqa: E731

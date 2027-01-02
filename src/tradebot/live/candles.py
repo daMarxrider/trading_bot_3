@@ -46,6 +46,17 @@ def drop_forming(df, symbols: str | tuple[str, ...], timeframe: str):
     return df.iloc[:-1] if len(df) and closes_at(df.index[-1], timeframe, symbols) > pd.Timestamp.now(tz="UTC") else df
 
 
+def _late(symbols: str | tuple[str, ...], timeframe: str) -> pd.Timedelta:
+    """How long after the close of a candle the next one may still be missing."""
+    step = to_timedelta(timeframe)
+    return step + min(step, LATE) + (CLOSED_MARKET if _has_stock(symbols) else pd.Timedelta(0))
+
+
+def too_old(start: pd.Timestamp, symbols: str | tuple[str, ...], timeframe: str) -> bool:
+    """Whether the candle a price comes from is too old for it to be the current one (#503)."""
+    return pd.Timestamp.now(tz="UTC") - closes_at(start, timeframe, symbols) > _late(symbols, timeframe)
+
+
 def check_candles(df: pd.DataFrame, symbols: str | tuple[str, ...], timeframe: str) -> None:
     """Raise :class:`OldCandles` unless the last candle of ``df`` that has closed is the newest there can be.
 
@@ -60,10 +71,6 @@ def check_candles(df: pd.DataFrame, symbols: str | tuple[str, ...], timeframe: s
     if df.attrs.get("stale"):
         raise OldCandles(f"the data source of {name} doesn't answer; its saved candles end at "
                          f"{df.index[-1]:%Y-%m-%d %H:%M} UTC, too old to trade on")
-    step = to_timedelta(timeframe)
-    allowed = step + min(step, LATE)
-    if _has_stock(symbols):
-        allowed += CLOSED_MARKET
-    if now - closed[-1] > allowed:
+    if now - closed[-1] > _late(symbols, timeframe):
         raise OldCandles(f"the newest closed {timeframe} candle of {name} ended at {closed[-1]:%Y-%m-%d %H:%M} UTC, "
                          "too old to trade on")

@@ -166,8 +166,9 @@ def test_a_state_file_of_an_older_version_still_works(desk):
 
 @pytest.mark.parametrize("stop, want", [(3, [1, 1, 1, 0, 1, 1]), (4, [1, 1, 1, 1, 0, 1])])  # on a Friday, on a Monday
 @pytest.mark.parametrize("zone", ["UTC", "America/New_York"])
-def test_live_enters_again_when_the_backtest_does(zone, stop, want):
+def test_live_enters_again_when_the_backtest_does(zone, stop, want, monkeypatch):
     """Flat at the close of the candle with the stop, in again at the close of the next one."""
+    monkeypatch.setattr(live, "too_old", lambda *a: False)  # candles of last summer
     days = pd.DatetimeIndex([pd.Timestamp(d, tz=zone) for d in
                              ("2026-07-07", "2026-07-08", "2026-07-09", "2026-07-10", "2026-07-13", "2026-07-14")])
     df = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 100.0), index=days.tz_convert("UTC"))
@@ -479,6 +480,16 @@ def test_a_rest_lost_to_fees_ends_the_pauses(desk):
     assert bot.holding == 0 and not bot._retry and not bot._told
 
 
+# -- a price from an old candle (#503) -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("symbol, days, counts", [("A/USDT", 0, True), ("A/USDT", -9, False), ("AAPL", -4, True),
+                                                  ("AAPL", -9, False)])
+def test_a_price_from_a_candle_that_is_too_old_is_ignored(symbol, days, counts):
+    bot = TradingBot(FakeBroker(), Scripted(), symbol, "1d", stake=100.0, dry_run=True)
+    bot.holding, bot.levels = 1.0, {"stop": 95.0, "take_profits": []}
+    ev = bot._on_tick(At(94.0, day=days))
+    assert (ev is not None and ev.action == "sell") is counts and (bot.holding == 0) is counts
+
+
 # -- another timeframe after an exit -------------------------------------------------------------------------------------
 @pytest.mark.parametrize("timeframe, first, days, entry", [
     ("1d", "2026-07-13", "1D", "2026-07-15"), ("1w", "2026-06-29", "7D", "2026-07-13"), ("1mo", "2026-05-01", "MS", "2026-07-01")])
@@ -496,8 +507,9 @@ def test_a_longer_timeframe_enters_at_the_first_close_after_the_exit(timeframe, 
     assert starts[i - 1] == pd.Timestamp(entry, tz="UTC")
 
 
-def test_a_us_stock_waits_for_the_next_day_however_the_stream_dates_its_candle():
+def test_a_us_stock_waits_for_the_next_day_however_the_stream_dates_its_candle(monkeypatch):
     """The day starts at 04:00 UTC in the history, and at 00:00 in a stream that had no candle to begin with."""
+    monkeypatch.setattr(live, "too_old", lambda *a: False)  # candles of last summer
     algo = Scripted()
     algo.next = 1.0
     bot = TradingBot(FakeBroker(), algo, "AAPL", "1d", stream=object())
@@ -514,3 +526,125 @@ def test_a_us_stock_waits_for_the_next_day_however_the_stream_dates_its_candle()
     assert bot.step().action == "hold", "Monday's close: the day of the stop"
     bot.closed_candles = lambda: candles
     assert bot.step().action == "buy"
+
+
+# -- what a bot remembers of an exit inside the candle ----------------------------------------------------------------------
+def profits(desk, name="a"):
+    return [level for level, _ in desk.bot(name).levels["take_profits"]]
+
+
+def test_the_take_profits_of_a_changed_strategy_are_all_there_after_a_restart(desk, monkeypatch):
+    desk.open()
+    desk.prices(At(111.0))
+    monkeypatch.setattr(live, "exit_levels", lambda a, df: {"position": 1.0, "stop": 95.0, "take_profits": [(115.0, 0.5)]})
+    desk.restart()
+    assert profits(desk) == [115.0]
+
+
+def test_a_level_that_moved_a_little_was_still_sold(desk, monkeypatch):
+    desk.open()
+    desk.prices(At(111.0))
+    monkeypatch.setattr(live, "exit_levels", lambda a, df: {
+        "position": 1.0, "stop": 95.0, "take_profits": [(110.02, 0.5), (120.02, 0.5)]})
+    desk.restart()
+    assert profits(desk) == [120.02]
+
+
+@pytest.fixture
+def thirds(monkeypatch):
+    monkeypatch.setattr(live, "exit_levels", lambda a, df: {
+        "position": 1.0, "stop": 95.0, "take_profits": [(110.0, 0.25), (120.0, 0.25), (130.0, 0.5)]})
+
+
+def test_two_take_profits_sold_one_by_one_are_both_remembered(desk, thirds):
+    desk.open()
+    desk.prices(At(111.0))
+    desk.prices(At(121.0))
+    desk.restart()
+    assert profits(desk) == [130.0] and desk.bot().holding == pytest.approx(0.5)
+
+
+def test_what_was_sold_in_the_candle_before_does_not_count_in_a_new_one(desk, thirds):
+    desk.open()
+    desk.prices(At(111.0))
+    desk.prices(At(121.0, day=1))
+    assert desk.bot().taken == [120.0]
+
+
+def test_after_the_close_the_take_profits_count_anew(desk, thirds):
+    desk.open()
+    desk.prices(At(111.0))
+    desk.bot().exit_candle -= 86400  # a day later
+    desk.step()
+    assert profits(desk) == [110.0, 120.0, 130.0]
+
+
+def test_a_state_with_a_count_of_take_profits_loads(desk):
+    desk.open()
+    desk.m.shutdown()
+    path = desk.folder / "a.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "taken": 1}))
+    desk.restart()
+    assert desk.bot().taken == []
+
+
+def test_the_time_of_the_entry_is_saved_before_the_order_and_set_when_it_has_filled(desk):
+    """Saved before: after a crash the prices from before it still don't count. Afterwards: the wait for the fill neither."""
+    import time
+
+    began, seen, send = time.time(), [], Account.place_order
+
+    def place(*a):
+        seen.append(json.loads((desk.folder / "a.json").read_text())["entered"])
+        time.sleep(0.02)
+        seen.append(time.time())
+        return send(desk.broker, *a)
+
+    desk.broker.place_order = place
+    desk.open()
+    assert began <= seen[0] < seen[1] <= desk.bot().entered
+
+
+def test_the_low_from_before_an_older_entry_does_not_count_for_a_new_one(desk):
+    desk.open()
+    desk.prices(At(100.0, low=90.0))  # the candle had been at 90 before the bot bought
+    desk.step(target=0.0)
+    assert desk.step(target=1.0).action == "buy"
+    assert desk.prices(At(100.0, low=99.0)) == []
+    assert [ev.action for ev in desk.prices(At(97.0, low=94.0))] == ["sell"]
+
+
+@pytest.mark.parametrize("step", [False, True], ids=["late price", "late source"])
+def test_an_exit_counts_for_the_newest_candle_heard_of(desk, step):
+    """A price, or the source's candles, may still be from the day before when the next day has begun."""
+    desk.open()
+    desk.prices(At(100.0, day=1))
+    if step:
+        desk.step()
+        assert desk.bot().on_price(94.0).action == "sell"
+    else:
+        assert [ev.action for ev in desk.prices(At(94.0))] == ["sell"]
+    assert desk.bot().exit_candle == (pd.Timestamp.now(tz="UTC").floor("1D") + pd.Timedelta(days=2)).timestamp()
+
+
+def test_a_refused_sale_of_coins_is_no_closed_position(desk):
+    """Coins that are gone from the free balance are locked in an order, not liquidated."""
+    desk.open()
+
+    def refuse(*a):
+        desk.broker.locked = 1.0
+        raise ccxt.InsufficientFunds("no")
+
+    desk.broker.reduce_order = refuse
+    ev, = desk.prices(At(94.0))
+    assert ev.action == "hold" and "InsufficientFunds" in ev.note and "no long position" not in ev.note
+
+
+def test_a_position_that_cannot_be_looked_up_after_a_refusal_is_not_gone():
+    bot = TradingBot(FakeBroker(), Scripted(), "BTC/USDT:USDT", "1d", stake=100.0, dry_run=False)
+    looks = iter([1.0])
+    bot.broker.simulated, bot.broker.leg_position = False, lambda symbol: next(looks)  # the second look fails
+    bot.broker.reduce_order = lambda *a: (_ for _ in ()).throw(ccxt.InvalidOrder("no"))
+    bot.holding, bot.levels = 1.0, {"stop": 95.0, "take_profits": []}
+    ev = bot.on_price(94.0)
+    assert ev.action == "hold" and "InvalidOrder" in ev.note and bot.holding == 1.0

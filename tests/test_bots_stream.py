@@ -239,9 +239,37 @@ def test_bots_run_streams_unless_told_not_to(monkeypatch, algos, options, stream
     opened, broker, run = [], FakeBroker(), BotManager.run
     save_bots(BotSet([spec("a"), spec("b")]))
     monkeypatch.setattr(mgr, "_default_broker", lambda *a: broker)
-    monkeypatch.setattr("tradebot.data.stream.open_stream", lambda symbol, tf, broker=None: opened.append(Stream()) or opened[-1])
+
+    def open_stream(symbol, tf, broker, regular_hours):
+        assert regular_hours is True, "no prices of shares from before and after the trading hours"
+        opened.append(Stream())
+        return opened[-1]
+
+    monkeypatch.setattr("tradebot.data.stream.open_stream", open_stream)
     monkeypatch.setattr(BotManager, "run", lambda self, max_ticks=None, **kw: run(self, max_ticks=1))
     res = CliRunner().invoke(main.app, ["bots", "run", "--no-journal", *options])
     assert res.exit_code == 0, res.output
     assert len(opened) == streams and not any(s.runs for s in opened)
     assert ("price stream ETH/USDT 1d: streaming" in res.output) == bool(streams)
+
+
+# -- showing an event fails (#501) -------------------------------------------------------------------------------------------
+def gone(*event):
+    raise BrokenPipeError("the terminal is gone")
+
+
+def test_an_error_while_showing_an_event_stops_no_bot(desk, algos, caplog):  # noqa: F811
+    m = desk(spec("a", risk={"max_daily_loss": 5, "close_on_halt": True}), spec("b", "BTC/USDT"), start=False)
+    m.on_event = gone
+    buy(m, algos, "a", "b")
+    m.opened[0][2].send(94.0)
+    assert [(name, ev.action) for name, ev in m.tick()] == [("a", "sell")]
+    assert m.running() == ["a", "b"] and "an event of bot a couldn't be shown" in caplog.text
+
+
+def test_an_error_while_showing_the_event_of_a_bot_on_its_own(caplog):
+    from tradebot.live import TradingBot
+
+    bot = TradingBot(FakeBroker(), check("close > 0", None, "intrabar"), "ETH/USDT", "1d", stake=100.0, dry_run=True,
+                     on_event=gone)
+    assert bot.step().action == "buy" and bot.holding == 1.0 and "couldn't be shown" in caplog.text

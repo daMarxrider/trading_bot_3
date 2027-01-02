@@ -119,6 +119,11 @@ price, the shared one too. Entries still wait for the close. Bots on the same br
 connection. When the websocket fails the bot polls the prices every few seconds, and without any source of prices it
 acts at the closes only; it never stops for that. `--no-stream` turns the watching off, and `--once` does without it.
 
+When the step at a close fails while the bot holds a position (no answer from the data source, for example), or a sale is
+refused or fills only partly, the bot doesn't wait for the next candle: it tries again after 5 seconds, then 10, 20 and so
+on, at most 5 minutes apart. Its known stop stays on meanwhile. Such a try can only sell, never buy, and an order whose
+outcome is unknown is never tried again. A bot without a position waits for the next candle, so it never enters late.
+
 Daily candles close at 00:00 UTC, for stocks too: by then the exchanges in America and Europe have closed (half days
 included), and the bot acts on the day that just ended. A day in Asia or Australia ends earlier in UTC, so a bot there
 acts at the same time, which is around the next opening. Weekly candles work the same way on Monday at 00:00 UTC.

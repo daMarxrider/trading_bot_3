@@ -151,3 +151,55 @@ def test_a_stop_on_locked_coins_is_reported_once_and_sells_when_they_are_free(de
     assert bot.on_price(90.0) is None and broker.sales == []
     broker.locked, now[0] = 0.0, 2.0  # the pause after a failure (#477)
     assert bot.on_price(90.0).action == "sell" and broker.sales == [1.0]
+
+
+# -- the bot's own halt and the shared one, and a clock set back (#508) ---------------------------------------------------------
+def test_the_bots_own_halt_does_not_hide_the_shared_sale(desk):
+    bot, broker, step = desk(AccountLimits(max_daily_loss=20, close_on_halt=True), max_drawdown=5)
+    assert step(1.0, 90.0).action == "hold" and bot.holding == 1.0, "only its own limit, which keeps the position"
+    ev = step(1.0, 70.0)
+    assert ev.action == "sell" and ev.note.startswith("halted") and bot.holding == 0
+
+
+def test_without_the_shared_close_on_halt_the_position_stays(desk):
+    bot, broker, step = desk(AccountLimits(max_daily_loss=20), max_drawdown=5)
+    assert step(1.0, 70.0).action == "hold" and bot.holding == 1.0
+
+
+TEN_PAST = 1_800_000_000.0 // 3600 * 3600 + 600
+
+
+def test_a_clock_set_back_does_not_delay_the_next_step(tmp_path, algos, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("tradebot.live.bot.check_candles", lambda *a: None)  # the hourly ones are daily
+    now = [TEN_PAST]
+    m = BotManager(BotSet([BotSpec("x", "ETH/USDT", "x", timeframe="1h")]), broker_factory=lambda n, sb: FakeBroker(),
+                   state_path=tmp_path / "state", clock=lambda: now[0])
+    m.start("x")
+    assert len(m.tick()) == 1 and m.tick() == []
+    now[0] -= 7200
+    assert m.tick() == []
+    now[0] += 3001
+    assert m.tick() == [], "its candle has just closed: a second more"
+    now[0] += 1
+    assert len(m.tick()) == 1
+
+
+def test_a_clock_set_back_does_not_delay_a_bot_on_its_own(monkeypatch):
+    import queue
+
+    from tradebot.algorithms.combo import check
+    from tradebot.live import TradingBot
+    from tradebot.live import bot as live
+
+    now, waits = [TEN_PAST], []
+    bot = TradingBot(FakeBroker(), check("close > 0", None, "intrabar"), "ETH/USDT", "1h", stake=1.0)
+    monkeypatch.setattr(live.time, "time", lambda: now[0])
+
+    class Quiet:
+        def get(self, timeout):
+            waits.append(timeout)
+            now[0] += 60 if len(waits) > 1 else -7200
+            raise queue.Empty
+
+    bot._wait(TEN_PAST + 3002, Quiet())
+    assert len(waits) <= 60, "an hour at most, not three"

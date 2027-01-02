@@ -383,13 +383,148 @@ def test_bot_run_cli_attaches_a_stream(tmp_path, monkeypatch):
         def on_state(self, fn):
             fn("polling", "no websocket")
 
-    monkeypatch.setattr(st, "open_stream", lambda symbol, tf, broker=None: opened.append((symbol, tf)) or Fake())
+    monkeypatch.setattr(st, "open_stream", lambda symbol, tf, broker, regular_hours: opened.append((symbol, tf, regular_hours)) or Fake())
     monkeypatch.setattr(TradingBot, "run", lambda self, max_steps=None: ran.append((self.stream, max_steps)))
     args = ["bot", "run", "BTC/USDT", "sma_cross", "--tf", "1h", "--no-journal"]
     res = CliRunner().invoke(cli.app, args)
     assert res.exit_code == 0, res.output
-    assert opened == [("BTC/USDT", "1h")] and isinstance(ran[0][0], Fake) and "price stream: polling" in res.output
+    assert opened == [("BTC/USDT", "1h", True)] and isinstance(ran[0][0], Fake) and "price stream: polling" in res.output
     for extra in (["--no-stream"], ["--once"]):
         ran.clear()
         assert CliRunner().invoke(cli.app, args + extra).exit_code == 0 and ran[0][0] is None
     assert len(opened) == 1
+
+
+# -- a websocket that is connected and sends nothing (#503) -------------------------------------------------------------------
+def moving(step=1.0):
+    """A poll whose price goes up by ``step`` every time; ``calls``: how often it was asked."""
+    def poll():
+        poll.calls += 1
+        p = 100 + poll.calls * step
+        return pd.DataFrame({"open": [100.0], "high": [p], "low": [100.0], "close": [p]},
+                            index=[pd.Timestamp(0, tz="UTC")])
+
+    poll.calls = 0
+    return poll
+
+
+def quiet_stream(sessions, poll, **kw):
+    clients, sessions = [], iter(sessions)
+    kw = {"silence": 0.05, "poll_interval": 0.01, "retry_after": 30, **kw}
+    return MarketStream("BTC/USDT", "1h", lambda: FakeOHLCVClient(next(sessions, []), clients), poll, **kw), clients
+
+
+def test_a_silent_websocket_falls_back_to_polling_and_says_so():
+    s, clients = quiet_stream([], moving())
+    ticks, states = collect(s)
+    with s:
+        assert wait_for(lambda: s.state == "polling") and s.note == "the websocket sends nothing"
+        seen = len(ticks)
+        assert wait_for(lambda: len(ticks) > seen + 3)
+        assert len(clients) == 1 and not clients[0].closed, "it may still speak"
+    assert states == ["connecting", "polling", "stopped"] and ticks[-1].source == "polling" and clients[0].closed
+
+
+def test_a_quiet_market_changes_nothing_and_is_asked_ever_less_often():
+    poll = moving(0.0)
+    s, clients = quiet_stream([[[[0, 1, 1, 1, 1, 1]]]], poll)
+    _, states = collect(s)
+    with s:
+        assert wait_for(lambda: poll.calls >= 3)
+        time.sleep(0.3)
+        assert s.state == "streaming" and len(clients) == 1 and poll.calls <= 6
+    assert states == ["connecting", "streaming", "stopped"]
+
+
+def test_a_silent_websocket_is_opened_anew_without_messages_until_it_speaks():
+    s, clients = quiet_stream([[], [], [[[2 * H, 5, 5, 5, 5, 1]]]], moving(), retry_after=0.1, silence=0.02)
+    _, states = collect(s)
+    with s:
+        assert wait_for(lambda: s.state == "streaming")
+    assert states == ["connecting", "polling", "streaming", "stopped"]
+    assert len(clients) == 3 and all(c.closed for c in clients)
+
+
+# -- prices of shares from before and after the trading hours --------------------------------------------------------------------
+@pytest.fixture
+def yahoo(monkeypatch):
+    """``yahoo(symbol, quote type, **options)``: the ticks of a stream that gets 90 before the hours, 100 and 101 in them and
+    120 after them."""
+    from yfinance.pricing_pb2 import PricingData
+
+    def ticks(symbol, quote_type, **options):
+        raw = [PricingData(id=symbol, quote_type=quote_type, price=price, market_hours=hours, time=1_000 + i)
+               for i, (price, hours) in enumerate([(90.0, 0), (100.0, 1), (101.0, 1), (120.0, 2), (120.0, 3)])]
+
+        class Socket:
+            async def send(self, message):
+                pass
+
+            async def recv(self):
+                if not raw:
+                    await asyncio.sleep(3600)
+                return json.dumps({"message": base64.b64encode(raw.pop(0).SerializeToString()).decode()})
+
+            async def close(self):
+                pass
+
+        async def connect(url):
+            return Socket()
+
+        monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+        s = open_stream(symbol, "1d", engine=type("E", (), {"providers": []})(), **options)
+        got, _ = collect(s)
+        with s:
+            assert wait_for(lambda: not raw)
+            time.sleep(0.05)
+        return got
+
+    return ticks
+
+
+@pytest.mark.parametrize("quote_type", [8, 20], ids=["share", "ETF"])
+def test_the_chart_shows_prices_from_before_and_after_the_hours(yahoo, quote_type):
+    got = yahoo("AAPL", quote_type)
+    assert [t.price for t in got] == [90.0, 100.0, 101.0, 120.0, 120.0] and got[-1].candle[2:4] == (120.0, 90.0)
+
+
+@pytest.mark.parametrize("quote_type", [8, 20], ids=["share", "ETF"])
+def test_a_bot_hears_only_those_from_the_hours(yahoo, quote_type):
+    got = yahoo("AAPL", quote_type, regular_hours=True)
+    assert [t.price for t in got] == [100.0, 101.0] and got[-1].candle[1:5] == (100.0, 101.0, 100.0, 101.0)
+
+
+def test_what_trades_outside_the_hours_too_is_passed_on_to_bots(yahoo):
+    assert len(yahoo("^X", 9, regular_hours=True)) == 5, "an index, for example: no shares"
+
+
+def test_whoever_opens_a_stream_says_whether_it_is_for_a_bot():
+    """The chart calls it through ``LiveControl._open`` and takes all prices; every other place has to say what it wants."""
+    import ast
+    from pathlib import Path
+
+    import tradebot
+
+    found = []
+    for path in Path(tradebot.__file__).parent.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if "open_stream" not in text and "MarketStream" not in text:
+            continue
+        for call in (n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Call)):
+            name = getattr(call.func, "attr", getattr(call.func, "id", ""))
+            if name == "open_stream":
+                found.append(path.name)
+                assert "regular_hours" in {k.arg for k in call.keywords}, f"{path}:{call.lineno}"
+            assert name != "MarketStream" or path.name == "stream.py", f"{path}:{call.lineno} goes around open_stream"
+    assert sorted(found) == ["main.py", "manager.py"], "bot run; bots run and the Bots page"
+
+
+def test_the_streams_of_a_bot_set_keep_to_the_hours(monkeypatch):
+    from types import SimpleNamespace
+
+    from tradebot.live.manager import price_stream
+
+    seen = []
+    monkeypatch.setattr(st, "open_stream", lambda *a, **k: seen.append(k["regular_hours"]))
+    price_stream(SimpleNamespace(symbol="AAPL", timeframe="1d"), None)
+    assert seen == [True]

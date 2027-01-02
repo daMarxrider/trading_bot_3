@@ -908,7 +908,8 @@ class BotManager:
                 bot.entry_price, bot.realized = float(saved.get("entry", 0)), float(saved.get("realized", 0))
                 bot.last_price = float(saved.get("last", 0))
                 bot.entered, bot.exit_candle = float(saved.get("entered") or 0), float(saved.get("exit_candle") or 0)
-                bot.taken = int(saved.get("taken") or 0)
+                taken = saved.get("taken")  # a list of prices; a count in the first versions
+                bot.taken = [float(x) for x in taken] if isinstance(taken, list) else []
                 bot._before = tuple(saved["before"]) if saved.get("before") else None
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
             elif held > 0:
@@ -1047,7 +1048,7 @@ class BotManager:
         """Step every bot whose candle has closed; handle stop requests and heartbeats. Returns the new events."""
         now = self.clock()
         out = []
-        if now - self._refreshed >= HEARTBEAT:
+        if not 0 <= now - self._refreshed < HEARTBEAT:  # below 0: the clock was set back (#508)
             self._refresh()
         for name, r in list(self._runners.items()):
             if r.running and self.stop_request_path(name).exists():
@@ -1061,13 +1062,14 @@ class BotManager:
                 continue
             if not r.watched:  # before the first step, which works out the exits inside the candle
                 self._watch(r)
+            r.next_due = min(r.next_due, candle_close(now, r.started.timeframe) + 2)  # the clock may be set back
             if now >= r.next_due:
                 ev = self._step(r)
                 if ev is not None:
                     out.append((name, ev))
                 continue
             out += [(name, ev) for ev in self._handle_ticks(r)]
-            if now - r.last_beat >= HEARTBEAT:
+            if not 0 <= now - r.last_beat < HEARTBEAT:
                 self._write_state(r)
         return out
 
@@ -1089,8 +1091,7 @@ class BotManager:
                 if ev is not None:
                     r.events.append(event_dict(ev))
                     out.append(ev)
-                    if self.on_event:
-                        self.on_event(name, ev)
+                    self._show(name, ev)
             finally:
                 with self._lock:
                     r.stepping = False
@@ -1100,6 +1101,13 @@ class BotManager:
                         self._write_state(r)
         return out
 
+    def _show(self, name: str, ev: BotEvent) -> None:
+        if self.on_event:
+            try:
+                self.on_event(name, ev)
+            except Exception:  # a closed terminal, for example: the other bots go on (#501)
+                log.exception("an event of bot %s couldn't be shown", name)
+
     def _step(self, r: _Runner) -> BotEvent | None:
         with self._lock:
             bot, name = r.bot, r.started.name
@@ -1107,20 +1115,27 @@ class BotManager:
                 return None
             r.stepping = True
         try:
-            r.next_due = candle_close(self.clock(), r.started.timeframe) + 2  # just after the next candle closes
+            again = bot.retry_pause > 0
+            due = r.next_due = candle_close(self.clock(), r.started.timeframe) + 2  # just after the next candle closes
             try:
                 ev = bot.step()
                 r.error = ""
             except Exception as exc:
-                log.exception("bot %s step failed; retrying next candle", name)
-                r.error = in_words(exc)  # saved and shown; the log has the whole text
-                notify.notify("error", f"Bot step failed: {name}", "See the log; retrying next candle.")
+                log.exception("bot %s step failed; %s", name, bot.after_failure)
+                new = in_words(exc)  # saved and shown; the log has the whole text
+                if not again or new != r.error:  # the tries in between are not news
+                    notify.notify("error", f"Bot step failed: {name}", f"See the log; {bot.after_failure}.")
+                r.error = new
+                r.next_due = bot.next_step(due, self.clock(), failed=True)
                 return None
+            r.next_due = bot.next_step(due, self.clock(), failed=False)
             del bot.events[:-EVENTS_KEPT]  # the runner keeps the history
+            last = r.events[-1] if r.events else {}
+            if again and ev.action == "hold" and (last.get("action"), last.get("note")) == ("hold", ev.note):
+                return None  # tried again, and nothing changed
             r.events.append(event_dict(ev))
             notify.bot_event(ev)
-            if self.on_event:
-                self.on_event(name, ev)
+            self._show(name, ev)
             return ev
         finally:
             with self._lock:
@@ -1514,7 +1529,7 @@ class BotManager:
                 "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
                 "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
-                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": bot.taken, "before": [float(x) for x in bot._before] if bot._before else None,
+                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": [float(x) for x in bot.taken], "before": [float(x) for x in bot._before] if bot._before else None,
                 "open_pnl": open_, "pending": bot.pending,
                 "pending_target": bot.pending_target,
                 "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
@@ -1694,7 +1709,7 @@ def price_stream(spec: BotSpec, broker):
     when there is neither."""
     from tradebot.data.stream import open_stream
 
-    return open_stream(spec.symbol, spec.timeframe, broker=broker)
+    return open_stream(spec.symbol, spec.timeframe, broker=broker, regular_hours=True)
 
 
 def _default_broker(name: str, sandbox: bool = False):

@@ -94,6 +94,10 @@ take-profit, as the backtest does, instead of at the close; risk limits are chec
 `--close-on-halt` sells right away. Decisions to enter still happen at the close. See
 [Streaming prices](streaming.md).
 
+An order that isn't filled after 30 seconds is cancelled, and the bot looks it up a few times over the next ten seconds to
+learn how much of it filled. Only when that stays open does it halt until you have checked the account. With a position, a
+failed step or a refused sale is tried again within seconds ([Bots](bots.md#from-the-terminal)).
+
 ## Paper trading
 
 `--paper` (or `--broker paper`) trades a simulated account: orders fill at the last price of the real data source minus
