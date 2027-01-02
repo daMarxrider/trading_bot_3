@@ -2,6 +2,7 @@
 # Copyright (C) 2026 daMarxrider
 """One process per bot (#468), with a second real process that holds the lock."""
 
+import errno
 import json
 import os
 import subprocess
@@ -255,3 +256,52 @@ def test_pair_state_points_to_the_pair_saved_the_other_way_round(option):
     out = CliRunner().invoke(app, ["bot", "pair-state", *SWAPPED, "--broker", "fake", *option])
     assert out.exit_code == 1 and f"already saved as {LEGS[0]}:{LEGS[1]}" in " ".join(out.output.split())
     assert json.loads(path.read_text()) == OPEN and not pair_state_path("fake", SWAPPED).exists()
+
+
+# -- a power cut (#499) --------------------------------------------------------------------------------------------------
+@pytest.mark.skipif(os.name == "nt", reason="Windows can't sync a folder")
+def test_the_folder_is_synced_after_the_new_file_is_in_it(tmp_path, monkeypatch):
+    import stat
+
+    from tradebot.live import state
+
+    done, sync, swap = [], os.fsync, os.replace
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        done.append(("folder", st.st_ino) if stat.S_ISDIR(st.st_mode) else "file")
+        sync(fd)
+
+    monkeypatch.setattr(state.os, "fsync", fsync)
+    monkeypatch.setattr(state.os, "replace", lambda *a: (done.append("rename"), swap(*a)))
+    path = tmp_path / "bots" / "x.json"
+    state.write_json_atomic(path, {"a": 1})
+    folder = ("folder", path.parent.stat().st_ino)
+    assert done == [("folder", tmp_path.stat().st_ino), "file", "rename", folder], "a new folder is an entry too"
+    done.clear()
+    state.write_json_atomic(path, {"a": 2})
+    assert done == ["file", "rename", folder]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows can't sync a folder")
+@pytest.mark.parametrize("code, fails", [(errno.EINVAL, False), (errno.ENOTSUP, False), (errno.EIO, True)])
+def test_a_folder_that_cant_be_synced(tmp_path, monkeypatch, code, fails):
+    """Some network drives don't know it; a broken disk is another matter: then no order goes out."""
+    import stat
+
+    from tradebot.live import state
+
+    sync = os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(code, "no")
+        sync(fd)
+
+    monkeypatch.setattr(state.os, "fsync", fsync)
+    if fails:
+        with pytest.raises(OSError):
+            state.write_json_atomic(tmp_path / "x.json", {"a": 1})
+    else:
+        state.write_json_atomic(tmp_path / "x.json", {"a": 1})
+        assert (tmp_path / "x.json").exists()

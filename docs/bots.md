@@ -166,7 +166,8 @@ two computers, as not every network drive passes locks on.
 Stopping a bot (also with Ctrl+C or `systemctl stop`) while it works on a candle lets it finish without a new order; an
 order already sent is waited for and saved. Check the broker's positions after a crash all the same.
 
-Each live order is written to that file before it is sent. If the file can't be written (a full disk), the order isn't
+Each live order is written to that file, and the file to the disk, before it is sent, so a power cut doesn't make the bot
+forget it (on Windows, and on some network drives, the system can't promise that). If the file can't be written (a full disk), the order isn't
 sent, a sale included, and the bot reports an error. If the file is damaged, a live bot refuses to start: check the
 account, then repair the file, or delete it if the bot holds nothing. Dry-run and paper bots
 start over instead and keep the damaged file as `<name>.json.damaged` (`.damaged-2`, …); as long as one is there, a live bot
