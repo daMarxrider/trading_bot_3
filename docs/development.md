@@ -30,6 +30,7 @@ uv run pytest
 uv run pytest --slow                   # also the minutes-long tests (CI runs them on PRs labelled `slow tests`)
 QT_QPA_PLATFORM=offscreen uv run pytest tests/test_gui.py    # GUI tests without a display
 uv run python scripts/bench_chart.py   # chart redraw and pan times for 500 / 5,000 / 50,000 candles
+uv run python scripts/bench_gui.py     # how long the window takes to react while a background thread computes
 uv run python scripts/bench_chart.py --onscreen   # the same on the real display; --opengl with GPU rendering
 ```
 

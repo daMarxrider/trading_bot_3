@@ -520,6 +520,9 @@ def app_icon() -> QIcon:
 def main(argv: list[str] | None = None) -> int:
     if updater.apply_pending():  # a downloaded update (#302): swapped in before anything loads from the install
         updater.restart()
+    # Qt calls into Python thousands of times for one relayout, and each call waits this long for the GIL while a worker
+    # thread computes: with Python's default of 5 ms the window froze for seconds (#352, scripts/bench_gui.py)
+    sys.setswitchinterval(0.001)
     quiet_yfinance()
     load_plugins()
     load_combos()
