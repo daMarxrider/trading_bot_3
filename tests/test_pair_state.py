@@ -1507,3 +1507,183 @@ def test_an_account_that_cant_be_read_opens_nothing(broker, signal, alerts):
     with pytest.raises(ccxt.NetworkError):
         pair.step()
     assert broker.orders == [] and not pair.state_path.exists()
+
+
+# -- the follow-ups of the second review ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("stake", [1000.0, 1600.0], ids=["same amounts", "different amounts"])
+def test_a_liquidated_net_position_of_two_pairs_opens_nothing(broker, signal, alerts, monkeypatch, first, stake):
+    """Both bots run and both files are right about what was opened, but the account is flat in the shared contract. With
+    different amounts that shows: the sum of the saved pairs isn't there. With the same ones the sum is 0 either way."""
+    broker.pos[THIRD] = 0.0
+    with monkeypatch.context() as m:
+        m.setattr(PairBot, "_clash", lambda self: "")
+        pairs = shared(broker, LEGS), shared(broker, OTHER)
+        pairs[1].stake = stake
+        for bot, side in zip(pairs, (1.0, -1.0)):
+            signal["side"] = side
+            bot.step()
+    broker.orders.clear()
+    broker.pos[LEGS[0]], signal["side"] = 0.0, 0.0
+    before = dict(broker.pos)
+    for bot in (pairs[first], pairs[1 - first]):
+        if stake == 1000.0:
+            assert bot.step().action == "close"
+            continue
+        for _ in range(2):
+            with pytest.raises(lp.CloseRefused):
+                bot.step()
+        assert bot.side and bot.unfinished and saved(bot.state_path)["intent"]
+    if stake == 1000.0:
+        assert all(v == pytest.approx(0) for v in broker.pos.values())
+    else:
+        assert broker.orders == [] and broker.pos == before
+        for bot in pairs:
+            with pytest.raises(lp.CloseRefused, match="--forget"):
+                bot._still_held()
+
+
+def test_a_shared_position_that_doesnt_add_up_is_notified_once(two, broker, signal, alerts):
+    """More is missing than the other pair could explain; the signal says hold."""
+    one, other = two
+    other.amounts = (other.amounts[0] * 1.6, other.amounts[1])
+    other._save()  # the account still holds what was bought: the short side of 0.6 is gone
+    signal["side"] = 1.0
+    for _ in range(3):
+        assert one.step().action == "hold"
+    assert broker.orders == [] and len(alerts) == 1 and "doesn't add up" in alerts[0][1] and "pair-state" in alerts[0][1]
+
+
+def broken(legs, account="fake"):
+    path = lp.pair_state_path(account, legs)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    return path
+
+
+def test_an_unreadable_file_of_another_pair_doesnt_stop_a_close(broker, signal, alerts):
+    """The account alone shows that the whole leg is there."""
+    pair = shared(broker, LEGS)
+    signal["side"] = 1.0
+    pair.step()
+    broken(OTHER)
+    assert pair.step().action == "hold" and alerts == []
+    signal["side"] = 0.0
+    assert pair.step().action == "close" and alerts == []
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS}
+
+
+def test_a_loss_next_to_an_unreadable_file_cant_be_told_apart(broker, signal, alerts):
+    """It may be that other pair's position that is missing, or that offsets this one."""
+    pair = shared(broker, LEGS)
+    signal["side"] = 1.0
+    pair.step()
+    broker.orders.clear()
+    path, broker.pos[LEGS[0]] = broken(OTHER), 0.0
+    for _ in range(2):
+        assert pair.step().action == "hold"
+    assert broker.orders == [] and pair.side == 1 and not pair.closing and pair.unfinished
+    assert len(alerts) == 1 and path.name in alerts[0][1]
+    path.unlink()  # the way out: now the account alone settles it
+    assert pair.step().action == "close" and [o[0] for o in broker.orders] == [LEGS[1]]
+
+
+def test_an_offset_next_to_an_unreadable_file_isnt_believed(two, broker, signal, alerts):
+    broken((LEGS[0], "DDD/USDT:USDT"))
+    signal["side"] = 0.0
+    with pytest.raises(lp.Unsure, match="DDD"):
+        two[0].step()
+    assert broker.orders == []
+
+
+@pytest.mark.parametrize("account, legs, blocks", [("fake", OTHER, True), ("fake2", OTHER, False), ("fake", ("CCC/USDT:USDT", "DDD/USDT:USDT"), False)],
+                         ids=["same account", "another account", "other legs"])
+def test_an_unreadable_file_stops_an_opening_only_where_it_may_matter(broker, signal, alerts, account, legs, blocks):
+    running = shared(broker, LEGS)
+    path = broken(legs, account)
+    signal["side"] = 1.0
+    if blocks:
+        with pytest.raises(PairStateError, match="may use AAA/USDT:USDT as well"):
+            shared(broker, LEGS)
+        ev = running.step()
+        assert ev.action == "hold" and str(path) in ev.note and broker.orders == [] and len(alerts) == 1
+        assert saved(running.state_path)["pending"] is None
+    else:
+        assert running.step().action == "open long"
+
+
+def test_of_two_pairs_that_open_at_the_same_moment_only_one_does(broker, signal, alerts):
+    """Each writes its trade down before it looks at the others, so the later one sees the earlier one."""
+    broker.pos[THIRD] = 0.0
+    one, other = shared(broker, LEGS), shared(broker, OTHER)
+    look, events = one._clash, []
+
+    def then_the_other():
+        text = look()
+        events.append(other.step())
+        return text
+
+    one._clash, signal["side"] = then_the_other, 1.0
+    assert one.step().action == "open long" and [e.action for e in events] == ["hold"]
+    assert other.side == 0 and broker.pos[LEGS[0]] == pytest.approx(one.amounts[0]) and broker.pos[THIRD] == 0
+
+
+def test_what_another_pair_sold_in_an_unfinished_trade_counts(two, broker, signal, alerts):
+    """The long pair halted in the middle of its close; the short one still finds its own part."""
+    one, other = two
+    half = one.amounts[0] / 2
+    broker.pos[LEGS[0]] -= half
+    one._save({"action": "close", "started": "", "orders": [{"symbol": LEGS[0], "side": "sell", "amount": half, "id": "1", "filled": half}]})
+    signal["side"] = 0.0
+    assert other.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(half)
+
+
+def test_an_older_file_of_another_pair_counts_contracts(two, broker, signal, alerts):
+    """Versions before #465 saved contracts of, here, a tenth of a coin."""
+    one, other = two
+    old = {k: v for k, v in saved(other.state_path).items() if k != "unit"}
+    other.state_path.write_text(json.dumps({**old, "amounts": [a * 10 for a in old["amounts"]]}))
+    broker.contract_size = lambda s: 0.1
+    signal["side"] = 0.0
+    assert one.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(other.expected()[0]) and alerts == []
+
+
+def test_an_older_file_of_a_bot_counts_contracts(broker, signal, alerts, bot_state):
+    pair = short_pair(broker, signal)
+    path = bot_state(holding=20.0)
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "unit"}))
+    broker.contract_size, broker.pos[LEGS[0]] = lambda s: 0.1, broker.pos[LEGS[0]] + 2.0
+    signal["side"] = 0.0
+    assert pair.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(2.0) and alerts == []
+
+
+def test_the_better_of_two_looks_counts(tmp_path, broker, signal, alerts):
+    """Half of a leg is gone, and every second answer is empty: the other half must not be forgotten."""
+    bot, look, reads = holding(broker, tmp_path / "pair.json", signal), broker.leg_position, []
+    broker.pos[LEGS[0]] /= 2
+    broker.leg_position = lambda s: (reads.append(s), 0.0 if s == LEGS[0] and reads.count(s) % 2 == 0 else look(s))[1]
+    bot.step()
+    assert broker.pos == {leg: pytest.approx(0) for leg in LEGS} and bot.side == 0
+
+
+def test_a_third_look_that_fails_forgets_nothing_and_says_why(tmp_path, broker, signal, alerts):
+    path = tmp_path / "pair.json"
+    bot, look, reads = holding(broker, path, signal), broker.leg_position, []
+    before = saved(path)
+    broker.leg_position = lambda s: look(s) if s != LEGS[0] else (reads.append(s), 0.0 if len(reads) <= 2 else dead())[1]
+    with pytest.raises(ccxt.NetworkError):
+        bot._still_held()
+    assert len(reads) > 2 and saved(path) == before and bot.side == 1 and not bot.closing and broker.orders == []
+
+
+def test_a_bot_that_came_later_is_part_of_the_sum(two, broker, signal, alerts, bot_state):
+    """Long 1, short 1.6 and a bot with 0.6: the account is rightly flat, so nobody's position is missing."""
+    one, other = two
+    more = other.amounts[0] * 0.6
+    other.amounts = (other.amounts[0] + more, other.amounts[1])
+    other._save()
+    bot_state(holding=more)
+    signal["side"] = 1.0
+    assert one.step().action == "hold" and alerts == []
+    signal["side"] = 0.0
+    assert one.step().action == "close" and alerts == [] and broker.pos[LEGS[0]] == pytest.approx(-one.expected()[0] - other.amounts[0] + more)
