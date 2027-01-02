@@ -85,7 +85,7 @@ outcome the bot can't know (a timeout placing an order, a failed undo) halts the
 **Closing.** Before a close the bot reads the positions from the account. A leg that is gone or reversed (closed by hand,
 liquidated) gets no order, a contract that shrank is closed as far as it is still there, and the other leg is closed too, because
 alone it is an open bet and no pair. You get an `error` notification with both amounts. The loss is saved at once: when the other leg can't be closed
-yet, the bot tries again at every candle whatever the signal says, also after a restart. Closing orders on contracts are
+yet, the bot tries again after a pause, whatever the signal says, also after a restart. Closing orders on contracts are
 *reduce-only*, so the exchange itself refuses one that would open the opposite position. When the account can't be read,
 the bot asks again for some seconds, then sends no order and notifies you. Some positions can't be checked: brokers that don't
 report them, and a short leg on a spot market. There the bot trusts its saved pair, so stop it before you close such a
@@ -94,12 +94,20 @@ pair by hand, and run `pair-state --forget` afterwards.
 On a spot market the fee is often taken from the coins bought, so the account holds slightly less than the order. A spot leg
 is then sold up to the free balance when at most 1 % is missing, in a close and when the bot undoes a first leg. When more is
 missing (locked in another order, sold or moved), the bot closes neither leg, sends an `error` notification with the amounts
-at every candle and keeps the pair until the coins are free, or until you stop it, close the pair by hand and run
+once per candle and keeps the pair until the coins are free, or until you stop it, close the pair by hand and run
 `pair-state --forget`.
 
 A close that was decided is saved before anything is sent. If it fails (the account can't be read, coins are locked, an order
-is rejected), the bot tries again at every candle until the pair is closed, whatever the signal says by then, also after a
-restart and without fresh prices. With the kill switch on it only finishes a close that has already changed a leg.
+is rejected), the bot doesn't wait for the next candle: it tries again after 15 seconds, then after pauses that double up to
+15 minutes, and at every candle, until the pair is closed, whatever the signal says by then, also after a restart and without
+fresh prices. The same goes for an open pair whose account couldn't be read, also at a start. Between two candles the bot only
+looks at the account and closes, it never opens. Each kind of failure is notified once per candle, not at every try. When the
+outcome of an order is unknown, nothing is tried again: the bot halts until you have checked. `--once` makes one try only. With the kill switch on it only finishes a close that has already changed a leg.
+
+A rest can be too small for any order of the exchange, for example after a partly filled close. When the exchange refuses the
+order for that reason and its published limits confirm it, the bot sends one `error` notification with the amount, stops
+counting the rest and treats the leg as closed. The rest stays on your account. An order that fails for any other reason is
+still tried again.
 
 **Checking the account.** While a pair is open, a `--live` bot reads both positions at every candle, before it looks at the
 prices, so the check also runs when the data source is down. When a leg is missing, or a contract is smaller than the pair
@@ -112,14 +120,17 @@ open until you close it.
 At a start, a saved pair that doesn't match the account is refused. That also sends a notification, because a leg may still
 be open.
 
-**Two pairs with one contract.** An exchange adds up all orders in a contract to one position, so long in one pair and short in
+**Two bots with one contract.** An exchange adds up all orders in a contract to one position, so long in one pair and short in
 another cancel out. The bot therefore opens no pair on a contract that another saved pair of the same broker (testnet apart)
 holds: the start is refused, and a bot that already runs notifies you and opens nothing. Pairs from older versions that
 already share a contract keep running and can close. The bot then takes the account's position minus what the other pairs have
 saved as its own, and closes that leg with an ordinary order, because the exchange may refuse a reduce-only one. If a
 position is missing, it can't tell whose it was. Then it sends nothing for the pair, notifies you and keeps it saved: stop
-these bots, close the pairs by hand and run `pair-state --forget` for each. Single-symbol bots and your own trades in the
-contract aren't noticed. Sharing coins on a spot market is allowed.
+these bots, close the pairs by hand and run `pair-state --forget` for each.
+
+The same goes for a contract that a live single-symbol bot holds (`bots run`, the app or `bot run --live`, also a stopped bot
+that still has a position): no pair is opened on it. The other way round nothing is checked: a single-symbol bot does start on
+a contract of an open pair, so keep them apart. Your own trades in the contract aren't noticed either. Sharing coins on a spot market is allowed.
 
 **One process per pair.** A `--live` bot locks its state file (a `.lock` file next to it) from the start until the process
 ends, also in a crash. A second `--live` bot on the same broker and legs is refused, and so are `pair-state --keep` and

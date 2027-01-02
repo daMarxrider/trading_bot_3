@@ -2037,6 +2037,7 @@ def bot_pair_run(
     process on the same pair is refused, in either order of the legs."""
     from tradebot.journal import Journal
     from tradebot.live import PairBot, PairStateError, pair_state_path
+    from tradebot.live.pairs import pair_account
 
     from tradebot.live.risk import check_stake
 
@@ -2053,7 +2054,7 @@ def bot_pair_run(
     try:
         bot = PairBot(b, legs, tf, stake, window, entry, exit, stop, method, dry_run=not live,
                       min_probability=min_probability, horizon=horizon,
-                      state_path=pair_state_path(broker, legs, sandbox) if live else None,
+                      state_path=pair_state_path(broker, legs, sandbox) if live else None, account=pair_account(broker, sandbox),
                       journal=Journal() if journal else None,
                       on_event=lambda e: console.print(
                           f"[dim]{e.time:%Y-%m-%d %H:%M}[/] {e.pair}" + (f" z={e.z:+.2f} β={e.beta:.2f}" if e.z == e.z else "")

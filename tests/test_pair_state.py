@@ -8,7 +8,7 @@ import ccxt
 import pytest
 
 import tradebot.live.pairs as lp
-from tradebot.brokers.base import BaseBroker
+from tradebot.brokers.base import BaseBroker, OrderNotSent
 from tradebot.core.models import Balance, Order, OrderStatus, OrderType, Ticker
 from tradebot.live import PairBot, PairStateError
 
@@ -224,11 +224,11 @@ def test_a_timeout_while_placing_halts_because_the_order_may_exist(tmp_path, bro
         bot.step()
     assert saved(path)["pending"]["orders"][0]["filled"] is None
 
-    other = make(broker, tmp_path / "other.json")  # a plain rejection is no doubt: nothing is pending
+    other = make(broker, tmp_path / "other" / "pair.json")  # a plain rejection is no doubt: nothing is pending
     broker.fail[(LEGS[0], "buy")] = ccxt.InsufficientFunds("insufficient margin")
     with pytest.raises(ccxt.InsufficientFunds, match="margin"):
         other.step()
-    assert saved(tmp_path / "other.json")["pending"] is None and other.side == 0.0
+    assert saved(tmp_path / "other" / "pair.json")["pending"] is None and other.side == 0.0
 
 
 def test_open_order_that_cant_be_looked_up_halts(tmp_path, broker, signal):
@@ -678,7 +678,7 @@ def test_a_lost_leg_is_remembered_while_the_other_is_locked(tmp_path, signal, al
     bot, broker = spot_pair(path, signal)
     coins = bot.amounts[0]
     broker.pos[MIXED[1]], broker.locked = 0.0, broker.pos[MIXED[0]]  # the short was liquidated, the coins are in an order
-    with pytest.raises(lp.CloseRefused, match="next candle"):
+    with pytest.raises(lp.CloseRefused, match="after a pause"):
         bot.step()
     s = saved(path)
     assert broker.orders == [] and s["closing"] and s["amounts"] == [coins, 0.0] and s["side"] == 1 and s["pending"] is None
@@ -1013,3 +1013,323 @@ def test_what_filled_of_the_other_pairs_trade_counts(two, broker, signal, alerts
     order["filled"] = half
     other._save({"action": "close", "started": "", "orders": [order]})
     assert one.step().action == "close" and broker.pos[LEGS[0]] == pytest.approx(-half)
+
+
+# -- what can't wait for the next candle (#500) ------------------------------------------------------------------------------
+class DayOver(BaseException):
+    pass
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Time passes only while the bot sleeps; a sleep after ``end`` stops it."""
+    class Clock:
+        now, naps, end = 1_700_006_400.0 + 2, [], 1_700_006_400.0 + 86_400  # just after midnight UTC
+
+        def sleep(self, seconds):
+            self.naps.append(seconds)
+            self.now += seconds
+            if self.now > self.end:
+                raise DayOver
+    c = Clock()
+    c.naps = []
+    monkeypatch.setattr(lp.time, "time", lambda: c.now)
+    monkeypatch.setattr(lp.time, "sleep", c.sleep)
+    return c
+
+
+def run_a_day(bot):
+    with pytest.raises(DayOver):
+        bot.run()
+
+
+def flaky(broker, call, times):
+    """``call`` of the broker fails ``times`` times."""
+    real, left = getattr(broker, call), [times]
+
+    def answer(*a, **k):
+        if left[0]:
+            left[0] -= 1
+            raise ccxt.InsufficientFunds("rejected") if "order" in call else ccxt.NetworkError("down")
+        return real(*a, **k)
+    setattr(broker, call, answer)
+
+
+def test_an_undone_close_is_tried_again_in_growing_pauses(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 4)
+    signal_was_read = []
+    closes = bot.closed_closes
+    bot.closed_closes = lambda: (signal_was_read.append(clock.now), closes())[1]
+    run_a_day(bot)
+    assert clock.naps[:4] == [15, 30, 60, 120] and len(clock.naps) == 5, "then it waits for the candle"
+    assert bot.side == 0 and len(broker.orders) == 2 and len(signal_was_read) == 1
+    assert len([k for k, _ in alerts]) == 1, "said once, not at every try"
+
+
+def test_the_pauses_have_an_upper_limit_and_end_with_the_candle(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 10_000)
+    run_a_day(bot)
+    assert max(clock.naps[:-1]) == 900 and 90 < len(clock.naps) < 110 and len(alerts) == 1 and broker.orders == []
+    assert clock.now == pytest.approx(clock.end + 2), "the next candle keeps its time"
+
+
+def test_a_partly_filled_close_is_finished_after_a_pause(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    broker.fill_ratio[(LEGS[0], "sell")] = 0.5
+    run_a_day(bot)
+    assert clock.naps[0] == 15 and bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0) and alerts == []
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_an_unread_account_is_read_again_after_a_pause(tmp_path, broker, signal, alerts, clock, lost):
+    bot = holding(broker, tmp_path / "pair.json", signal)
+    bot.reconcile = lambda: []
+    flaky(broker, "leg_position", 12)  # the two legs, three times each, in the step and in the first try
+    if lost:
+        broker.pos[LEGS[1]] = 0.0
+    run_a_day(bot)
+    assert clock.naps[:2] == [15, 30] and len(clock.naps) == 3
+    assert [o[0] for o in broker.orders] == ([LEGS[0]] if lost else []) and bot.side == (0 if lost else 1)
+    assert len(alerts) == (2 if lost else 1)
+
+
+def test_nothing_is_opened_between_two_candles(tmp_path, broker, signal, alerts, clock):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 2)
+    real = broker.reduce_order
+
+    def close_and_signal(*a):
+        signal["side"] = 1.0  # by the time the pair closes, the signal wants in again
+        return real(*a)
+    broker.reduce_order = close_and_signal
+    run_a_day(bot)
+    assert bot.side == 0 and len(broker.orders) == 2 and [e.action for e in bot.events[1:]] == ["close"]
+
+
+def test_a_close_of_unknown_outcome_is_never_sent_again(tmp_path, broker, signal, alerts, clock):
+    path = tmp_path / "pair.json"
+    bot, sent = opened(broker, path, signal), []
+
+    def lost_answer(*a):
+        sent.append(a)
+        raise ccxt.RequestTimeout("timed out") if len(sent) > 1 else ccxt.InsufficientFunds("rejected")
+    broker.reduce_order = lost_answer
+    with pytest.raises(PairStateError, match="may have gone through"):
+        bot.run()
+    assert len(sent) == 2 and clock.naps == [15] and saved(path)["pending"] and bot.halted and not bot.unfinished
+
+
+def test_the_kill_switch_ends_the_tries_for_an_untouched_pair(tmp_path, broker, signal, alerts, clock, kill):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    flaky(broker, "reduce_order", 1)
+    place = broker.reduce_order
+    broker.reduce_order = lambda *a: (kill.update(on=True), place(*a))[1]
+    run_a_day(bot)
+    assert broker.orders == [] and bot.side == 1 and len(clock.naps) <= 2
+
+
+def test_a_start_with_an_open_pair_waits_for_the_account(tmp_path, broker, signal, alerts, clock):
+    path = tmp_path / "pair.json"
+    holding(broker, path, signal)
+    bot = make(broker, path)
+    flaky(broker, "leg_position", 6)  # two looks of three requests each
+    run_a_day(bot)
+    assert clock.naps[:2] == [15, 30] and bot.side == 1 and broker.orders == []
+    assert len(alerts) == 1 and "isn't watched" in alerts[0][1]
+
+
+# -- a rest below the least order (#507) -------------------------------------------------------------------------------------
+TOO_SMALL = [ccxt.InvalidOrder("binance Filter failure: NOTIONAL"), ccxt.InvalidOrder('{"code":-4164,"msg":"Order\'s notional must be '
+             'no smaller than 100 (unless you choose reduce only)."}'), OrderNotSent("x: 0.1 is too small for an order"),
+             ccxt.InvalidOrder("amount of X must be greater than minimum amount precision of 0.1")]
+
+
+def with_rest(path, signal, legs, least=1e6):
+    """A close that left a tenth of leg A; from now on an order must be worth ``least``."""
+    if legs is MIXED:
+        bot, broker = spot_pair(path, signal)
+    else:
+        a, b = synthetic_pair(n=120, seed=11)
+        broker = Futures(StubData(a, b))
+        bot = opened(broker, path, signal)
+    broker.fill_ratio[(legs[0], "sell")] = 0.9
+    bot.step()
+    assert bot.closing and bot.amounts[0] > 0 and bot.amounts[1] == 0
+
+    def check(symbol, amount, price):
+        if amount * price < least:
+            raise OrderNotSent(f"{symbol}: {amount} is too small for an order")
+        return amount
+    broker.check_order = check
+    return bot, broker
+
+
+@pytest.mark.parametrize("legs", [LEGS, MIXED], ids=["contracts", "spot"])
+@pytest.mark.parametrize("exc", TOO_SMALL, ids=["filter", "code", "own check", "ccxt"])
+def test_a_rest_below_the_least_order_is_reported_once_and_counts_as_closed(tmp_path, signal, alerts, legs, exc):
+    path = tmp_path / "pair.json"
+    bot, broker = with_rest(path, signal, legs)
+    rest = bot.amounts[0]
+    broker.fail[(legs[0], "sell")] = exc
+    ev = bot.step()
+    assert ev.action == "close" and "too small" in ev.note and bot.side == 0 and not bot.unfinished
+    s = saved(path)
+    assert s["side"] == 0 and not s["closing"] and not s["intent"] and s["pending"] is None
+    assert len(alerts) == 1 and legs[0] in alerts[0][1] and f"{rest:.3g}"[:4] in alerts[0][1]
+    broker.check_order, signal["side"] = BaseBroker.check_order.__get__(broker), 1.0
+    assert bot.step().action == "open long", "it trades again"
+
+
+@pytest.mark.parametrize("exc, least", [
+    (ccxt.InsufficientFunds("below the minimum margin"), 1e9), (ccxt.InvalidOrder("-2022 ReduceOnly Order is rejected."), 1e9),
+    (ccxt.InvalidOrder("market is closed"), 1e9), (ccxt.InvalidOrder("Filter failure: NOTIONAL"), 0.0),
+], ids=["funds", "reduce-only", "closed market", "limits disagree"])
+def test_a_rest_whose_order_failed_for_another_reason_is_still_closed_later(tmp_path, broker, signal, alerts, exc, least):
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS, least)
+    broker.fail[(LEGS[0], "sell")] = exc
+    with pytest.raises(type(exc)):
+        bot.step()
+    assert bot.closing and bot.side == 1 and bot.unfinished
+    bot.step()
+    assert bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0)
+
+
+def test_without_a_price_a_small_rest_is_kept(tmp_path, signal, alerts):
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS)
+    broker.get_ticker = dead
+    broker.fail[(LEGS[0], "sell")] = TOO_SMALL[0]
+    with pytest.raises(ccxt.InvalidOrder):
+        bot.step()
+    assert bot.closing and alerts == []
+
+
+def test_a_small_rest_the_exchange_takes_anyway_is_closed(tmp_path, signal, alerts):
+    """Binance takes reduce-only orders below its least value."""
+    bot, broker = with_rest(tmp_path / "pair.json", signal, LEGS)
+    bot.step()
+    assert bot.side == 0 and broker.pos[LEGS[0]] == pytest.approx(0) and alerts == []
+
+
+def test_a_first_leg_too_small_does_not_keep_the_other_open(tmp_path, broker, signal, alerts):
+    bot = opened(broker, tmp_path / "pair.json", signal)
+    bot.amounts = (bot.amounts[0], 0.001)
+    broker.pos[LEGS[1]] = -0.001
+
+    def check(symbol, amount, price):
+        raise OrderNotSent("too small")
+    broker.check_order = check
+    broker.fail[(LEGS[1], "buy")] = TOO_SMALL[0]
+    bot.step()
+    assert [o[0] for o in broker.orders] == [LEGS[0]] and bot.side == 0 and len(alerts) == 1
+
+
+# -- the state file says which account it belongs to -------------------------------------------------------------------------
+def named(broker, path, legs, **kw):
+    return PairBot(broker, legs, "1d", stake=1000.0, window=20, dry_run=False, poll_seconds=0, fill_timeout=0, state_path=path, **kw)
+
+
+def test_files_of_any_name_know_their_account(tmp_path, broker, signal):
+    signal["side"] = 1.0
+    named(broker, tmp_path / "1.json", LEGS).step()
+    assert saved(tmp_path / "1.json")["account"] == "fake-futures"
+    with pytest.raises(PairStateError, match="already uses AAA/USDT:USDT"):
+        named(broker, tmp_path / "2.json", OTHER)
+    assert named(broker, tmp_path / "3.json", OTHER, account="fake-futures-testnet").side == 0
+
+
+@pytest.mark.parametrize("account, sandbox, clash", [("fake", False, True), ("fake", True, False), ("fake2", False, False)])
+def test_an_older_file_without_an_account_is_known_by_its_name(broker, signal, account, sandbox, clash):
+    signal["side"] = 1.0
+    one = shared(broker, LEGS)
+    one.step()
+    old = {k: v for k, v in saved(one.state_path).items() if k != "account"}
+    one.state_path.write_text(json.dumps(old))
+    if clash:
+        with pytest.raises(PairStateError, match="already uses"):
+            shared(broker, OTHER, account, sandbox)
+    else:
+        assert shared(broker, OTHER, account, sandbox).side == 0
+    again = shared(broker, LEGS)
+    assert again.side == 1
+    again._save()
+    assert saved(one.state_path)["account"] == "fake"
+
+
+# -- a live single-symbol bot on the same contract ---------------------------------------------------------------------------
+@pytest.fixture
+def bot_state(tmp_path, monkeypatch):
+    """Writes the saved state of a single-symbol bot with the code of the bot manager."""
+    from tradebot.config import os_config_dir
+    from tradebot.live.manager import BotManager, BotSet, BotSpec, single_bot
+
+    from .test_bot_manager import FakeBroker
+    from .test_services import Scripted
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "xdg"))
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(BotSpec, "build_algorithm", lambda self: Scripted())
+
+    def write(folder="bots", symbol=LEGS[0], holding=2.0, pending="", mode="live", sandbox=False, **change):
+        spec = BotSpec("x", symbol, "x", broker="fake", mode=mode, sandbox=sandbox, timeframe="1d")
+        path = None
+        if folder == "bot_run":
+            spec, path = single_bot(spec)
+        account = type("Live", (FakeBroker,), {"simulated": False, "name": "fake", "leg_position": lambda self, s: holding})()
+        m = BotManager(BotSet([spec]), broker_factory=lambda *_: account, allow_live=True, state_path=path)
+        m.start(spec.name)
+        r = m._runners[spec.name]
+        r.bot.holding, r.bot.pending = holding, pending
+        m._write_state(r, must=True)
+        file, = (os_config_dir() / folder).glob("*.json")
+        if change:
+            file.write_text(json.dumps({**json.loads(file.read_text()), **change}))
+        r.lock and r.lock.release()
+        return file
+    yield write
+    from tradebot.brokers.base import BROKERS
+    if "fake" in BROKERS:
+        BROKERS.unregister("fake")
+
+
+@pytest.mark.parametrize("folder", ["bots", "bot_run"])
+@pytest.mark.parametrize("state", [{}, {"holding": 0.0, "pending": "buy 1 was sent"}], ids=["holds", "order on its way"])
+def test_no_pair_is_opened_on_a_contract_a_live_bot_holds(broker, signal, alerts, bot_state, folder, state):
+    running = shared(broker, LEGS)
+    bot_state(folder, **state)
+    with pytest.raises(PairStateError, match="the bot .* already holds AAA/USDT:USDT"):
+        shared(broker, LEGS)
+    signal["side"] = 1.0
+    ev = running.step()
+    assert ev.action == "hold" and "already holds" in ev.note and broker.orders == [] and running.side == 0 and len(alerts) == 1
+
+
+@pytest.mark.parametrize("other", [{"holding": 0.0}, {"mode": "dry"}, {"sandbox": True}, {"symbol": THIRD}, {"broker": "another"}],
+                         ids=["flat", "dry", "testnet", "other symbol", "other broker"])
+def test_other_bots_dont_stop_a_pair(broker, signal, bot_state, other):
+    bot_state(**other)
+    signal["side"] = 1.0
+    assert shared(broker, LEGS).step().action == "open long"
+
+
+def test_a_damaged_bot_state_is_no_obstacle(broker, signal, bot_state, caplog):
+    bot_state().write_text("{not json")
+    signal["side"] = 1.0
+    assert shared(broker, LEGS).step().action == "open long" and "can't read the saved state of a bot" in caplog.text
+
+
+@pytest.mark.parametrize("side, real", [(1.0, True), (-1.0, True), (1.0, False)], ids=["long", "short", "stale bot state"])
+def test_an_open_pair_closes_next_to_a_bot_that_came_later(broker, signal, alerts, bot_state, side, real):
+    signal["side"] = side
+    pair = shared(broker, LEGS)
+    pair.step()
+    bot_state(holding=2.0)
+    broker.pos[LEGS[0]] += 2.0 if real else 0.0
+    broker.reduced, place = [], broker.place_order
+    broker.reduce_order = lambda s, sd, amount: (broker.reduced.append(s), place(s, sd, amount))[1]
+    assert shared(broker, LEGS).reconcile() == [] and pair.step().action == "hold"
+    signal["side"] = 0.0
+    assert pair.step().action == "close" and pair.side == 0 and alerts == []
+    assert broker.pos[LEGS[0]] == pytest.approx(2.0 if real else 0.0) and broker.reduced == [LEGS[1]]
