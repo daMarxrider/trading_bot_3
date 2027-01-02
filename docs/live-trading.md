@@ -125,7 +125,9 @@ exchanges a contract must be exactly one coin, as it isn't verified how they cou
 (`BTC/USD:BTC`) and options are refused.
 
 A single bot on a contract goes long only. Before it sells, it looks up the position on the account and never sells more
-than that, so it doesn't open a short after you closed the position by hand or it was liquidated.
+than that, so it doesn't open a short after you closed the position by hand or it was liquidated. The sale is also marked
+reduce-only, so the exchange refuses or cuts it when the position went away in that moment. The bot then sends one
+notification and sells nothing more until you tell it what it holds.
 
 Older versions counted contracts as coins. A position they saved is converted when the bot starts.
 

@@ -80,6 +80,7 @@ def test_it_sells_once_it_can_and_a_later_failure_is_told_again(bot):
     b.broker.refuse = None
     assert b.at(1, 90.0) is None, "still pausing"
     assert b.at(2, 90.0).action == "sell" and b.holding == 0
+    b.exit_candle = 0.0  # two candles later
     b.step_at(1.0, 100.0)
     b.levels, b.broker.refuse = {"stop": 95.0, "take_profits": []}, ccxt.InvalidOrder("no")
     b.at(2.5, 90.0)

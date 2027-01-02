@@ -824,6 +824,8 @@ class BotManager:
                 bot.holding, bot.fraction = float(saved.get("position", 0)), float(saved.get("fraction", 0))
                 bot.entry_price, bot.realized = float(saved.get("entry", 0)), float(saved.get("realized", 0))
                 bot.last_price = float(saved.get("last", 0))
+                bot.entered, bot.exit_candle = float(saved.get("entered") or 0), float(saved.get("exit_candle") or 0)
+                bot.taken = int(saved.get("taken") or 0)
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
             elif held > 0:
                 where = _place_name(saved.get("broker") or "an unknown broker", saved.get("sandbox"))
@@ -987,7 +989,7 @@ class BotManager:
     def _handle_ticks(self, r: _Runner) -> list[BotEvent]:
         """Act on the prices that came in since the last tick; a sale is saved like a step's."""
         out = []
-        for tick in _condense(r.ticks):
+        for tick in _condense(r.ticks, r.bot.precedes_entry) if r.ticks is not None else []:
             with self._lock:
                 bot, name = r.bot, r.started.name
                 if bot is None or bot.stopped:
@@ -1282,6 +1284,7 @@ class BotManager:
                 "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
                 "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
+                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": bot.taken,
                 "open_pnl": open_, "pending": bot.pending,
                 "pending_target": bot.pending_target,
                 "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}
@@ -1365,13 +1368,14 @@ def _worst_value(saved: dict) -> float:
     return (held + buys) * price
 
 
-def _condense(ticks: queue.Queue | None) -> list:
+def _condense(ticks: queue.Queue | None, old: Callable = lambda tick: False) -> list:
     """The prices waiting in ``ticks``, without those that change nothing: of each candle the lowest, the highest and
-    the latest. So a fast stream can't keep the scheduler busy for good, and no price that hits a level is lost."""
+    the latest. So a fast stream can't keep the scheduler busy for good, and no price that hits a level is lost.
+    ``old`` ones (from before the entry) are kept apart, or a low among them would stand for a later one that counts."""
     candles: dict = {}
     for _ in range(ticks.qsize() if ticks is not None else 0):
         tick = ticks.get()
-        candles.setdefault(tick.candle[0], []).append(tick)
+        candles.setdefault((tick.candle[0], old(tick)), []).append(tick)
     out = []
     for got in candles.values():
         keep = {id(t) for t in (min(got, key=lambda t: t.price), max(got, key=lambda t: t.price), got[-1])}

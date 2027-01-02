@@ -348,7 +348,8 @@ def test_run_handles_stream_ticks_between_closes(monkeypatch):
         waits.append(until)
         nxt = bot._levels_for
         for fn in fake.listeners:
-            fn(Tick("BTC/USDT", 96.0, pd.Timestamp.now(tz="UTC"), (nxt, 100, 100, 94.0, 96.0, 1), "websocket"))
+            for low in (96.5, 94.0):  # the first one may have been the low before the entry, the second is new
+                fn(Tick("BTC/USDT", 96.0, pd.Timestamp.now(tz="UTC"), (nxt, 100, 100, low, 96.0, 1), "websocket"))
         real_wait(time.time() + 0.05, ticks)
 
     real_wait = bot._wait
