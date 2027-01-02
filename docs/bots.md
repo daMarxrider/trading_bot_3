@@ -152,6 +152,9 @@ Every bot needs its own state file, so two names may not differ only in case or 
 two, it still loads and the other bots run; of the two, only the one the saved state belongs to starts, and neither
 without one. Rename the other bot, and check what it bought if it ran before.
 
+A bot that got out by a stop, a take-profit or a halt doesn't buy again in the same candle, also after a restart
+([Streaming prices](streaming.md#the-bot-inside-the-candle)).
+
 Two processes never run the same bot: the one that runs it holds a lock (`bots/<name>.lock`), which the system releases
 when the process ends, also after a crash. The file itself stays; you can ignore it. Don't share the config folder between
 two computers, as not every network drive passes locks on.
