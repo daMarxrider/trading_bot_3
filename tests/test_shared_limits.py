@@ -656,11 +656,22 @@ def test_a_start_that_works_forgets_what_was_told(fund, texts):
     fund.m.start_all()
     fund.m.checked("a", 0.0)
     fund.m.start("a")
-    timed_out(fund, "a")
     fund.m.stop("a")
-    texts.clear()
+    fund.save("a", pending="buy 1 A/USDT was sent at noon")  # the same once more
     fund.m.start_all()
-    assert len(texts) == 1
+    assert len(texts) == 2
+
+
+def test_a_bot_that_still_finishes_its_step_has_its_exits(fund, texts):
+    fund.save("a", **HELD)
+    fund.open(bot("a"))
+    fund.m.start("a")
+    fund.m._runners["a"].stepping = True
+    fund.m.reload(BotSet([]))
+    fund.m.reload(BotSet([bot("a")]))
+    with pytest.raises(ValueError, match="still finishing"):
+        fund.m.start("a")
+    assert texts == []
 
 
 def test_an_error_of_the_exchange_is_not_quoted(fund, texts):
