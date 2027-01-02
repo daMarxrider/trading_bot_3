@@ -618,3 +618,106 @@ def test_an_older_position_in_contracts_of_unknown_size_rejects_the_entry(fund):
     fund.open(bot("a"), max_total_exposure=1000)
     fund.m.start("a")
     assert "nobody knows how much the unchecked order of old is worth" in fund.step("a").note
+
+
+# -- a live bot that doesn't start (#504) --------------------------------------------------------------------------------
+@pytest.fixture
+def texts(monkeypatch, config_dir):  # noqa: F811
+    sent = []
+    monkeypatch.setattr("tradebot.notify.notify", lambda kind, title, text="": sent.append((kind, title, text)))
+    return sent
+
+
+HELD = {"position": 1, "fraction": 1, "entry": 100, "last": 100}
+
+
+@pytest.mark.parametrize("state, says", [
+    ({**HELD, "pending": "sell 1 A/USDT was sent at noon"}, "holds 1 A/USDT on binance and has an unchecked order"),
+    ({"pending": "buy 1 A/USDT was sent at noon"}, "has an unchecked order"),
+    ({**HELD, "symbol": "Z/USDT"}, "holds 1 Z/USDT on binance"),
+    ({"position": "many"}, "may hold a position"),
+], ids=["position", "order", "other symbol", "damaged"])
+def test_a_live_bot_that_leaves_a_position_alone_says_so(fund, texts, state, says):
+    fund.save("a", **state)
+    fund.open(bot("a"))
+    for _ in range(2):  # systemd tries again every minute
+        assert set(fund.m.start_all()) == {"a"}
+    (kind, title, text), = texts
+    assert (kind, title) == ("error", "Not started: a") and says in text and "no exit" in text
+    assert str(fund.folder) not in text, "no folders of the user's machine"
+    fund.now[0] += DAY
+    fund.m.start_all()
+    assert len(texts) == 2, "once a day"
+
+
+def test_a_start_that_works_forgets_what_was_told(fund, texts):
+    fund.save("a", pending="buy 1 A/USDT was sent at noon")
+    fund.open(bot("a"))
+    fund.m.start_all()
+    fund.m.checked("a", 0.0)
+    fund.m.start("a")
+    timed_out(fund, "a")
+    fund.m.stop("a")
+    texts.clear()
+    fund.m.start_all()
+    assert len(texts) == 1
+
+
+def test_an_error_of_the_exchange_is_not_quoted(fund, texts):
+    fund.save("a", symbol="BTC/USDT:USDT", position=1, entry=1, last=1, pnl_unit="contracts")
+
+    def signed(_symbol):
+        raise RuntimeError("GET https://x.test/?signature=abc")
+
+    fund.broker.contract_size = signed
+    fund.open(bot("a", symbol="BTC/USDT:USDT"))
+    fund.m.start_all()
+    assert len(texts) == 1 and "signature" not in str(texts)
+
+
+@pytest.mark.parametrize("case", ["flat", "dry", "app", "elsewhere"])
+def test_what_needs_no_message(fund, texts, case):
+    state = {"flat": {}, "dry": {"mode": "dry", "position": "many"}, "app": HELD,
+             "elsewhere": {**HELD, "state": "running", "heartbeat": fund.now[0]}}[case]
+    fund.save("a", **state)
+    fund.open(bot("a", "dry" if case == "dry" else "live"), bot("b", symbol="ETH/BTC"), max_daily_loss=5)
+    fund.m.allow_live = case != "app"
+    failed = fund.m.start_all()
+    assert ("a" in failed) is (case != "dry") and texts == []
+
+
+def test_a_position_of_no_bot_is_told_when_it_refuses_a_start(fund, texts):
+    fund.save("old", **{**HELD, "symbol": "A/USDT"})
+    fund.open(bot("a"))
+    for _ in range(2):
+        assert set(fund.m.start_all()) == {"a"}
+    assert [title for _, title, _ in texts] == ["A position without a bot: A/USDT"]
+
+
+@pytest.mark.parametrize("state", [{**HELD, "pending": "sell 1 A/USDT was sent at noon"}, {"position": "many"}],
+                         ids=["order", "damaged"])
+def test_the_loss_of_a_bot_that_is_refused_after_a_crash_counts(fund, state):
+    """Its heartbeat is a minute old, so it looks as if another process ran it."""
+    fund.save("a", day_pnl=-30, state="running", heartbeat=fund.now[0] - 60, lock=True, **state)
+    fund.open(bot("a"), bot("b"), max_daily_loss=50)
+    assert set(fund.m.start_all()) == {"a"}
+    fund.step("b")
+    assert "halted: all live bots lost 51.00" in fund.step("b", price=79.0).note
+
+
+def test_the_refused_loss_keeps_its_currency(fund):
+    fund.save("a", symbol="ETH/BTC", day_pnl=-0.1, state="running", heartbeat=fund.now[0] - 60, lock=True, pending="?")
+    fund.open(bot("a", symbol="ETH/BTC", enabled=False), bot("b"), max_daily_loss=50)
+    with pytest.raises(ValueError):
+        fund.m.start("a")
+    state = {**fund.saved("a"), "pending": ""}  # checked meanwhile
+    (fund.folder / "a.json").write_text(json.dumps(state))
+    with pytest.raises(ValueError, match="different currencies"):
+        fund.m.start("b")
+
+
+def test_a_loss_saved_under_the_earlier_spelling_of_the_name_counts_once(fund):
+    fund.save("my_bot", name="my bot", symbol="A/USDT", day_pnl=-30)
+    fund.open(bot("my_bot", symbol="A/USDT"), bot("b"), max_daily_loss=50)
+    fund.m.start_all()
+    assert fund.step("b", 0.0).note == "", "30 lost, not 60"

@@ -47,7 +47,7 @@ import threading
 import time
 import tomllib
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -595,6 +595,10 @@ def _same_account(saved: dict, spec: BotSpec) -> bool | None:
     return (saved["broker"], saved["sandbox"]) == _account(spec)
 
 
+class _RunsElsewhere(ValueError):
+    """Another process runs the bot, so nothing is wrong with it."""
+
+
 class BotManager:
     """Runs a :class:`BotSet`: start/stop single bots, one scheduler loop, the dashboard's snapshot.
 
@@ -671,7 +675,7 @@ class BotManager:
 
     def _counts_in(self, s: dict, group: str) -> bool:
         """Whether a saved state has money in the sums of ``group``: an unchecked order, or a result of today."""
-        today = self._is_today(s) and not self._runs_elsewhere(s)
+        today = self._is_today(s) and (not self._runs_elsewhere(s) or self.guards[group].left(s["name"]))
         if _group(s.get("mode"), s.get("sandbox")) == group:
             return bool(s.get("pending") or today and _day_pnl(s))
         others = s.get("day_others")
@@ -731,13 +735,64 @@ class BotManager:
         with self._lock:
             try:
                 self._start(name)
-            except BaseException:
+                with suppress(OSError):
+                    self._told_path(name).unlink()
+            except BaseException as exc:
                 r = self._runners.get(name)
                 if r is not None and r.bot is None:
                     self._unlock(r)
+                if isinstance(exc, Exception):
+                    self._tell_not_started(name, exc)
                 raise
             finally:
                 self._refresh()
+
+    def _tell_not_started(self, name: str, exc: Exception) -> None:
+        """A live bot that doesn't start leaves its position without an exit, and nobody reads the terminal of a service
+        (#504). Not for the app, which never runs live bots, nor when the bot runs after all."""
+        r = self._runners.get(name)
+        if r is None or r.spec.mode != "live" or not self.allow_live or isinstance(exc, _RunsElsewhere) \
+                or any(o.bot and _same_file(o.started.name, name) for o in self._all()):
+            return
+        path, saved = self.state_path(name), self._read_state(name)
+        if saved and not self._owns(name, saved):
+            return
+        try:
+            unknown = not saved or not math.isfinite(float(saved.get("position") or 0))
+        except (TypeError, ValueError):
+            unknown = True
+        if unknown:
+            if not path.exists() and not any(path.parent.glob(f"{path.name}.damaged*")):
+                return  # it never ran
+            what = "may hold a position"
+        elif _holds(saved):
+            held = f"holds {float(saved['position']):g} {saved.get('symbol')} on " \
+                   f"{_place_name(saved.get('broker') or 'an unknown broker', saved.get('sandbox'))}" if saved.get("position") else ""
+            what = " and ".join(t for t in (held, "has an unchecked order" if saved.get("pending") else "") if t)
+        else:
+            return
+        log.error("bot %s %s and doesn't start: %s", name, what, exc)
+        reason = in_words(exc).removeprefix("ValueError: ").replace(f"{self.state_dir}{os.sep}", "")
+        self._tell_once_a_day(name, "error", f"Not started: {name}", f"{name} {what}, which has no exit while it doesn't run. {reason}")
+
+    def _told_path(self, name: str) -> Path:
+        return self.state_dir / f"{_slug(name)}.told"
+
+    def _tell_once_a_day(self, name: str, kind: str, title: str, text: str) -> None:
+        """A service that can't start tries again every minute; the same message is sent once a day. What was told is kept
+        in ``<name>.told`` until the bot starts."""
+        path = self._told_path(name)
+        try:
+            told = json.loads(path.read_text(encoding="utf-8"))
+            if told["text"] == text and 0 <= self.clock() - told["time"] < 86400:
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        notify.notify(kind, title, text)
+        try:
+            write_json_atomic(path, {"time": self.clock(), "text": text})
+        except OSError as exc:
+            log.warning("could not note what was told about bot %s: %s", name, exc)
 
     def _take_lock(self, name: str, needed: bool) -> FileLock | None:
         """The right to run ``name``, for this process alone (#468). ``needed``: raise when the system can't lock
@@ -747,17 +802,17 @@ class BotManager:
         try:
             lock = FileLock(self.state_dir / f"{_slug(name)}.lock")
         except Locked:
-            raise ValueError(taken) from None
+            raise _RunsElsewhere(taken) from None
         except OSError as exc:
             if needed:
                 raise ValueError(f"{name}: can't make sure that no other process runs it ({exc})") from None
             log.warning("bot %s: no lock (%s); another process running it is noticed by its heartbeat only", name, exc)
             if other:
-                raise ValueError(taken) from None
+                raise _RunsElsewhere(taken) from None
             return None
         if other and not other.get("lock"):  # a version without the lock runs it; one with it would hold the lock
             lock.release()
-            raise ValueError(taken)
+            raise _RunsElsewhere(taken)
         return lock
 
     @staticmethod
@@ -785,6 +840,7 @@ class BotManager:
                 raise ValueError(f"{name} is a live bot: live bots run from the terminal with "
                                  f"`tradebot bots run --live`")
             r.lock = self._take_lock(name, needed=spec.mode == "live")  # before the state is read
+            self._count_today(name)
             if spec.mode != "dry":
                 for o in self._all():
                     if o.bot and o.started.mode == spec.mode and o.started.broker_name == spec.broker_name \
@@ -826,7 +882,7 @@ class BotManager:
                     coins = broker.contract_size(spec.symbol)
                 except Exception as exc:
                     raise ValueError(f"{name}: an older version saved its position in contracts, and how many coins that "
-                                     f"is can't be told ({exc})") from None
+                                     f"is can't be told ({in_words(exc)})") from None
                 saved = {**saved, "realized": float(saved.get("realized") or 0) * coins,
                          "day_pnl": _day_pnl(saved) * coins, "position": held if "unit" in saved else held * coins,
                          "unit": "coins", "pnl_unit": "coins"}
@@ -851,8 +907,7 @@ class BotManager:
                 log.warning("bot %s: %s", name, note)
                 r.events.append(event_dict(BotEvent(datetime.now(timezone.utc), spec.symbol, 0.0, "hold", 0.0, note=note)))
             today = saved is not None and self._is_today(saved)
-            # another process ran it since this one started, or its result was in contracts until now
-            if today and (self._contracts.pop(name, None) or saved.get("pid") != os.getpid()):
+            if today and self._contracts.pop(name, None):  # its result was in contracts until now
                 self._restore(name, saved)
             group = _group(spec.mode, spec.sandbox)
             self._convert_results(group)
@@ -1168,10 +1223,12 @@ class BotManager:
                     f"{_place_name(s.get('broker') or 'an unknown broker', s.get('sandbox'))} ({what}). If {spec.name} is that "
                     f'bot under a new name, run `tradebot bots rename "{old}" "{spec.name}"`. If the position is sold, or no '
                     f'bot shall sell it, run `tradebot bots checked "{old}" --position 0`')
+            title = f"A position without a bot: {s.get('symbol')}"
             if not holds:
+                self._tell_once_a_day(spec.name, "risk", title, text)
                 raise ValueError(f"{spec.name} could buy a second time: {text}")
             log.warning("bot %s: %s", spec.name, text)
-            notify.notify("risk", f"A position without a bot: {s.get('symbol')}", text)
+            notify.notify("risk", title, text)
 
     # -- renaming (#493) -----------------------------------------------------------------------------------
     @contextmanager
@@ -1372,6 +1429,17 @@ class BotManager:
         for group, value in parts.items():
             if group in self.guards:
                 self.guards[group].restore({name: _finite(value)})
+
+    def _count_today(self, name: str) -> None:
+        """What ``name`` made today in another process counts here from now on, whether or not it starts: its lock is ours,
+        so that process is gone, also when the heartbeat still looks alive after a crash (#504)."""
+        saved = self._read_state(name)
+        if not saved or not self._owns(name, saved):
+            return
+        if (before := str(saved.get("name") or name)) != name:  # "my bot" renamed to "my_bot", which is the same file
+            self._rename_results(before, name)
+        if saved.get("pid") != os.getpid():
+            self._restore(name, saved)
 
     def _convert_results(self, group: str) -> None:
         """Under the shared daily limit: today's results of ``group`` an older version saved in contracts, as money (#492).

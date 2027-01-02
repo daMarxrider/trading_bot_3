@@ -169,6 +169,11 @@ account, then repair the file, or delete it if the bot holds nothing. Dry-run an
 start over instead and keep the damaged file as `<name>.json.damaged` (`.damaged-2`, …); as long as one is there, a live bot
 of that name doesn't start.
 
+A live bot that doesn't start although it holds a position, has an unchecked order or left a state nobody can read sends an
+`error` [notification](live-trading.md#notifications): its position has no exit until you solve it. If the service tries
+again every minute, the same message comes once a day. What the bot lost today counts toward the shared daily limit all the
+same; what its position loses while it doesn't run does not.
+
 A live bot waits until its order has filled and books what was really filled. Unless the exchange clearly refused an
 order (not enough funds, an order too small), a failure leaves open whether it was placed. The bot then halts instead of
 ordering again, and after a crash in that moment it refuses to start. Look at the account, stop the bot and tell it what
