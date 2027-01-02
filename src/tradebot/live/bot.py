@@ -49,7 +49,8 @@ from tradebot.live.orders import FEE_TOLERANCE, in_words, refused, settle
 from tradebot.live.risk import RiskEvent, RiskGuard, RiskLimits, check_stake, check_tradable
 
 log = logging.getLogger(__name__)
-MISSED, LOOKS = 300.0, 3  #: for so many seconds, and so many times, every look has to miss a position until it counts as gone (#511)
+#: For so many seconds, and so many times, every look has to miss a position until it counts as gone (#511)
+MISSED, LOOKS = 300.0, 3
 RETRY_FIRST, RETRY_MAX = 2.0, 60.0  #: seconds between two attempts at an exit that fails: doubling up to the maximum
 STEP_RETRY_FIRST, STEP_RETRY_MAX = 5.0, 300.0  #: the same for a whole step that left a position without its exit (#500)
 
@@ -325,7 +326,8 @@ class TradingBot:
         share = self.holding if target <= 1e-9 else self.holding * (1 - target / fraction)
         event.amount = share if free is None else min(share, free)
         bought = self.holding / fraction  # about the whole purchase: its fee is missing from the last slice
-        if not self.is_contract and target <= 1e-9 and share <= FEE_TOLERANCE * bought and not self.dry_run and free is not None and free <= 0:
+        fees = not self.is_contract and target <= 1e-9 and share <= FEE_TOLERANCE * bought
+        if fees and not self.dry_run and free is not None and free <= 0:
             self.holding, self.fraction = 0.0, 0.0
             self._retry.clear()
             self._told.clear()
