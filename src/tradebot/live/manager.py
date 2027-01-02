@@ -962,7 +962,7 @@ class BotManager:
         """Step every bot whose candle has closed; handle stop requests and heartbeats. Returns the new events."""
         now = self.clock()
         out = []
-        if now - self._refreshed >= HEARTBEAT:
+        if not 0 <= now - self._refreshed < HEARTBEAT:  # below 0: the clock was set back (#508)
             self._refresh()
         for name, r in list(self._runners.items()):
             if r.running and self.stop_request_path(name).exists():
@@ -976,13 +976,14 @@ class BotManager:
                 continue
             if not r.watched:  # before the first step, which works out the exits inside the candle
                 self._watch(r)
+            r.next_due = min(r.next_due, candle_close(now, r.started.timeframe) + 2)  # the clock may be set back
             if now >= r.next_due:
                 ev = self._step(r)
                 if ev is not None:
                     out.append((name, ev))
                 continue
             out += [(name, ev) for ev in self._handle_ticks(r)]
-            if now - r.last_beat >= HEARTBEAT:
+            if not 0 <= now - r.last_beat < HEARTBEAT:
                 self._write_state(r)
         return out
 

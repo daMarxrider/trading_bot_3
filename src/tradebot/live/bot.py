@@ -329,6 +329,13 @@ class TradingBot:
             if event.action == "sell" and not event.note.startswith(reason):
                 event.note = f"{reason}; {event.note}"
 
+    def _shared_sale(self, message: str | None = None) -> bool:
+        """Whether the shared daily loss sells this bot's position."""
+        if self.account is None or self.holding <= 0 or not getattr(self.account, "close_on_halt", False):
+            return False
+        message = message or self.account.check(self)
+        return bool(message) and getattr(self.account, "halted", message) == message
+
     def next_step(self, due: float, now: float, failed: bool) -> float:
         """When (epoch seconds) to step again after a step: at ``due``, just after the next candle closes. With a position
         whose step failed or couldn't sell, after a short pause that grows (#500)."""
@@ -359,6 +366,8 @@ class TradingBot:
                 event.note = f"halted: {halted.message}"
                 if self.risk.close_on_halt and self.holding > 0 and halted.kind != "bad_data":  # a breach, not a glitch
                     self._get_out(event, closed)
+                elif halted.allows_exits and self._shared_sale():  # its own halt doesn't hide the shared one (#508)
+                    self._get_out(event, closed)
                 elif halted.allows_exits:
                     self._exit_while_halted(event, target)
             elif self.account is not None and (shared := self.account.check(self)):
@@ -366,7 +375,7 @@ class TradingBot:
                 # only the daily loss is a lasting halt (``halted``); bad price data never sells, but that of another bot
                 # doesn't keep this one in its position either
                 lasting = getattr(self.account, "halted", shared) == shared
-                if lasting and getattr(self.account, "close_on_halt", False) and self.holding > 0:
+                if self._shared_sale(shared):
                     self._get_out(event, closed)
                 elif lasting or math.isfinite(price):
                     self._exit_while_halted(event, target)
@@ -533,6 +542,7 @@ class TradingBot:
     def _wait(self, until: float, ticks: "queue.Queue | None") -> None:
         """Sleep until ``until`` (epoch seconds), handling the stream's prices meanwhile."""
         while (left := until - time.time()) > 0:
+            until = min(until, candle_close(time.time(), self.timeframe) + 2)  # the clock may be set back (#508)
             if ticks is None:
                 time.sleep(left)
                 return
