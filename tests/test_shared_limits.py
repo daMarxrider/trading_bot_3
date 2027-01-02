@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from tradebot.live.manager import AccountGuard, AccountLimits, BotManager, BotSet, BotSpec, load_bots, save_bots
+from tradebot.live.pairs import pair_account, pair_state_path
 
 from .test_bot_manager import DAY, NOON, Account, algos, config_dir  # noqa: F401 (fixtures)
 
@@ -802,3 +803,63 @@ def test_a_position_starts_beside_a_bot_of_another_process_and_the_flat_one_wait
         assert "rejected: far (in another process) holds A on the same binance account" in fund.step("a").note
     far(fund, **{**HELD, "state": "stopped"})
     assert fund.step("a").action == "buy"
+
+
+# -- a contract that an open pair holds (#505) ---------------------------------------------------------------------------
+PERP = "A/USDT:USDT"
+
+
+def pair(name="binance", sandbox=False, /, legs=("B/USDT:USDT", PERP), raw=None, **state):
+    """What a live pair bot has saved."""
+    path = pair_state_path(name, legs, sandbox)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw or json.dumps({"version": 1, "unit": "coins", "account": pair_account(name, sandbox), "legs": legs,
+                                       "side": 1, "amounts": [2, 1], "pending": None, **state}))
+    return path
+
+
+@pytest.mark.parametrize("saved", [{}, {"side": -1}, {"side": 0, "pending": {"action": "open", "orders": []}}, {"account": None},
+                                   {"raw": "{"}], ids=["long", "short", "unchecked", "older file", "unreadable"])
+def test_a_flat_bot_does_not_start_on_a_contract_of_an_open_pair(fund, saved):
+    pair(**saved)
+    fund.open(bot("a", symbol=PERP), bot("s"), bot("d", "dry", symbol=PERP), bot("p", "paper", symbol=PERP),
+              bot("t", symbol=PERP, sandbox=True), bot("k", symbol=PERP, broker="kraken"), bot("c", symbol="C/USDT:USDT"))
+    failed = fund.m.start_all()
+    assert set(failed) == {"a"}, "coins, other contracts and other accounts are free"
+    assert "a would trade A/USDT:USDT on the same binance account as a pair" in failed["a"]
+    assert "B-USDT-USDT_A-USDT-USDT" in failed["a"]
+    assert ("the pair B/USDT:USDT:A/USDT:USDT" in failed["a"]) == ("raw" not in saved)
+
+
+def test_a_pair_on_the_testnet_keeps_testnet_bots_out(fund):
+    pair("binance", True)
+    fund.open(bot("a", symbol=PERP), bot("t", symbol=PERP, sandbox=True))
+    failed = fund.m.start_all()
+    assert set(failed) == {"t"} and "on the same binance testnet account" in failed["t"]
+
+
+def test_a_closed_pair_leaves_the_contract_free(fund):
+    pair(side=0, amounts=[0, 0])
+    fund.open(bot("a", symbol=PERP))
+    assert fund.m.start_all() == {} and fund.step("a").action == "buy"
+
+
+def test_a_running_bot_does_not_enter_while_a_pair_holds_the_contract(fund):
+    fund.open(bot("a", symbol=PERP))
+    fund.m.start("a")
+    for saved in ({}, {"raw": "{"}):
+        path = pair(**saved)
+        note = fund.step("a").note
+        assert note.startswith("rejected: ") and path.name in note and fund.broker.orders == []
+    path.unlink()
+    assert fund.step("a").action == "buy"
+
+
+def test_a_bot_with_a_position_in_the_contract_of_a_pair_still_sells(fund):
+    fund.save("a", **{**HELD, "symbol": PERP})
+    pair()
+    fund.open(bot("a", symbol=PERP))
+    fund.broker.leg_position = lambda symbol: 1.0
+    assert fund.m.start_all() == {}
+    assert fund.step("a", 0.0).action == "sell"
+    assert "rejected: " in fund.step("a").note, "and doesn't buy again"

@@ -51,6 +51,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterable, Iterator
 
 from tradebot import notify
@@ -703,6 +704,8 @@ class BotManager:
                 for name, holds in self._on_the_same_coin(spec):
                     if holds:  # it started although this bot ran already, to sell
                         return f"{name} holds {spec.symbol.split('/')[0]} on the same {_place_name(*_account(spec))} account"
+                if pair := _pair_on(spec):
+                    return f"{pair} (on the same {_place_name(*_account(spec))} account)"
         return ""
 
     def _guard(self, spec: BotSpec) -> AccountGuard:
@@ -875,6 +878,9 @@ class BotManager:
             if not holds and (other := next(iter(self._on_the_same_coin(spec)), None)):  # a position starts: it has to be sold
                 raise ValueError(f"{name} and {other[0]} would trade {spec.symbol.split('/')[0]} on the same "
                                  f"{_place_name(*_account(spec))} account; run one of them")
+            if not holds and (pair := _pair_on(spec)):
+                raise ValueError(f"{name} would trade {spec.symbol} on the same {_place_name(*_account(spec))} account as a "
+                                 f"pair: {pair}")
             if spec.mode == "live":
                 self._check_left_behind(spec, holds)
             broker = self._broker(spec.broker_name, spec.sandbox)
@@ -1613,6 +1619,27 @@ def _free_name(path: Path) -> Path:
     while (kept := path.with_name(f"{path.name}.damaged{f'-{n}' if n > 1 else ''}")).exists():
         n += 1
     return kept
+
+
+def _pair_on(spec: BotSpec) -> str:
+    """Why a live bot may not open a position in its contract: a saved pair of the account holds it, or may (#505). "" when
+    none does. The exchange adds both up to one position, so neither could be checked or closed by itself; coins just add
+    up. The pair bot looks for other pairs in the same way, and for bots before it opens."""
+    if spec.mode != "live" or ":" not in spec.symbol:
+        return ""
+    from tradebot.live.pairs import CloseRefused, PairBot, pair_account, pair_state_path  # slow to load, rarely needed
+
+    path = pair_state_path(spec.broker, (spec.symbol, ""), spec.sandbox)  # no pair's file: none is left out as its own
+    try:
+        found = PairBot._sharing(SimpleNamespace(state_path=path, account=pair_account(spec.broker, spec.sandbox)), spec.symbol)
+    except CloseRefused as exc:
+        return str(exc)
+    for path, s in found:
+        legs = s["legs"]
+        return (f"the pair {':'.join(legs)} holds {spec.symbol}, or has an order there ({path}). The exchange adds both up to "
+                f"one position. Close the pair first, or trade another contract. If it is flat already, run `tradebot bot "
+                f"pair-state {' '.join(legs)}` with --forget")
+    return ""
 
 
 def _holds(saved: dict) -> bool:

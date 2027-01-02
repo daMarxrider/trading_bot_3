@@ -56,6 +56,11 @@ starting the second one fails with a message. This also covers bots that another
 sell, and before the others; while it holds the coin, the entries of any other bot on it are rejected. Dry-run bots don't share
 anything and may overlap.
 
+A live bot, also one of `bot run --live`, opens no position in a contract (`BTC/USDT:USDT`) that an open
+[pair](pairs-trading.md#live) of `bot pair-run --live` holds on the same account, as the exchange adds both up to one position:
+without a position it doesn't start, and while it runs its entries are rejected, each with a message that names the pair. A bot
+that holds a position starts and can sell.
+
 ## Shared limits
 
 The per-bot limits still apply; the `[limits]` table adds limits for all bots together. **Each mode is measured by
