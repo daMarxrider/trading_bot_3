@@ -159,6 +159,53 @@ class DividendsTest {
         wantRows.zip(rows).forEach { (w, r) -> listOf(w[1] to r.entitled, w[2] to r.receivedGross, w[3] to r.receivedNet).forEach { (a, b) -> assertEquals(a as Double, b, 1e-9) } }
     }
 
+    @Test
+    fun theSinglePaymentsMatchTheDesktop() { // #462
+        val g = golden["payments"].obj()
+        val today = d(g["today"] as String)
+        val snaps = g["snapshots"].obj().mapValues { (s, v) ->
+            val (name, events, pay) = v.list()
+            Snapshot(s, Fundamentals(name = name as String, currency = "EUR"), events.list().map { it.list() }.map { ev(it[0] as String, it[1] as Double) }, dividendPay = (pay as String?)?.let(::d))
+        }
+        val dists = g["dists"].list().map { it.list() }.map { Distribution(d(it[0] as String), it[1] as String, it[2] as String, it[3] as Double, it[4] as Double, it[5] as Double, it[6] as String) }
+        val ents = g["ents"].list().map { it.list() }.map { Entitlement(d(it[0] as String), it[1] as String, it[2] as String, it[3] as String, it[4] as Double, it[5] as Double, it[6] as String) }
+        val held = g["held"].list().map { it.list() }.map { (it[0] as String) to (it[1] as Double) }
+        fun same(want: Any?, got: List<Payment>, what: String) {
+            val rows = want.list().map { it.list() }
+            assertEquals(rows.map { listOf(it[0], it[1], it[2], it[5], it[8]) }, got.map { listOf(it.day.toString(), it.key, it.name, it.currency, it.expected) }, what)
+            rows.zip(got).forEach { (w, p) -> listOf(w[3] to p.gross, w[4] to p.net, w[6] to p.shares, w[7] to p.perShare).forEach { (a, b) -> near(a, b, "$what ${p.key} ${p.day}") } }
+        }
+        val paid = receivedPayments(dists, g["tickers"].obj().mapValues { it.value as String }, ents)
+        same(g["received"], paid, "received")
+        val due = expectedPayments(held, snaps, paid, today)
+        same(g["expected"], due, "expected")
+        same(g["expected_ex"], expectedPayments(held, snaps, emptyList(), today, byExDate = true), "expected by ex-date")
+        val all = paid + due
+        for ((year, gross, rows) in g["payers"].list().map { it.list() }) {
+            val got = payers(all, (year as Double?)?.toInt(), today, gross as Boolean)
+            val want = rows.list().map { it.list() }
+            assertEquals(want.map { listOf(it[0], it[1], (it[2] as Double).toInt()) }, got.map { listOf(it.key, it.name, it.count) }, "payers $year")
+            want.zip(got).forEach { (w, h) -> listOf(w[3] to h.gross, w[4] to h.net, w[5] to h.expected, w[6] to h.before).forEach { (a, b) -> near(a, b, "payers $year ${h.key}") } }
+        }
+        for ((year, bars) in g["bars"].list().map { it.list() }) {
+            val got = barParts(all, (year as Double?)?.toInt())
+            val want = bars.list().map { it.list() }
+            assertEquals(want.map { (it[0] as Double).toInt() to it[1].obj().keys.toList() }, got.map { it.first to it.second.keys.toList() }, "bars $year")
+            want.zip(got).forEach { (w, b) -> w[1].obj().forEach { (k, v) -> near(v.list()[0], b.second.getValue(k).first, "bar $k"); near(v.list()[1], b.second.getValue(k).second, "bar $k due") } }
+        }
+        g["before"].list().map { it.list() }.forEach { (y, v) -> near(v, paidBefore(all, (y as Double).toInt(), today), "before $y") }
+    }
+
+    @Test
+    fun paymentsAreConvertedAtTheirOwnDaysRateAndStayAsTheyAreWithoutOne() {
+        val money = Money("EUR", mapOf("USD" to mapOf(d("2024-01-01").epochDay.toLong() to 2.0, d("2024-06-01").epochDay.toLong() to 4.0)))
+        fun p(day: String, cur: String) = Payment(d(day), "A", "", 8.0, 4.0, cur, 2.0, 4.0)
+        val got = money.payments(listOf(p("2024-02-01", "USD"), p("2024-12-01", "USD"), p("2024-02-01", "XYZ")), d("2024-07-01"))
+        assertEquals(listOf(4.0, 2.0, 8.0), got.map { it.gross })
+        assertEquals(listOf("EUR", "EUR", "XYZ"), got.map { it.currency })
+        assertEquals(2.0, got[0].perShare)
+    }
+
     private val growths by lazy {
         val today = d("2026-11-30")
         mapOf(
@@ -213,5 +260,9 @@ class DividendsTest {
             listOf(Triple("2024-01-05", "KO", 5.0), Triple("2024-03-01", "KO", 10.0), Triple("2024-06-01", "KO", -4.0)),
             changes.map { Triple(it.day.toString(), it.isin, it.shares) },
         )
+        // an import puts a broker's trades into the journal as well: they count once
+        val imported = fills.map { it.copy(broker = "scalable") }
+        assertEquals(emptyList(), journalChanges(imported, setOf("scalable")))
+        assertEquals(3, journalChanges(imported, setOf("traderepublic")).size)
     }
 }

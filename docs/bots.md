@@ -158,7 +158,8 @@ overwrite it. Use another name for that bot, or close the position and run `chec
 * **Start**, **Stop**, **Start all**, **Stop all** act on the selected bot or on the whole set. **Stop** also works for
   a bot another process runs.
 * **Events** lists the last events of the selected bot (or of all bots): buy, sell, hold, rejected entries and halts.
-* **Bot** edits the selected bot or, after **New bot**, a new one; **Save bot** writes `bots.toml`. Editing a running bot
+* **Bot** edits the selected bot or, after **New bot**, a new one; **Save bot** writes `bots.toml`. The Parameters field
+  lists the chosen strategy's parameters with their defaults (click into the empty field, type, or press ↓). Editing a running bot
   stops it, start it again afterwards. Combo rules, members and sizing are kept as they are in the file.
 * **Shared limits** sets the `[limits]` table, and **Start the enabled bots when the app opens** starts the set with the
   app.

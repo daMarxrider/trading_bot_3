@@ -17,6 +17,8 @@ from io import StringIO
 from pathlib import Path
 from typing import Callable
 
+from tradebot.config import os_cache_dir
+
 log = logging.getLogger(__name__)
 
 MAX_SYMBOLS = 4000
@@ -77,17 +79,25 @@ class Index:
     title: str
     icon: str
     fetch: Callable[[], list[str]]
+    size: int  #: about how many members it has, for as long as the real list isn't known
+    short: str = ""  #: a shorter title, where there is little room
+
+    @property
+    def name(self) -> str:
+        return self.short or self.title
 
 
 INDICES: dict[str, Index] = {i.key: i for i in (
-    Index("sp500", "^GSPC", "S&P 500", "🇺🇸", lambda: wiki_column("List_of_S%26P_500_companies", ("Symbol",))),
-    Index("nasdaq100", "^NDX", "Nasdaq 100", "🇺🇸", nasdaq100),
+    Index("sp500", "^GSPC", "S&P 500", "🇺🇸", lambda: wiki_column("List_of_S%26P_500_companies", ("Symbol",)), 500),
+    Index("nasdaq100", "^NDX", "Nasdaq 100", "🇺🇸", nasdaq100, 100),
     # no public ticker list for the Dow is reachable any more (Wikipedia dropped the table): the bundled
     # list is complete (30 names) and only changes a few times a decade
-    Index("dow30", "^DJI", "Dow Jones Industrial Average", "🇺🇸", lambda: list(BUNDLED["dow30"])),
-    Index("dax40", "^GDAXI", "DAX 40", "🇩🇪", lambda: wiki_column("DAX", ("Ticker",), ".DE")),
-    Index("ftse100", "^FTSE", "FTSE 100", "🇬🇧", lambda: wiki_column("FTSE_100_Index", ("Ticker", "EPIC"), ".L")),
-    Index("crypto_top100", "—", "Top 100 crypto by market cap", "₿", coingecko_top),
+    Index("dow30", "^DJI", "Dow Jones Industrial Average", "🇺🇸", lambda: list(BUNDLED["dow30"]), 30,
+          "Dow Jones"),
+    Index("dax40", "^GDAXI", "DAX 40", "🇩🇪", lambda: wiki_column("DAX", ("Ticker",), ".DE"), 40),
+    Index("ftse100", "^FTSE", "FTSE 100", "🇬🇧", lambda: wiki_column("FTSE_100_Index", ("Ticker", "EPIC"), ".L"),
+          100),
+    Index("crypto_top100", "—", "Top 100 crypto by market cap", "₿", coingecko_top, 100, "Top 100 coins"),
 )}
 
 #: Small lists for when there's neither network nor cache (the biggest members of each index)
@@ -151,3 +161,48 @@ def index_members(key: str, cache_dir: Path | None = None, now: float | None = N
         if cached and cached.get("symbols"):
             return _cap(key, cached["symbols"]), "stale"
         return _cap(key, BUNDLED[key]), "bundled"
+
+
+def known_members(key: str, cache_dir: Path | None = None) -> tuple[list[str], bool]:
+    """The members of index ``key`` as far as they are known without the network, and whether that is all of them:
+    the cached list however old, else the bundled one, which for the large indices only has the biggest members."""
+    path = (cache_dir or os_cache_dir() / "symbols") / f"index_{key}.json"
+    try:
+        symbols = json.loads(path.read_text(encoding="utf-8"))["symbols"]
+        if symbols:
+            return _cap(key, symbols), True
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # not loaded yet
+    symbols = _cap(key, BUNDLED[key])
+    return symbols, len(symbols) >= INDICES[key].size
+
+
+# -- groups: an index or a watchlist as one entry of a list of symbols (#448) ----------------------------------
+GROUPS = ("index", "list")
+
+
+def split_group(entry: str) -> tuple[str, str] | None:
+    """``("index", "sp500")`` for ``index:sp500``, ``("list", "Main")`` for ``list:Main``, None for a symbol or a ratio."""
+    kind, colon, name = entry.partition(":")
+    if not colon or kind not in GROUPS or not name or (kind == "index" and name not in INDICES):
+        return None
+    return kind, name
+
+
+def expand_groups(entries, lists: dict[str, list[str]], members=index_members) -> tuple[list[str], list[str]]:
+    """The symbols of ``entries``, each once and in order, and the index keys whose members are not up to date.
+    Loads from the network, so not on the GUI thread."""
+    symbols: dict[str, None] = {}
+    old: list[str] = []
+    for entry in entries:
+        group = split_group(entry)
+        if group is None:
+            symbols[entry] = None
+        elif group[0] == "list":
+            symbols.update(dict.fromkeys(lists.get(group[1], [])))
+        else:
+            found, origin = members(group[1])
+            if origin != "new" and group[1] not in old:
+                old.append(group[1])
+            symbols.update(dict.fromkeys(found))
+    return list(symbols), old

@@ -5,6 +5,8 @@
 import dataclasses
 import json
 
+import pytest
+
 
 from tradebot import universes
 from tradebot.universes import INDICES, MAX_SYMBOLS, REFRESH_SECONDS, index_symbols, yahoo_symbol
@@ -69,3 +71,28 @@ def test_members_tell_where_they_are_from(tmp_path, monkeypatch):
     assert universes.index_members("dow30", tmp_path, now=1) == (["AAPL"], "new")
     assert universes.index_members("dow30", tmp_path, now=REFRESH_SECONDS + 1) == (["AAPL"], "stale")
     assert universes.index_members("dow30", tmp_path / "empty") == (universes.BUNDLED["dow30"], "bundled")
+
+
+def test_groups_are_one_entry_and_expand_without_duplicates():
+    assert universes.split_group("index:dax40") == ("index", "dax40")
+    assert universes.split_group("list:My list: tech") == ("list", "My list: tech")
+    assert [universes.split_group(e) for e in ("AAPL", "BTC/USD:ETH/USD", "index:nothing", "list:")] == [None] * 4
+    members = {"dax40": (["SAP.DE", "ALV.DE"], "new"), "dow30": (["KO", "AAPL"], "bundled")}
+    symbols, old = universes.expand_groups(["AAPL", "index:dax40", "list:Main", "index:dow30", "list:gone"], {"Main": ["SAP.DE", "BTC/USD"]}, members.get)
+    assert symbols == ["AAPL", "SAP.DE", "ALV.DE", "BTC/USD", "KO"]
+    assert old == ["dow30"]
+
+
+def test_known_members_never_go_online(tmp_path, monkeypatch):
+    monkeypatch.setattr(universes, "_get", lambda url: pytest.fail("went online"))
+    assert universes.known_members("dax40", tmp_path) == (universes.BUNDLED["dax40"], True)  # the short list has them all
+    assert universes.known_members("sp500", tmp_path) == (universes.BUNDLED["sp500"], False)
+    (tmp_path / "index_sp500.json").write_text(json.dumps({"time": 0, "symbols": ["A", "B"]}), encoding="utf-8")
+    assert universes.known_members("sp500", tmp_path) == (["A", "B"], True)  # old, but the real one
+    (tmp_path / "index_sp500.json").write_text("broken", encoding="utf-8")
+    assert universes.known_members("sp500", tmp_path)[1] is False
+
+
+def test_every_index_says_how_big_it_is():
+    for key, index in universes.INDICES.items():
+        assert index.size >= len(universes.BUNDLED[key]) and len(index.name) <= 14

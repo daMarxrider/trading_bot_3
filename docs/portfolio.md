@@ -102,10 +102,31 @@ The next ex-dividend date is the one Yahoo Finance announces. Without one, it's 
 (the last ex-date plus the median gap between the last five) and marked `~`; a stock whose last dividend is more than
 two such gaps old has stopped paying and shows none. The amount per share is the announced one, else the last paid.
 
+With `--split`, `--by month` and `--by year` also list what each stock and ETF paid in every one of them.
+
 ```sh
 tradebot dividends --by month
+tradebot dividends --by month --split
 tradebot dividends --broker scalable --days 365
 ```
+
+### By month and by holding
+
+The **History** page of the Dividends tab, on the desktop and on the phone, stacks a year's dividends by month, each
+holding in its own colour, with a line at the same month of the year before. Below it is what each stock and ETF
+paid: payments, gross, tax, net, its share of the year, and the change against the year before (in the running year
+against the same days). Click or tap a month, or pick a holding (double-click its row, or tap it on the phone), to
+see the single payments with shares and dividend per share. **All** shows the years side by side.
+
+| Choice | What it counts |
+|---|---|
+| Net, Gross | What the broker booked, after or before tax, on the day it paid |
+| Entitled | Yahoo's dividend per share times the shares you held the day before each ex-date, before tax, on the ex-date: also for a broker whose file has no dividends |
+
+Hatched parts are still **expected** this year: the announced dividend, then one after each usual gap, on the payment
+date if it is known. Net takes off the tax rate of the holding's last payment. The shares next to a booking come from
+the ex-date whose amount fits it within 10 %; without one they stay empty. A payment without an exchange rate is named
+below the table and not added in.
 
 ### History, growth and projection
 
@@ -116,7 +137,7 @@ tradebot dividends --broker scalable --days 365
 | `--project 10 --period 5` | The next 10 years of dividends from today's holdings, each growing at its own average of the last 5 (or 10, 15) years. A holding with less history grows at the portfolio's average |
 
 The history needs dated transactions: Scalable's export, a trades file or the journal. Trade Republic's own
-timeline waits for #4. A sold
+timeline waits for #4. Journal trades of a broker whose export or trades file is read count once. A sold
 security is looked up by its ISIN on Yahoo (a euro listing first) and remembered in `isin_tickers.json` in the cache
 folder; one that isn't found is named and counts only with what was received. A projection is arithmetic on past
 growth, not a forecast: companies cut dividends.
@@ -136,7 +157,7 @@ by themselves when you open the tab with the portfolio loaded.
 | Performance | Value over time rebuilt from the [journal](journal.md)'s live and paper fills, with the **time-weighted return** (TWR, independent of when money went in, the figure to compare with a benchmark), the **money-weighted return** (MWR, the annualised internal rate of return of your deposits and withdrawals) and the same period of a **benchmark** (`SPY` by default; `URTH` for MSCI World, `BTC/USDT` for Bitcoin). Below it, **the same money in the benchmark**: every buy invested in the benchmark on its day and every sale taken out of it, valued daily, with its money-weighted return and how far you are ahead or behind, in money and in points a year. **Value** draws your portfolio against it in money, **Return** the time-weighted lines; the period (1M, 3M, YTD, 1Y, All) restarts both on its first day with the value then as the first deposit. The figures stand beside the chart; a line under it opens the notes on how positions were priced |
 | Correlation | Correlation matrix of the daily returns of the current holdings (last year, days on which all of them trade) |
 | Risk | Per holding: weight, annualised volatility and **share of risk**, the part of the portfolio's variance it causes. A share well above the weight marks a volatile or highly correlated holding |
-| Rebalancing | Fill in a **target allocation** (`AAPL=40, MSFT=40, BTC/USDT=20`, percent, any scale) to see what to buy or sell to get back to it. Sells fund the buys, so the amounts net to zero. A holding without a target is sold |
+| Rebalancing | Fill in a **target allocation** (`AAPL=40, MSFT=40, BTC/USDT=20`, percent, any scale) to see what to buy or sell to get back to it. Typing or the search icon offers your holdings first and leaves the caret behind `AAPL=` for the number. Sells fund the buys, so the amounts net to zero. A holding without a target is sold |
 
 The history only knows orders recorded in the journal (bots run with the journal on); holdings bought elsewhere appear in
 correlation, risk and rebalancing but not in the performance curve. A buy counts as money paid in (plus fee), a sell as

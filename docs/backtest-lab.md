@@ -11,7 +11,8 @@ divider resets them.
 
 ## 1. Choose what to test
 
-* **Symbols**: one or several, comma-separated (completion works on the last one). The **☰** button fills in a watchlist
+* **Symbols**: one or several, comma-separated. Typing completes the entry at the caret; the search icon opens the
+  [symbol dialog](chart.md#choosing-several-symbols) with the field's symbols ticked. The **☰** button fills in a watchlist
   or all of them.
 * **Timeframe**, **Candles** (1,500 by default) or **Dates** (From/To).
 * **Fee / side** (0.001 = 0.1 %), **Slippage / side** in basis points (initialised from `[backtest] slippage_bps`),
@@ -22,7 +23,8 @@ divider resets them.
   * `pool`: **Pool**, the candidates the optimizer picks from (strategies and indicator *filters*) with **Min/Max
     members**;
   * `combo`: **Combo builder**, entry and exit rules as text, filled by picking a block, a logic and a threshold, with
-    an *Intrabar* switch for fills and **Save combo**.
+    an *Intrabar* switch for fills and **Save combo**. While you type a rule, the word at the caret is completed:
+    strategies and indicators, limit entries in the entry rule, risk exits in the exit rule.
 * **Position sizing**: a layer that decides how much to put on (fixed, volatility target, fixed risk, Kelly); see
   [Market regimes and position sizing](regimes-and-sizing.md#position-sizing).
 * **Direction**, **Leverage**, **Borrow fee**, **Funding**: trade the strategy short or long and short, with leverage

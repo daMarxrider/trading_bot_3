@@ -81,7 +81,7 @@ internal fun DividendsView(state: PortfolioState, onOpenSymbol: (String) -> Unit
             listOf("Overview", "History", "Growth"), view,
             tips = listOf(
                 "Yearly income, yields, what came in by month, and the next ex-dividend dates.",
-                "Per year, what the shares you held were entitled to next to what the broker paid, sold holdings included.",
+                "Your dividends by month and by holding: what each stock and ETF paid, and what is still expected this year.",
                 "How fast each holding's dividend grew over 5, 10 and 15 years, and a projection of your income.",
             ),
         ) { view = it }

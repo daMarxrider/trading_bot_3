@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
 )
 
 from tradebot.gui import dialogs
-from tradebot.gui.common import DataFrameModel, card, run_async
+from tradebot.gui.common import DataFrameModel, Word, WordCompleter, card, run_async
 from tradebot.gui.symbol_cell import install_symbol_column
 from tradebot.gui.theme import ThemeManager
 from tradebot.journal import Journal, fifo_lots, unrealised
@@ -39,6 +39,9 @@ class JournalView(QWidget):
         self.mode.currentIndexChanged.connect(self.refresh)
         self.tag = QLineEdit(placeholderText="filter by tag")
         self.tag.editingFinished.connect(self.refresh)
+        self._tags: list[str] = []  # the tags used so far, offered in both tag fields (#448)
+        self.tag_word = WordCompleter(self.tag, self._tag_words, ".")
+        self.tag_word.chosen.connect(self.refresh)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self._base = ""
@@ -54,6 +57,7 @@ class JournalView(QWidget):
         self.table.clicked.connect(self._selected)
         self.note = QLineEdit(placeholderText="note for the selected trade")
         self.tags = QLineEdit(placeholderText="tags, comma-separated")
+        self.tags_words = WordCompleter(self.tags, self._tag_words, "[^,]", once=True, joint=", ")
         save = QPushButton("Save note and tags")
         save.clicked.connect(self.save_annotation)
         trades_csv = QPushButton("Export trades (CSV)")
@@ -92,6 +96,7 @@ class JournalView(QWidget):
             rows = j.trades(self._mode(), tag=self.tag.text().strip() or None)
             s = j.summary(self._mode())
             opens = fifo_lots(j.fills(self._mode()))[1]
+            self._tags = sorted({t for r in j.fills() for t in j.tag_list(r["tags"])}, key=str.lower)
         finally:
             j.close()
         df = pd.DataFrame(rows, columns=COLUMNS + ["broker", "bot", "order_id", "status"])[COLUMNS] if rows \
@@ -116,6 +121,9 @@ class JournalView(QWidget):
 
         run_async(work, lambda prices: self._valued(opens, prices),
                   lambda err: self.summary.setText(self._base + f" · unrealised: {err}"))
+
+    def _tag_words(self) -> list[Word]:
+        return [Word(t) for t in self._tags]
 
     def _valued(self, opens, prices):
         un = unrealised(opens, prices)

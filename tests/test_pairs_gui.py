@@ -137,7 +137,7 @@ def click(field):
 @pytest.mark.parametrize("field, completer", [("symbol_a", 0), ("symbol_b", 1)])
 def test_both_symbol_fields_have_the_search_icon(view, field, completer):
     assert view.completers[completer].edit is getattr(view, field)
-    assert view.completers[completer].dialog_action.toolTip() == "Search all symbols…"
+    assert view.completers[completer].dialog_action.toolTip() == "Search all symbols… (Alt+Down)"
 
 
 @pytest.mark.parametrize("field, completer", [("symbol_a", 0), ("symbol_b", 1)])
