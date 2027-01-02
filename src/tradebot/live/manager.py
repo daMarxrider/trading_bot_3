@@ -826,6 +826,7 @@ class BotManager:
                 bot.last_price = float(saved.get("last", 0))
                 bot.entered, bot.exit_candle = float(saved.get("entered") or 0), float(saved.get("exit_candle") or 0)
                 bot.taken = int(saved.get("taken") or 0)
+                bot._before = tuple(saved["before"]) if saved.get("before") else None
                 r.events.extend(saved.get("events", [])[-EVENTS_KEPT:])
             elif held > 0:
                 where = _place_name(saved.get("broker") or "an unknown broker", saved.get("sandbox"))
@@ -1301,7 +1302,7 @@ class BotManager:
                 "sandbox": sandbox, "pid": os.getpid(), "lock": r.lock is not None, "day": day, "day_pnl": day_pnl,
                 "day_others": others, "heartbeat": r.last_beat, "state": state or self._state(r), "position": bot.holding,
                 "unit": "coins", "fraction": bot.fraction, "entry": bot.entry_price, "last": bot.last_price, "realized": realized,
-                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": bot.taken,
+                "entered": bot.entered, "exit_candle": bot.exit_candle, "taken": bot.taken, "before": [float(x) for x in bot._before] if bot._before else None,
                 "open_pnl": open_, "pending": bot.pending,
                 "pending_target": bot.pending_target,
                 "pending_buy": bot.pending_buy if bot.pending else 0.0, "error": r.error, "next_check": r.next_due, "events": list(r.events)}

@@ -18,7 +18,7 @@ jobs:
       group: slow-tests-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60  # 23 minutes on a busy laptop
     strategy:
       fail-fast: false
       matrix:
